@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use glam::{EulerRot, Mat4, Quat, Vec3};
+use glam::{EulerRot, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -168,7 +168,8 @@ impl From<TransformDef> for Transform {
             t.scale = Vec3::from_array(s);
         }
         if let Some(target) = def.look_at {
-            let m = Mat4::look_at_rh(pos, Vec3::from_array(target), Vec3::Y).inverse();
+            let m = glam::camera::rh::view::look_at_mat4(pos, Vec3::from_array(target), Vec3::Y)
+                .inverse();
             let (_, rotation, _) = m.to_scale_rotation_translation();
             t.rotation = rotation;
         } else if let Some(r) = def.rotation {

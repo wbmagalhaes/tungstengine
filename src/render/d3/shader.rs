@@ -48,10 +48,12 @@ layout(set = 0, binding = 1) uniform Light {
     vec4 ambient;
     vec4 sky;
     vec4 cam_pos;
+    vec4 screen;
 } light;
 struct Surface { vec3 normal; vec3 world; vec3 local; vec4 color; vec2 uv; float metallic; float roughness; };
 #define u_time (light.cam_pos.w)
 #define u_cam (light.cam_pos.xyz)
+#define u_resolution (light.screen.xy)
 "#;
 
 const VERTEX_HEAD: &str = r#"

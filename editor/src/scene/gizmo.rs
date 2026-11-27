@@ -103,7 +103,7 @@ impl View {
         let (_, g, c, _) = world
             .query::<(&GlobalTransform, &Camera, &MainCam)>()
             .next()?;
-        let proj = Mat4::perspective_rh(c.fov, w / h.max(1.0), c.near, c.far);
+        let proj = glam::camera::rh::proj::directx::perspective(c.fov, w / h.max(1.0), c.near, c.far);
         Some(View {
             view_proj: proj * g.matrix().inverse(),
             cam_pos: g.position(),

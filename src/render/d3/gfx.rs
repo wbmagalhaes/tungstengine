@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use glam::{Mat4, Vec3};
+use glam::Vec3;
 use wgpu::util::DeviceExt;
 use winit::window::Window;
 
@@ -167,6 +167,7 @@ struct LightUniform {
     ambient: [f32; 4],
     sky: [f32; 4],
     cam_pos: [f32; 4],
+    screen: [f32; 4],
 }
 
 type DrawKey = (usize, usize, usize, usize, usize, usize, usize);
@@ -1828,7 +1829,7 @@ impl Gfx {
     fn write_camera_light(&self, scene: &Scene) {
         let aspect = self.gpu.config.width as f32 / self.gpu.config.height.max(1) as f32;
         let cam = &scene.camera;
-        let proj = Mat4::perspective_rh(cam.fov, aspect, cam.near, cam.far);
+        let proj = glam::camera::rh::proj::directx::perspective(cam.fov, aspect, cam.near, cam.far);
         let view = cam.world.inverse();
         let view_proj = (proj * view).to_cols_array();
         self.gpu
@@ -1846,6 +1847,12 @@ impl Gfx {
             ambient: [amb[0], amb[1], amb[2], lt.specular],
             sky: [sky[0], sky[1], sky[2], lt.fresnel],
             cam_pos: [cam_pos.x, cam_pos.y, cam_pos.z, scene.time],
+            screen: [
+                self.gpu.config.width as f32,
+                self.gpu.config.height as f32,
+                0.0,
+                0.0,
+            ],
         };
         self.gpu
             .queue
@@ -2023,7 +2030,7 @@ impl Gfx {
             SHADOW_FOCUS_DEFAULT
         };
         let focus = eye + forward * along;
-        let basis = Mat4::look_at_rh(light_dir * 40.0, Vec3::ZERO, up);
+        let basis = glam::camera::rh::view::look_at_mat4(light_dir * 40.0, Vec3::ZERO, up);
         let texel = 2.0 * SHADOW_RANGE / self.shadow_size.max(1) as f32;
         let mut local = basis.transform_point3(focus);
         local.x = (local.x / texel).round() * texel;
@@ -2138,7 +2145,7 @@ impl Gfx {
         // camera (from the MainCam entity)
         let aspect = self.gpu.config.width as f32 / self.gpu.config.height.max(1) as f32;
         let cam = &scene.camera;
-        let proj = Mat4::perspective_rh(cam.fov, aspect, cam.near, cam.far);
+        let proj = glam::camera::rh::proj::directx::perspective(cam.fov, aspect, cam.near, cam.far);
         let view = cam.world.inverse();
         let view_proj = (proj * view).to_cols_array();
         self.gpu
@@ -2157,6 +2164,12 @@ impl Gfx {
             ambient: [amb[0], amb[1], amb[2], lt.specular],
             sky: [sky[0], sky[1], sky[2], lt.fresnel],
             cam_pos: [cam_pos.x, cam_pos.y, cam_pos.z, scene.time],
+            screen: [
+                self.gpu.config.width as f32,
+                self.gpu.config.height as f32,
+                0.0,
+                0.0,
+            ],
         };
         self.gpu
             .queue
@@ -2171,8 +2184,8 @@ impl Gfx {
         };
         let center = self.shadow_center(cam, light_dir, up);
         let eye = center + light_dir * 40.0;
-        let light_view = Mat4::look_at_rh(eye, center, up);
-        let light_proj = Mat4::orthographic_rh(
+        let light_view = glam::camera::rh::view::look_at_mat4(eye, center, up);
+        let light_proj = glam::camera::rh::proj::directx::orthographic(
             -SHADOW_RANGE,
             SHADOW_RANGE,
             -SHADOW_RANGE,

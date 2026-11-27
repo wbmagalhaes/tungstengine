@@ -200,7 +200,9 @@ fn gather_scene(world: &World) -> Scene {
 }
 
 pub fn install_core(world: &mut World) {
-    world.insert_resource(AppControl::default());
+    if world.resource::<AppControl>().is_err() {
+        world.insert_resource(AppControl::default());
+    }
     world.resource_core_mut::<Input>();
     world.insert_resource(CursorRay::default());
     world.insert_resource(Transition::default());
@@ -246,6 +248,14 @@ pub fn tick(world: &mut World, ui: &mut UI, frame_ui: FrameUi, w: f32, h: f32, d
 
 fn lock_cursor(window: &Window, on: bool) {
     use winit::window::CursorGrabMode;
+    #[cfg(target_arch = "wasm32")]
+    if on
+        && !web_sys::window()
+            .map(|w| w.navigator().user_activation().is_active())
+            .unwrap_or(true)
+    {
+        return;
+    }
     let result = if on {
         window
             .set_cursor_grab(CursorGrabMode::Locked)
@@ -265,7 +275,9 @@ fn update_cursor_ray(world: &mut World, cursor: (f32, f32), w: f32, h: f32) {
     };
 
     let aspect = w / h.max(1.0);
-    let inv = (Mat4::perspective_rh(fov, aspect, near, far) * cam_world.inverse()).inverse();
+    let inv = (glam::camera::rh::proj::directx::perspective(fov, aspect, near, far)
+        * cam_world.inverse())
+    .inverse();
     let ndc_x = cursor.0 / w * 2.0 - 1.0;
     let ndc_y = 1.0 - cursor.1 / h * 2.0;
     let near_p = inv.project_point3(Vec3::new(ndc_x, ndc_y, 0.0));
@@ -425,6 +437,7 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Focused(false) => self.with_input(Input::release_all),
             WindowEvent::Focused(true) if self.cursor_locked => {
                 if let Some(window) = self.window.as_ref() {
                     lock_cursor(window, true);
