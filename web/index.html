@@ -42,14 +42,57 @@
     </script>
     <script type="module">
       import init from "./{{js}}";
-      init()
+      const loading = document.getElementById("loading");
+      const fill = loading?.querySelector(".fill");
+      const canvas = document.getElementById("game");
+      const words = (text) => (text ?? "").split(/\s+/).filter(Boolean);
+      const preload = new Set(words(canvas?.dataset.preload));
+      const bundles = words(canvas?.dataset.assets)
+        .map((entry) => {
+          const [name, rest] = entry.split("=");
+          const at = rest.lastIndexOf("@");
+          return { name, url: rest.slice(0, at), size: Number(rest.slice(at + 1)) };
+        })
+        .filter((b) => preload.has(b.name));
+      const boot = [{ url: "{{wasm}}", size: {{wasm_size}} }, ...bundles];
+      const total = boot.reduce((sum, item) => sum + item.size, 0);
+      let received = 0;
+      const advance = (bytes) => {
+        received += bytes;
+        if (fill) fill.style.transform = `scaleX(${Math.min(received / total, 1)})`;
+      };
+      const download = async (item) => {
+        const response = await fetch(item.url);
+        if (!response.ok) throw new Error(`${item.url}: HTTP ${response.status}`);
+        const reader = response.body.getReader();
+        const parts = [];
+        let length = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          parts.push(value);
+          length += value.length;
+          advance(value.length);
+        }
+        const bytes = new Uint8Array(length);
+        let at = 0;
+        for (const part of parts) {
+          bytes.set(part, at);
+          at += part.length;
+        }
+        return bytes;
+      };
+      Promise.all(boot.map(download))
+        .then(([wasm, ...loaded]) => {
+          window.tungstenPreload = Object.fromEntries(bundles.map((b, i) => [b.name, loaded[i]]));
+          return init({ module_or_path: wasm });
+        })
         .then(() => {
-          document.getElementById("loading")?.remove();
-          document.getElementById("game")?.focus();
+          loading?.remove();
+          canvas?.focus();
         })
         .catch((e) => {
-          const el = document.getElementById("loading");
-          if (el) el.textContent = "failed to load: " + e;
+          if (loading) loading.textContent = "failed to load: " + e;
           console.error(e);
         });
     </script>

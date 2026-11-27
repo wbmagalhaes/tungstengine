@@ -22,3 +22,19 @@ canvas {
   color: #8a8a99;
   font: 14px system-ui, sans-serif;
 }
+#loading .bar {
+  width: min(320px, 60vw);
+  height: 4px;
+  border-radius: 2px;
+  background: #24242c;
+  overflow: hidden;
+}
+#loading .fill {
+  width: 100%;
+  height: 100%;
+  background: #8a8a99;
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 120ms linear;
+  will-change: transform;
+}

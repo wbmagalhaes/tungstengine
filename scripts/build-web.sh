@@ -71,17 +71,15 @@ BUNDLE_TMP="$OUT/.bundles"
 BUNDLES="$(cargo run --release -q --manifest-path "$ENGINE/Cargo.toml" -p tungstengine-pack -- . "$BUNDLE_TMP")"
 ASSET_LIST=""
 PRELOAD_LIST=""
-PRELOAD_LINKS=""
 while read -r NAME MODE COUNT; do
   [ -n "$NAME" ] || continue
   BUNDLE_NAME="$NAME.$(hash_of "$BUNDLE_TMP/$NAME.tar").tar"
   mv "$BUNDLE_TMP/$NAME.tar" "$OUT/$BUNDLE_NAME"
-  echo "  $NAME ($MODE, $COUNT files) -> $BUNDLE_NAME"
-  ASSET_LIST="$ASSET_LIST $NAME=$BUNDLE_NAME"
+  BUNDLE_SIZE="$(stat -c %s "$OUT/$BUNDLE_NAME")"
+  echo "  $NAME ($MODE, $COUNT files, $BUNDLE_SIZE bytes) -> $BUNDLE_NAME"
+  ASSET_LIST="$ASSET_LIST $NAME=$BUNDLE_NAME@$BUNDLE_SIZE"
   if [ "$MODE" = preload ]; then
     PRELOAD_LIST="$PRELOAD_LIST $NAME"
-    PRELOAD_LINKS="$PRELOAD_LINKS<link rel=\"preload\" href=\"$BUNDLE_NAME\" as=\"fetch\" crossorigin>
-"
   fi
 done <<< "$BUNDLES"
 rm -rf "$BUNDLE_TMP"
@@ -95,7 +93,7 @@ CANVAS_ATTRS=""
 if [ -n "$ASSET_LIST" ]; then
   CANVAS_ATTRS=" data-assets=\"${ASSET_LIST# }\" data-preload=\"${PRELOAD_LIST# }\""
 fi
-GAME="$PRELOAD_LINKS<div id=\"loading\">loading…</div>
+GAME="<div id=\"loading\"><div class=\"bar\"><div class=\"fill\"></div></div></div>
 <canvas id=\"game\" tabindex=\"0\"$CANVAS_ATTRS></canvas>"
 WRAPPER="$(template wrapper.html)"
 WRAPPER="${WRAPPER//\{\{game\}\}/$GAME}"
@@ -104,6 +102,8 @@ PAGE="$(template index.html)"
 PAGE="${PAGE//\{\{style\}\}/$STYLE}"
 PAGE="${PAGE//\{\{wrapper\}\}/$WRAPPER}"
 PAGE="${PAGE//\{\{js\}\}/$JS_NAME}"
+PAGE="${PAGE//\{\{wasm\}\}/$WASM_NAME}"
+PAGE="${PAGE//\{\{wasm_size\}\}/$(stat -c %s "$OUT/$WASM_NAME")}"
 PAGE="${PAGE//\{\{title\}\}/$TITLE}"
 PAGE="${PAGE//\{\{icon\}\}/$ICON}"
 printf '%s\n' "$PAGE" > "$OUT/index.html"
