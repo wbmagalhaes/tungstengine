@@ -27,6 +27,15 @@ impl Input {
         self.scroll += delta;
     }
 
+    pub fn add_mouse_motion(&mut self, dx: f32, dy: f32) {
+        self.mouse_motion.0 += dx;
+        self.mouse_motion.1 += dy;
+    }
+
+    pub fn mouse_motion(&self) -> (f32, f32) {
+        self.mouse_motion
+    }
+
     pub fn scroll(&self) -> f32 {
         self.scroll
     }

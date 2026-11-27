@@ -8,7 +8,8 @@ pub mod view;
 pub use view::load_models;
 
 pub use components::{
-    Camera, Faces, Hovered, MainCam, Material, Mesh, Outline, RenderSlot, Renderer, Shader,
+    Camera, DepthLayer, Faces, Hovered, MainCam, Material, Mesh, Outline, RenderSlot, Renderer,
+    Shader,
 };
 pub use gfx::GfxConfig;
 pub use post::{PostChain, PostPass, PostRegistry};
@@ -21,7 +22,7 @@ pub use view::{
 
 pub mod prelude {
     pub use super::{
-        Camera, CursorRay, Faces, Hovered, Lighting, MainCam, Material, Mesh, MeshRegistry,
-        Outline, RenderSlot, RenderStats, Renderer, Shader, propagate_transforms,
+        Camera, CursorRay, DepthLayer, Faces, Hovered, Lighting, MainCam, Material, Mesh,
+        MeshRegistry, Outline, RenderSlot, RenderStats, Renderer, Shader, propagate_transforms,
     };
 }

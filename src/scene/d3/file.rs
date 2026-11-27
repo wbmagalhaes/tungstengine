@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::fs;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -28,16 +27,15 @@ impl Materials {
 
 pub fn load_materials(dir: &Path) -> Materials {
     let mut map = HashMap::new();
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
+    if let Ok(entries) = crate::assets::read_dir(dir) {
+        for path in entries {
             if path.extension().and_then(|e| e.to_str()) != Some("toml") {
                 continue;
             }
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            match fs::read_to_string(&path).map(|t| toml::from_str::<MaterialDef>(&t)) {
+            match crate::assets::read_to_string(&path).map(|t| toml::from_str::<MaterialDef>(&t)) {
                 Ok(Ok(def)) => {
                     map.insert(stem.to_string(), def);
                 }
@@ -60,16 +58,17 @@ struct PostProfileFile {
 
 pub fn load_post_profiles(dir: &Path) -> PostProfiles {
     let mut map = HashMap::new();
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
+    if let Ok(entries) = crate::assets::read_dir(dir) {
+        for path in entries {
             if path.extension().and_then(|e| e.to_str()) != Some("toml") {
                 continue;
             }
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            match fs::read_to_string(&path).map(|t| toml::from_str::<PostProfileFile>(&t)) {
+            match crate::assets::read_to_string(&path)
+                .map(|t| toml::from_str::<PostProfileFile>(&t))
+            {
                 Ok(Ok(profile)) => {
                     map.insert(stem.to_string(), profile.pass);
                 }
@@ -124,8 +123,11 @@ fn parse_header(table: &toml::Table) -> SceneHeader {
 }
 
 pub fn apply_header(world: &mut World, table: &toml::Table) {
-    let header = parse_header(table);
-    world.insert_resource(Lighting::from(header.lighting.unwrap_or_default()));
+    apply_scene_header(world, &parse_header(table));
+}
+
+pub fn apply_scene_header(world: &mut World, header: &SceneHeader) {
+    world.insert_resource(Lighting::from(header.lighting.clone().unwrap_or_default()));
     let chain = build_post_chain(world, header.post.as_deref());
     world.insert_resource(chain);
 }

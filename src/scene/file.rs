@@ -63,7 +63,9 @@ impl Scenes {
 }
 
 pub fn load_scenes(path: &Path) -> Scenes {
-    match fs::read_to_string(path).map(|t| toml::from_str::<HashMap<String, PathBuf>>(&t)) {
+    match crate::assets::read_to_string(path)
+        .map(|t| toml::from_str::<HashMap<String, PathBuf>>(&t))
+    {
         Ok(Ok(map)) => Scenes {
             map,
             pending: None,
@@ -131,13 +133,12 @@ pub fn load_prefabs(dir: &Path) -> Prefabs {
     let mut by_id = HashMap::new();
     let mut names = HashMap::new();
     let mut ids = HashMap::new();
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
+    if let Ok(entries) = crate::assets::read_dir(dir) {
+        for path in entries {
             if path.extension().and_then(|e| e.to_str()) != Some("toml") {
                 continue;
             }
-            match fs::read_to_string(&path).map(|t| toml::from_str::<GameObjDef>(&t)) {
+            match crate::assets::read_to_string(&path).map(|t| toml::from_str::<GameObjDef>(&t)) {
                 Ok(Ok(mut def)) => {
                     if def.key.is_empty() {
                         def.key = path
@@ -168,7 +169,7 @@ pub struct SceneFile {
 }
 
 pub fn read_scene_file(scene_path: &Path) -> SceneFile {
-    let Ok(text) = fs::read_to_string(scene_path) else {
+    let Ok(text) = crate::assets::read_to_string(scene_path) else {
         return SceneFile::default();
     };
     let mut header = match toml::from_str::<toml::Table>(&text) {

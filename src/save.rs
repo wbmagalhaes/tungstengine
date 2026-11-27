@@ -39,7 +39,7 @@ pub fn save(world: &World) -> Result<(), String> {
     for (key, save_fn, _) in &reg.entries {
         table.insert(key.clone(), save_fn(world));
     }
-    let text = toml::to_string_pretty(&toml::Value::Table(table)).map_err(|e| e.to_string())?;
+    let text = toml::to_string(&toml::Value::Table(table)).map_err(|e| e.to_string())?;
     storage::write(&reg.key, &text)
 }
 

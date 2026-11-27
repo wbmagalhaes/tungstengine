@@ -3,7 +3,6 @@ pub mod text;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::fs;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Mutex;
@@ -298,11 +297,10 @@ impl Sprites {
 
 pub fn load_sprites(dir: &Path) -> Sprites {
     let mut sprites = Sprites::default();
-    let Ok(entries) = fs::read_dir(dir) else {
+    let Ok(entries) = crate::assets::read_dir(dir) else {
         return sprites;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
+    for path in entries {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         if !matches!(ext, "png" | "jpg" | "jpeg") {
             continue;

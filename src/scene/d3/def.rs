@@ -179,6 +179,7 @@ impl MaterialDef {
             uv_offset: def.uv_offset.unwrap_or(base.uv_offset),
             uv_scale: def.uv_scale.unwrap_or(base.uv_scale),
             params,
+            layer: base.layer,
         }
     }
 }

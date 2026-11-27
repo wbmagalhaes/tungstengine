@@ -27,14 +27,14 @@ impl SceneWatch {
 }
 
 fn file_mtime(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+    crate::assets::modified(path)
 }
 
 fn dir_mtime(dir: &Path) -> Option<SystemTime> {
     let mut latest = file_mtime(dir);
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            if let Ok(m) = entry.metadata().and_then(|m| m.modified()) {
+    if let Ok(entries) = crate::assets::read_dir(dir) {
+        for path in entries {
+            if let Some(m) = crate::assets::modified(&path) {
                 latest = Some(latest.map_or(m, |l| l.max(m)));
             }
         }

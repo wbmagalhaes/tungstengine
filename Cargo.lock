@@ -3211,6 +3211,7 @@ dependencies = [
  "glam",
  "gltf",
  "image",
+ "js-sys",
  "log",
  "png",
  "pollster",
@@ -3238,6 +3239,14 @@ dependencies = [
  "tungstengine",
  "uuid 1.23.3",
  "winit",
+]
+
+[[package]]
+name = "tungstengine-pack"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "toml",
 ]
 
 [[package]]

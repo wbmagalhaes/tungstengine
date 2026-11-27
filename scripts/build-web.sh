@@ -66,13 +66,37 @@ JS_HASH="$(hash_of "$OUT/$LIB.js")"
 JS_NAME="${LIB}.${JS_HASH}.js"
 mv "$OUT/$LIB.js" "$OUT/$JS_NAME"
 
+echo "==> packing asset bundles"
+BUNDLE_TMP="$OUT/.bundles"
+BUNDLES="$(cargo run --release -q --manifest-path "$ENGINE/Cargo.toml" -p tungstengine-pack -- . "$BUNDLE_TMP")"
+ASSET_LIST=""
+PRELOAD_LIST=""
+PRELOAD_LINKS=""
+while read -r NAME MODE COUNT; do
+  [ -n "$NAME" ] || continue
+  BUNDLE_NAME="$NAME.$(hash_of "$BUNDLE_TMP/$NAME.tar").tar"
+  mv "$BUNDLE_TMP/$NAME.tar" "$OUT/$BUNDLE_NAME"
+  echo "  $NAME ($MODE, $COUNT files) -> $BUNDLE_NAME"
+  ASSET_LIST="$ASSET_LIST $NAME=$BUNDLE_NAME"
+  if [ "$MODE" = preload ]; then
+    PRELOAD_LIST="$PRELOAD_LIST $NAME"
+    PRELOAD_LINKS="$PRELOAD_LINKS<link rel=\"preload\" href=\"$BUNDLE_NAME\" as=\"fetch\" crossorigin>
+"
+  fi
+done <<< "$BUNDLES"
+rm -rf "$BUNDLE_TMP"
+
 echo "==> writing index.html"
 template() {
   if [ -f "web/$1" ]; then cat "web/$1"; else cat "$ENGINE/web/$1"; fi
 }
 
-GAME='<div id="loading">loading…</div>
-<canvas id="game" tabindex="0"></canvas>'
+CANVAS_ATTRS=""
+if [ -n "$ASSET_LIST" ]; then
+  CANVAS_ATTRS=" data-assets=\"${ASSET_LIST# }\" data-preload=\"${PRELOAD_LIST# }\""
+fi
+GAME="$PRELOAD_LINKS<div id=\"loading\">loading…</div>
+<canvas id=\"game\" tabindex=\"0\"$CANVAS_ATTRS></canvas>"
 WRAPPER="$(template wrapper.html)"
 WRAPPER="${WRAPPER//\{\{game\}\}/$GAME}"
 STYLE="$(template style.css)"
@@ -97,6 +121,6 @@ echo "  $TARBALL ($(du -h "$TARBALL" | cut -f1))"
 echo
 echo "cache-control:"
 echo "  index.html                  -> no-cache (must revalidate)"
-echo "  *.js / *.wasm               -> immutable, max-age=31536000"
+echo "  *.js / *.wasm / *.tar       -> immutable, max-age=31536000"
 echo
 echo "serve locally:  python3 -m http.server -d $OUT 8080"

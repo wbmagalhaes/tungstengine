@@ -47,15 +47,14 @@ impl Localization {
     }
 
     pub fn load_dir(&mut self, dir: &Path) -> Result<(), String> {
-        for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
-            let path = entry.path();
+        for path in crate::assets::read_dir(dir).map_err(|e| e.to_string())? {
             if path.extension().and_then(|e| e.to_str()) != Some("toml") {
                 continue;
             }
             let Some(locale) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            let text = crate::assets::read_to_string(&path).map_err(|e| e.to_string())?;
             self.load_str(locale, &text)
                 .map_err(|e| format!("{}: {e}", path.display()))?;
         }

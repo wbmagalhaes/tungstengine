@@ -1,4 +1,3 @@
-use std::fs;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -55,7 +54,7 @@ impl Rules {
 }
 
 pub fn load_rules(path: &Path) -> Rules {
-    fs::read_to_string(path)
+    crate::assets::read_to_string(path)
         .ok()
         .and_then(|t| toml::from_str::<Rules>(&t).ok())
         .unwrap_or_default()

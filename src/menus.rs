@@ -12,6 +12,7 @@ use crate::ui::{
 const BUTTON_W: f32 = 300.0;
 const BUTTON_H: f32 = 50.0;
 const ROW_H: f32 = 40.0;
+const TOGGLE_H: f32 = 40.0;
 
 #[derive(Clone, Copy, PartialEq, Default)]
 enum Page {
@@ -40,11 +41,18 @@ impl Default for MenuStyle {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct MenuToggle {
+    pub label: String,
+    pub on: bool,
+}
+
 #[derive(Resource, Default)]
 pub struct GameMenu {
     pub style: MenuStyle,
     pub bindings_key: String,
     pub settings_key: String,
+    pub toggles: Vec<MenuToggle>,
     open: bool,
     page: Page,
     capturing: Option<String>,
@@ -54,6 +62,7 @@ pub struct GameMenu {
 pub struct MenuOutcome {
     pub settings_changed: bool,
     pub fullscreen_toggled: bool,
+    pub toggles_changed: bool,
     pub quit: bool,
 }
 
@@ -215,11 +224,12 @@ pub fn draw(
         return out;
     }
     let (page, style) = (menu.page, menu.style.clone());
+    let mut toggles = menu.toggles.clone();
     let z = style.z;
     let names: Vec<String> = world.input().actions.names().map(str::to_string).collect();
     let (w, h) = match page {
         Page::Main => (460.0, 396.0),
-        Page::Settings => (460.0, 410.0),
+        Page::Settings => (460.0, 410.0 + toggles.len() as f32 * TOGGLE_H),
         Page::Controls => (520.0, 230.0 + names.len() as f32 * ROW_H),
     };
 
@@ -317,6 +327,15 @@ pub fn draw(
                         .z(z + 0.02),
                 )
                 .changed();
+            for (i, toggle) in toggles.iter_mut().enumerate() {
+                out.toggles_changed |= ui
+                    .add(
+                        Checkbox::new(&mut toggle.on, &toggle.label)
+                            .at(card.x + 40.0, card.y + 272.0 + (i + 1) as f32 * TOGGLE_H)
+                            .z(z + 0.02),
+                    )
+                    .changed();
+            }
             if button(
                 ui,
                 slot(card.y + card.h - 74.0),
@@ -331,6 +350,9 @@ pub fn draw(
     }
 
     if let Ok(m) = world.resource_mut::<GameMenu>() {
+        if out.toggles_changed {
+            m.toggles = toggles;
+        }
         if let Some(p) = next {
             m.page = p;
             m.capturing = None;

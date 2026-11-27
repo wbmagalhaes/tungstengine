@@ -82,7 +82,7 @@ void main() {
     vec3 p = vert(in_position);
     mat4 model = mat4(m0, m1, m2, m3);
     vec4 world = model * vec4(p, 1.0);
-    gl_Position = camera.view_proj * world;
+    gl_Position = clip(camera.view_proj * world);
     v_normal = normalize((model * vec4(in_normal, 0.0)).xyz);
     v_color = in_color * in_vcolor;
     v_world = world.xyz;
@@ -147,6 +147,7 @@ void main() {
 "#;
 
 const DEFAULT_VERT: &str = "vec3 vert(vec3 pos) { return pos; }\n";
+const DEFAULT_CLIP: &str = "vec4 clip(vec4 pos) { return pos; }\n";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(untagged)]
@@ -202,18 +203,24 @@ struct ShaderEntry {
 }
 
 fn file_mtime(path: &str) -> Option<std::time::SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+    crate::assets::modified(path)
 }
 
 fn compile(source: String) -> (String, String, Vec<ParamField>) {
     let (vertex, fragment) = if source.contains("#version") {
         (source.clone(), source)
     } else {
-        let body = if source.contains("vert(") {
-            source
+        let vert = if source.contains("vert(") {
+            ""
         } else {
-            format!("{DEFAULT_VERT}{source}")
+            DEFAULT_VERT
         };
+        let clip = if source.contains("clip(") {
+            ""
+        } else {
+            DEFAULT_CLIP
+        };
+        let body = format!("{vert}{clip}{source}");
         (
             format!("{SHADER_COMMON}{VERTEX_HEAD}{body}{VERTEX_MAIN}"),
             format!("{SHADER_COMMON}{FRAGMENT_HEAD}{body}{FRAGMENT_MAIN}"),
@@ -276,7 +283,7 @@ impl ShaderRegistry {
                 continue;
             }
             entry.mtime = mtime;
-            if let Ok(source) = std::fs::read_to_string(&path) {
+            if let Ok(source) = crate::assets::read_to_string(&path) {
                 let (vertex, fragment, params) = compile(source);
                 entry.vertex = vertex;
                 entry.fragment = fragment;
@@ -292,7 +299,7 @@ impl ShaderRegistry {
             return handle;
         }
         if name.ends_with(".glsl") {
-            match std::fs::read_to_string(name) {
+            match crate::assets::read_to_string(name) {
                 Ok(source) => return self.intern(name, source),
                 Err(e) => log::error!("shader `{name}`: {e}"),
             }
@@ -406,6 +413,7 @@ mod tests {
             "snippet",
             "layout(set = 1, binding = 0) uniform Material { vec4 tint; } mat;\n\
              vec3 vert(vec3 p) { return p + vec3(0.0, sin(u_time), 0.0); }\n\
+             vec4 clip(vec4 p) { return vec4(floor(p.xy * 80.0) / 80.0, p.zw); }\n\
              vec4 frag(Surface s) { return s.color * mat.tint + vec4(u_cam, u_time); }"
                 .to_string(),
         );

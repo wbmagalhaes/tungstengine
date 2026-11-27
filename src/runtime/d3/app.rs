@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Instant;
+use web_time::Instant;
 
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -14,17 +14,18 @@ use crate::ecs::prelude::*;
 use crate::ui::UI;
 
 use crate::input::{Input, PadBackend};
-use crate::render::d3::gfx::Gfx;
+use crate::render::d3::gfx::{Gfx, GpuContext};
 use crate::render::d3::{
     Camera, CameraView, CursorRay, Faces, Hovered, Lighting, MainCam, MeshRegistry, Outline,
-    OverlayHook, PostChain, PostRegistry, RenderItem, RenderSlot, Renderer, Scene, Shader,
-    ShaderRegistry, Transition, TransitionMask, propagate_transforms,
+    OverlayHook, PostChain, PostRegistry, RenderItem, RenderSlot, Renderer, Scene, ShaderRegistry,
+    Transition, TransitionMask, propagate_transforms,
 };
 
 #[derive(Default, Resource)]
 pub struct AppControl {
     pub should_exit: bool,
     pub fullscreen: Option<bool>,
+    pub cursor_lock: Option<bool>,
 }
 
 #[derive(Resource)]
@@ -52,6 +53,31 @@ pub struct App {
     gfx: Option<Gfx>,
     last: Instant,
     pads: Option<PadBackend>,
+    cursor_locked: bool,
+    #[cfg(target_arch = "wasm32")]
+    pending: std::rc::Rc<std::cell::RefCell<Option<GpuContext>>>,
+}
+
+pub type SetupFn = fn(&mut World);
+
+pub fn run(setup: SetupFn, frame_ui: FrameUi) -> Result<(), winit::error::EventLoopError> {
+    let mut world = World::new();
+    setup(&mut world);
+    App::new(world, frame_ui).run()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn run_web(setup: SetupFn, frame_ui: FrameUi) {
+    console_error_panic_hook::set_once();
+    let _ = console_log::init_with_level(log::Level::Warn);
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Err(e) = crate::assets::load_preload().await {
+            log::error!("{e}");
+        }
+        if let Err(e) = run(setup, frame_ui) {
+            log::error!("event loop: {e}");
+        }
+    });
 }
 
 fn main_camera(world: &World) -> Option<(Mat4, f32, f32, f32)> {
@@ -112,6 +138,7 @@ fn gather_scene(world: &World) -> Scene {
                 uv_offset: s.material.uv_offset,
                 uv_scale: s.material.uv_scale,
                 params: s.material.params,
+                layer: s.material.layer,
                 cast_shadows: r.cast_shadows,
                 outline_occlude: r.outline_occlude,
             });
@@ -136,13 +163,14 @@ fn gather_scene(world: &World) -> Scene {
                     mesh: s.mesh,
                     model,
                     color: o.color,
-                    shader: Shader::UNLIT,
+                    shader: s.material.shader,
                     faces: Faces::Both,
                     metallic: 0.0,
                     roughness: 1.0,
                     uv_offset: [0.0, 0.0],
                     uv_scale: [1.0, 1.0],
                     params: [0.0; 16],
+                    layer: crate::render::d3::DepthLayer::Normal,
                     cast_shadows: false,
                     outline_occlude: true,
                 });
@@ -216,6 +244,21 @@ pub fn tick(world: &mut World, ui: &mut UI, frame_ui: FrameUi, w: f32, h: f32, d
     propagate_transforms(world);
 }
 
+fn lock_cursor(window: &Window, on: bool) {
+    use winit::window::CursorGrabMode;
+    let result = if on {
+        window
+            .set_cursor_grab(CursorGrabMode::Locked)
+            .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined))
+    } else {
+        window.set_cursor_grab(CursorGrabMode::None)
+    };
+    if let Err(e) = result {
+        log::warn!("cursor grab: {e}");
+    }
+    window.set_cursor_visible(!on);
+}
+
 fn update_cursor_ray(world: &mut World, cursor: (f32, f32), w: f32, h: f32) {
     let Some((cam_world, fov, near, far)) = main_camera(world) else {
         return;
@@ -235,9 +278,18 @@ fn update_cursor_ray(world: &mut World, cursor: (f32, f32), w: f32, h: f32) {
 }
 
 impl App {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn run(mut self) -> Result<(), winit::error::EventLoopError> {
         let event_loop = winit::event_loop::EventLoop::new()?;
         event_loop.run_app(&mut self)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn run(self) -> Result<(), winit::error::EventLoopError> {
+        use winit::platform::web::EventLoopExtWebSys;
+        let event_loop = winit::event_loop::EventLoop::new()?;
+        event_loop.spawn_app(self);
+        Ok(())
     }
 
     pub fn new(mut world: World, frame_ui: FrameUi) -> Self {
@@ -251,7 +303,61 @@ impl App {
             gfx: None,
             last: Instant::now(),
             pads: PadBackend::new(),
+            cursor_locked: false,
+            #[cfg(target_arch = "wasm32")]
+            pending: Default::default(),
         }
+    }
+
+    fn build_gfx(&self, gpu: GpuContext) -> Gfx {
+        let registry = self
+            .world
+            .resource::<MeshRegistry>()
+            .expect("MeshRegistry resource");
+        let shaders = self
+            .world
+            .resource::<ShaderRegistry>()
+            .expect("ShaderRegistry resource");
+        let (shadow_size, samples) = self
+            .world
+            .resource::<crate::render::d3::GfxConfig>()
+            .map(|c| (c.shadow_size, c.msaa))
+            .unwrap_or((2048, 1));
+        let sprites = self
+            .world
+            .resource::<crate::sprites::Sprites>()
+            .expect("Sprites resource");
+        let mask = self
+            .world
+            .resource::<TransitionMask>()
+            .cloned()
+            .unwrap_or_default();
+        Gfx::with_context(
+            gpu,
+            registry,
+            shaders,
+            sprites,
+            &mask.0,
+            shadow_size,
+            samples,
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn take_pending_gfx(&mut self) {
+        if self.gfx.is_some() {
+            return;
+        }
+        let Some(gpu) = self.pending.borrow_mut().take() else {
+            return;
+        };
+        let mut gfx = self.build_gfx(gpu);
+        if let Some(window) = self.window.as_ref() {
+            let size = window.inner_size();
+            gfx.resize(size.width, size.height);
+        }
+        self.gfx = Some(gfx);
+        self.last = Instant::now();
     }
 
     fn with_input(&mut self, f: impl FnOnce(&mut Input)) {
@@ -279,42 +385,34 @@ impl ApplicationHandler for App {
         let attributes = Window::default_attributes()
             .with_title(title)
             .with_fullscreen(fullscreen);
+        #[cfg(target_arch = "wasm32")]
+        let attributes = {
+            use wasm_bindgen::JsCast;
+            use winit::platform::web::WindowAttributesExtWebSys;
+            let canvas = web_sys::window()
+                .and_then(|w| w.document())
+                .and_then(|d| d.get_element_by_id("game"))
+                .and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok());
+            attributes.with_canvas(canvas).with_prevent_default(true)
+        };
         let window = Arc::new(event_loop.create_window(attributes).unwrap());
-        let registry = self
-            .world
-            .resource::<MeshRegistry>()
-            .expect("MeshRegistry resource");
-        let shaders = self
-            .world
-            .resource::<ShaderRegistry>()
-            .expect("ShaderRegistry resource");
-        let (shadow_size, samples) = self
-            .world
-            .resource::<crate::render::d3::GfxConfig>()
-            .map(|c| (c.shadow_size, c.msaa))
-            .unwrap_or((2048, 1));
-        let sprites = self
-            .world
-            .resource::<crate::sprites::Sprites>()
-            .expect("Sprites resource");
-        let mask = self
-            .world
-            .resource::<TransitionMask>()
-            .cloned()
-            .unwrap_or_default();
-        let gfx = pollster::block_on(Gfx::new(
-            window.clone(),
-            registry,
-            shaders,
-            sprites,
-            &mask.0,
-            shadow_size,
-            samples,
-        ));
-        match gfx {
-            Ok(gfx) => {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let slot = self.pending.clone();
+            let target = window.clone();
+            self.window = Some(window);
+            wasm_bindgen_futures::spawn_local(async move {
+                match Gfx::context(target).await {
+                    Ok(gpu) => *slot.borrow_mut() = Some(gpu),
+                    Err(e) => log::error!("{e}"),
+                }
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        match pollster::block_on(Gfx::context(window.clone())) {
+            Ok(gpu) => {
+                self.gfx = Some(self.build_gfx(gpu));
                 self.window = Some(window);
-                self.gfx = Some(gfx);
                 self.last = Instant::now();
             }
             Err(e) => {
@@ -327,6 +425,11 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Focused(true) if self.cursor_locked => {
+                if let Some(window) = self.window.as_ref() {
+                    lock_cursor(window, true);
+                }
+            }
             WindowEvent::Resized(size) => {
                 if let Some(gfx) = self.gfx.as_mut() {
                     gfx.resize(size.width, size.height);
@@ -336,6 +439,12 @@ impl ApplicationHandler for App {
                 self.with_input(|input| input.cursor = (position.x as f32, position.y as f32));
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                if state.is_pressed()
+                    && self.cursor_locked
+                    && let Some(window) = self.window.as_ref()
+                {
+                    lock_cursor(window, true);
+                }
                 self.with_input(|input| input.set_mouse(button, state.is_pressed()));
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -356,6 +465,11 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                #[cfg(target_arch = "wasm32")]
+                self.take_pending_gfx();
+                if self.gfx.is_none() {
+                    return;
+                }
                 let now = Instant::now();
                 let dt = (now - self.last).as_secs_f32().min(0.1);
                 self.last = now;
@@ -373,6 +487,17 @@ impl ApplicationHandler for App {
                 if let (Some(on), Some(window)) = (fullscreen, self.window.as_ref()) {
                     window
                         .set_fullscreen(on.then_some(winit::window::Fullscreen::Borderless(None)));
+                }
+                let cursor_lock = self
+                    .world
+                    .resource_mut::<AppControl>()
+                    .ok()
+                    .and_then(|c| c.cursor_lock.take());
+                if let Some(on) = cursor_lock {
+                    self.cursor_locked = on;
+                    if let Some(window) = self.window.as_ref() {
+                        lock_cursor(window, on);
+                    }
                 }
 
                 let (w, h) = self.gfx.as_ref().map(Gfx::size).unwrap_or((0.0, 0.0));
@@ -438,6 +563,9 @@ impl ApplicationHandler for App {
                     if let Ok(post) = self.world.resource::<PostRegistry>() {
                         gfx.ensure_post_programs(post);
                     }
+                    if let Ok(meshes) = self.world.resource_mut::<MeshRegistry>() {
+                        gfx.sync_meshes(meshes);
+                    }
                     gfx.render(
                         &scene,
                         examine.as_ref(),
@@ -449,6 +577,17 @@ impl ApplicationHandler for App {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn device_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _id: winit::event::DeviceId,
+        event: winit::event::DeviceEvent,
+    ) {
+        if let winit::event::DeviceEvent::MouseMotion { delta } = event {
+            self.with_input(|input| input.add_mouse_motion(delta.0 as f32, delta.1 as f32));
         }
     }
 

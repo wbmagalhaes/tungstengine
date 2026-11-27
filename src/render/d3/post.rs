@@ -61,7 +61,7 @@ struct PostEntry {
 }
 
 fn post_mtime(path: &str) -> Option<std::time::SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+    crate::assets::modified(path)
 }
 
 #[derive(Resource, Default)]
@@ -75,7 +75,7 @@ impl PostRegistry {
         if let Some(&handle) = self.by_name.get(path) {
             return Some(handle);
         }
-        let source = match std::fs::read_to_string(path) {
+        let source = match crate::assets::read_to_string(path) {
             Ok(s) => s,
             Err(e) => {
                 log::error!("post shader `{path}`: {e}");
@@ -103,7 +103,7 @@ impl PostRegistry {
                 continue;
             }
             entry.mtime = mtime;
-            if let Ok(source) = std::fs::read_to_string(&entry.path) {
+            if let Ok(source) = crate::assets::read_to_string(&entry.path) {
                 let fragment = format!("{POST_PRELUDE}\n{source}{POST_MAIN}");
                 entry.params = reflect_params(&fragment);
                 entry.fragment = fragment;

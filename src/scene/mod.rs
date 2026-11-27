@@ -27,8 +27,8 @@ pub use d3::def::{MESH_NAMES, camera, walk_grid};
 pub use d3::spawn::set_mesh;
 #[cfg(feature = "3d")]
 pub use d3::{
-    Materials, PostProfiles, SceneHeader, load_materials, load_post_profiles, read_scene_header,
-    save_scene, save_scene_with,
+    Materials, PostProfiles, SceneHeader, apply_scene_header, load_materials, load_post_profiles,
+    read_scene_header, save_scene, save_scene_with,
 };
 
 pub mod prelude {

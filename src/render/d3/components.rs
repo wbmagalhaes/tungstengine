@@ -47,6 +47,22 @@ impl Faces {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum DepthLayer {
+    Behind,
+    #[default]
+    Normal,
+    Front,
+}
+
+impl DepthLayer {
+    pub const ALL: [DepthLayer; 3] = [DepthLayer::Behind, DepthLayer::Normal, DepthLayer::Front];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Material {
     pub color: Color,
@@ -57,6 +73,7 @@ pub struct Material {
     pub uv_offset: [f32; 2],
     pub uv_scale: [f32; 2],
     pub params: [f32; 16],
+    pub layer: DepthLayer,
 }
 
 impl Material {
@@ -69,6 +86,7 @@ impl Material {
         uv_offset: [0.0, 0.0],
         uv_scale: [1.0, 1.0],
         params: [0.0; 16],
+        layer: DepthLayer::Normal,
     };
     pub const UNLIT: Material = Material {
         color: Color::WHITE,
@@ -79,10 +97,16 @@ impl Material {
         uv_offset: [0.0, 0.0],
         uv_scale: [1.0, 1.0],
         params: [0.0; 16],
+        layer: DepthLayer::Normal,
     };
 
     pub fn color(mut self, color: Color) -> Self {
         self.color = color;
+        self
+    }
+
+    pub fn layer(mut self, layer: DepthLayer) -> Self {
+        self.layer = layer;
         self
     }
 

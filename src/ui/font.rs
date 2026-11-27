@@ -113,7 +113,7 @@ const BOLD_ITALIC: &[u8] = include_bytes!("../../assets/fonts/DejaVuSans-BoldObl
 
 fn face_bytes(path: Option<&String>, default: &'static [u8]) -> Vec<u8> {
     if let Some(p) = path.filter(|p| !p.is_empty()) {
-        match std::fs::read(p) {
+        match crate::assets::read(p) {
             Ok(b) => return b,
             Err(e) => log::warn!("font `{p}` failed to load ({e}); using embedded default"),
         }

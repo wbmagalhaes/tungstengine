@@ -12,6 +12,7 @@ use super::mumble::vowel_between;
 use super::{Dialog, PortraitSide};
 
 const SIDE: f32 = 40.0;
+const MAX_WIDTH: f32 = 760.0;
 const BOTTOM: f32 = 24.0;
 const HEIGHT: f32 = 132.0;
 const PAD: f32 = 18.0;
@@ -46,7 +47,8 @@ struct Scene<'a> {
 fn draw(ui: &mut UI, scene: &Scene) -> (Option<usize>, Option<usize>) {
     let t = ui.theme;
     let top = ui.height - HEIGHT - BOTTOM;
-    let r = Rect::new(SIDE, top, ui.width - SIDE * 2.0, HEIGHT).with_z(Z);
+    let w = (ui.width - SIDE * 2.0).min(MAX_WIDTH);
+    let r = Rect::new((ui.width - w) / 2.0, top, w, HEIGHT).with_z(Z);
     ui.fill_bordered(
         r,
         t.panel_bg,

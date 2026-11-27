@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::fs;
 use std::path::Path;
 
 use crate::ecs::Resource;
@@ -38,11 +37,13 @@ impl Texture2D {
     }
 
     pub fn load(path: &Path) -> Option<Texture2D> {
-        Self::from_png(&fs::read(path).ok()?)
+        Self::from_png(&crate::assets::read(path).ok()?)
     }
 
     pub fn from_file(path: &Path) -> Option<Texture2D> {
-        let img = image::open(path).ok()?.to_rgba8();
+        let img = image::load_from_memory(&crate::assets::read(path).ok()?)
+            .ok()?
+            .to_rgba8();
         Some(Texture2D {
             width: img.width(),
             height: img.height(),
@@ -74,9 +75,8 @@ impl Textures {
 
 pub fn load_textures(dir: &Path) -> Textures {
     let mut map = HashMap::new();
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
+    if let Ok(entries) = crate::assets::read_dir(dir) {
+        for path in entries {
             if path.extension().and_then(|e| e.to_str()) != Some("png") {
                 continue;
             }

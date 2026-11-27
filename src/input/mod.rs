@@ -26,6 +26,7 @@ pub struct Input {
     main_pad: Option<usize>,
     extra_players: Vec<PlayerSlot>,
     scroll: f32,
+    mouse_motion: (f32, f32),
     mouse_down: HashSet<MouseButton>,
     mouse_pressed: HashSet<MouseButton>,
     mouse_released: HashSet<MouseButton>,
@@ -46,6 +47,7 @@ impl Input {
         self.key_held_time.clear();
         self.typed.clear();
         self.scroll = 0.0;
+        self.mouse_motion = (0.0, 0.0);
     }
 
     pub fn end_frame(&mut self) {
@@ -57,6 +59,7 @@ impl Input {
         self.keys_released.clear();
         self.typed.clear();
         self.scroll = 0.0;
+        self.mouse_motion = (0.0, 0.0);
     }
 }
 

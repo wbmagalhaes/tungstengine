@@ -65,10 +65,16 @@ impl YarnRunner {
     pub fn from_dir(dir: &Path) -> Option<Self> {
         let mut compiler = YarnCompiler::new();
         let mut any = false;
-        for entry in std::fs::read_dir(dir).ok()?.flatten() {
-            let path = entry.path();
+        for path in crate::assets::read_dir(dir).ok()? {
             if path.extension().and_then(|e| e.to_str()) == Some("yarn") {
-                compiler.read_file(&path);
+                let Ok(source) = crate::assets::read_to_string(&path) else {
+                    log::error!("yarn `{}`: failed to read", path.display());
+                    continue;
+                };
+                compiler.add_file(YarnFile {
+                    file_name: path.to_string_lossy().into_owned(),
+                    source,
+                });
                 any = true;
             }
         }

@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::fs;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -137,7 +136,8 @@ fn with_ids(mut map: HashMap<String, Actor>) -> Actors {
 }
 
 pub fn load_actors(path: &Path) -> Actors {
-    match fs::read_to_string(path).map(|t| toml::from_str::<HashMap<String, Actor>>(&t)) {
+    match crate::assets::read_to_string(path).map(|t| toml::from_str::<HashMap<String, Actor>>(&t))
+    {
         Ok(Ok(map)) => with_ids(map),
         Ok(Err(e)) => {
             log::error!("actors `{}`: {e}", path.display());

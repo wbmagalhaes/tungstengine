@@ -3,6 +3,7 @@ extern crate self as tungstengine;
 pub use glam as math;
 
 pub mod animation;
+pub mod assets;
 pub mod audio;
 pub mod clipboard;
 pub mod color;
@@ -48,6 +49,17 @@ macro_rules! web_entry {
         #[$crate::wasm_bindgen::prelude::wasm_bindgen(start, wasm_bindgen = $crate::wasm_bindgen)]
         pub fn web_start() {
             $crate::runtime::d2::run($setup, $frame).expect("event loop");
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! web_entry_3d {
+    ($setup:expr, $frame:expr) => {
+        #[cfg(target_arch = "wasm32")]
+        #[$crate::wasm_bindgen::prelude::wasm_bindgen(start, wasm_bindgen = $crate::wasm_bindgen)]
+        pub fn web_start() {
+            $crate::runtime::d3::run_web($setup, $frame);
         }
     };
 }

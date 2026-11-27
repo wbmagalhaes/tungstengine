@@ -1,3 +1,4 @@
+use crate::render::d3::DepthLayer;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -113,6 +114,7 @@ pub struct RenderItem {
     pub uv_offset: [f32; 2],
     pub uv_scale: [f32; 2],
     pub params: [f32; 16],
+    pub layer: DepthLayer,
     pub cast_shadows: bool,
     pub outline_occlude: bool,
 }
@@ -481,6 +483,7 @@ pub struct MeshRegistry {
     names: HashMap<String, Vec<String>>,
     skeletons: HashMap<String, Arc<Skeleton>>,
     tex_paths: HashMap<String, usize>,
+    dirty: Vec<usize>,
 }
 
 impl MeshRegistry {
@@ -581,7 +584,7 @@ impl MeshRegistry {
         if let Some(&i) = self.tex_paths.get(path) {
             return Some(i);
         }
-        let bytes = std::fs::read(path).ok()?;
+        let bytes = crate::assets::read(path).ok()?;
         let tex = Texture2D::from_png(&bytes)?;
         let i = self.images.len();
         self.images.push(tex);
@@ -612,6 +615,26 @@ impl MeshRegistry {
     pub fn data(&self) -> &[(Vec<Vertex>, Vec<u32>)] {
         &self.data
     }
+
+    pub fn add(&mut self, verts: Vec<Vertex>, indices: Vec<u32>) -> Mesh {
+        let mesh = self.push_mesh(verts, indices);
+        self.dirty.push(mesh.index());
+        mesh
+    }
+
+    pub fn update_vertices(&mut self, mesh: Mesh, verts: Vec<Vertex>) {
+        if let Some(entry) = self.data.get_mut(mesh.index()) {
+            entry.0 = verts;
+            self.dirty.push(mesh.index());
+        }
+    }
+
+    pub fn take_dirty(&mut self) -> Vec<usize> {
+        let mut out = std::mem::take(&mut self.dirty);
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
 }
 
 pub struct LoadedPrimitive {
@@ -631,7 +654,7 @@ pub struct LoadedModel {
 }
 
 pub fn load_glb(path: &str) -> Option<LoadedModel> {
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = crate::assets::read(path).ok()?;
     let gltf = gltf::Gltf::from_slice(&bytes).ok()?;
     let blob = gltf.blob.as_deref();
     let buffers: Vec<&[u8]> = gltf
@@ -847,6 +870,7 @@ pub fn load_glb(path: &str) -> Option<LoadedModel> {
                 uv_offset,
                 uv_scale,
                 params: [0.0; 16],
+                layer: DepthLayer::Normal,
             };
             let name = mat.name().unwrap_or_default().to_string();
             prims.push(LoadedPrimitive {
@@ -955,12 +979,11 @@ pub struct OverlayHook {
 }
 
 pub fn load_models(reg: &mut MeshRegistry, dir: &std::path::Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = crate::assets::read_dir(dir) else {
         return;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
+    for path in entries {
+        if crate::assets::is_dir(&path) {
             load_models(reg, &path);
         } else if path.extension().and_then(|e| e.to_str()) == Some("glb")
             && let Some(s) = path.to_str()
