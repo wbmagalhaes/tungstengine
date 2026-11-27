@@ -210,6 +210,7 @@ fn file_mtime(path: &str) -> Option<std::time::SystemTime> {
 
 fn compile(source: String) -> (String, String, Vec<ParamField>) {
     let affine = source.contains("#define AFFINE_UV");
+    let no_depth = source.contains("#define NO_DEPTH_OUT");
     let (vertex, fragment) = if source.contains("#version") {
         (source.clone(), source)
     } else {
@@ -234,21 +235,32 @@ fn compile(source: String) -> (String, String, Vec<ParamField>) {
             vertex
                 .replace(
                     "out vec2 v_mr;",
-                    "out vec2 v_mr;\nlayout(location = 6) noperspective out vec2 v_uv_affine;",
+                    "out vec2 v_mr;\nlayout(location = 6) out vec3 v_uv_affine;",
                 )
                 .replace(
                     "v_uv = in_uv * in_uvt.xy + in_uvt.zw;",
-                    "v_uv = in_uv * in_uvt.xy + in_uvt.zw;\n    v_uv_affine = v_uv;",
+                    "v_uv = in_uv * in_uvt.xy + in_uvt.zw;\n    v_uv_affine = vec3(v_uv * gl_Position.w, gl_Position.w);",
                 ),
             fragment
                 .replace(
                     "in vec2 v_mr;",
-                    "in vec2 v_mr;\nlayout(location = 6) noperspective in vec2 v_uv_affine;",
+                    "in vec2 v_mr;\nlayout(location = 6) in vec3 v_uv_affine;",
                 )
-                .replace("s.uv = v_uv;", "s.uv = mix(v_uv, v_uv_affine, AFFINE_UV);"),
+                .replace(
+                    "s.uv = v_uv;",
+                    "s.uv = mix(v_uv, v_uv_affine.xy / v_uv_affine.z, AFFINE_UV);",
+                ),
         )
     } else {
         (vertex, fragment)
+    };
+    let fragment = if no_depth {
+        fragment.replace(
+            "depth_out = vec4(length(v_world - u_cam), 0.0, 0.0, 1.0);",
+            "depth_out = vec4(0.0);",
+        )
+    } else {
+        fragment
     };
     let params = reflect_params(&fragment);
     (vertex, fragment, params)
@@ -464,8 +476,9 @@ mod tests {
         );
         let vertex = reg.vertex_source(handle as usize);
         let fragment = reg.fragment_source(handle as usize);
-        assert!(vertex.contains("noperspective out vec2 v_uv_affine;"));
-        assert!(fragment.contains("mix(v_uv, v_uv_affine, AFFINE_UV)"));
+        assert!(vertex.contains("out vec3 v_uv_affine;"));
+        assert!(!vertex.contains("noperspective"));
+        assert!(fragment.contains("v_uv_affine.xy / v_uv_affine.z"));
         compiles(vertex, naga::ShaderStage::Vertex, "VERTEX");
         compiles(fragment, naga::ShaderStage::Fragment, "FRAGMENT");
     }

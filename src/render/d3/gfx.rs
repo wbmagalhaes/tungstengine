@@ -1507,17 +1507,15 @@ impl Gfx {
                 dst_factor: wgpu::BlendFactor::One,
                 operation: wgpu::BlendOperation::Add,
             };
-            let (color_blend, depth_mask) = if additive {
-                (
-                    Some(wgpu::BlendState {
-                        color: add,
-                        alpha: keep,
-                    }),
-                    wgpu::ColorWrites::empty(),
-                )
+            let color_blend = if additive {
+                Some(wgpu::BlendState {
+                    color: add,
+                    alpha: keep,
+                })
             } else {
-                (None, wgpu::ColorWrites::ALL)
+                None
             };
+            let depth_mask = wgpu::ColorWrites::ALL;
             self.gpu
                 .device
                 .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1567,7 +1565,7 @@ impl Gfx {
                             }),
                             Some(wgpu::ColorTargetState {
                                 format: DEPTH_TARGET,
-                                blend: None,
+                                blend: color_blend,
                                 write_mask: depth_mask,
                             }),
                         ],
@@ -1837,21 +1835,23 @@ impl Gfx {
 
         let mut scene_draws: Vec<SceneDraw> = groups
             .iter()
-            .map(|(&(blend, prog, mesh, face, layer, pid, cast, occlude), insts)| {
-                let buf = self.pooled_instances(bytemuck::cast_slice(insts));
-                SceneDraw {
-                    blend,
-                    prog,
-                    mesh,
-                    face,
-                    layer,
-                    pid,
-                    cast,
-                    occlude,
-                    buffer: buf,
-                    count: insts.len() as u32,
-                }
-            })
+            .map(
+                |(&(blend, prog, mesh, face, layer, pid, cast, occlude), insts)| {
+                    let buf = self.pooled_instances(bytemuck::cast_slice(insts));
+                    SceneDraw {
+                        blend,
+                        prog,
+                        mesh,
+                        face,
+                        layer,
+                        pid,
+                        cast,
+                        occlude,
+                        buffer: buf,
+                        count: insts.len() as u32,
+                    }
+                },
+            )
             .collect();
         scene_draws.sort_by_key(|d| {
             (

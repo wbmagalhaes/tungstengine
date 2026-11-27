@@ -8,8 +8,8 @@ pub mod view;
 pub use view::load_models;
 
 pub use components::{
-    Blend, Camera, DepthLayer, Faces, Hovered, MainCam, Material, Mesh, Outline, RenderSlot, Renderer,
-    Shader,
+    Blend, Camera, DepthLayer, Faces, Hovered, MainCam, Material, Mesh, Outline, RenderSlot,
+    Renderer, Shader,
 };
 pub use gfx::GfxConfig;
 pub use post::{PostChain, PostPass, PostRegistry};
