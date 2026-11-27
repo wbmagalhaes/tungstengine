@@ -263,8 +263,39 @@ fn make_depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgp
     tex.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
+fn pad_uniform_blocks(module: &mut wgpu::naga::Module) {
+    use wgpu::naga::{AddressSpace, Type, TypeInner};
+    let uniforms: Vec<_> = module
+        .global_variables
+        .iter()
+        .filter(|(_, var)| var.space == AddressSpace::Uniform)
+        .map(|(handle, var)| (handle, var.ty))
+        .collect();
+    for (handle, ty) in uniforms {
+        let original = module.types[ty].clone();
+        let TypeInner::Struct { members, span } = original.inner else {
+            continue;
+        };
+        if span % 16 == 0 {
+            continue;
+        }
+        let padded = module.types.insert(
+            Type {
+                name: original.name,
+                inner: TypeInner::Struct {
+                    members,
+                    span: span.next_multiple_of(16),
+                },
+            },
+            module.types.get_span(ty),
+        );
+        module.global_variables[handle].ty = padded;
+    }
+}
+
 fn glsl_module(
     device: &wgpu::Device,
+    label: &str,
     src: &str,
     stage: wgpu::naga::ShaderStage,
 ) -> wgpu::ShaderModule {
@@ -272,13 +303,22 @@ fn glsl_module(
         wgpu::naga::ShaderStage::Vertex => "VERTEX",
         _ => "FRAGMENT",
     };
-    device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("glsl"),
-        source: wgpu::ShaderSource::Glsl {
+    let mut options = wgpu::naga::front::glsl::Options::from(stage);
+    options.defines.insert(define.to_string(), "1".to_string());
+    let source = match wgpu::naga::front::glsl::Frontend::default().parse(&options, src) {
+        Ok(mut module) => {
+            pad_uniform_blocks(&mut module);
+            wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module))
+        }
+        Err(_) => wgpu::ShaderSource::Glsl {
             shader: src.into(),
             stage,
             defines: &[(define, "1")],
         },
+    };
+    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source,
     })
 }
 
@@ -943,9 +983,15 @@ impl Gfx {
         let ms = make_msaa(device, config, samples);
 
         let passthrough_pipeline = {
-            let vs = glsl_module(device, FULLSCREEN_VERTEX, wgpu::naga::ShaderStage::Vertex);
+            let vs = glsl_module(
+                device,
+                "glsl",
+                FULLSCREEN_VERTEX,
+                wgpu::naga::ShaderStage::Vertex,
+            );
             let fs = glsl_module(
                 device,
+                "glsl",
                 PASSTHROUGH_FRAGMENT,
                 wgpu::naga::ShaderStage::Fragment,
             );
@@ -983,8 +1029,18 @@ impl Gfx {
         let post_programs: Vec<PostProgram> = Vec::new();
 
         let examine_pipeline = {
-            let vs = glsl_module(device, FULLSCREEN_VERTEX, wgpu::naga::ShaderStage::Vertex);
-            let fs = glsl_module(device, EXAMINE_FRAGMENT, wgpu::naga::ShaderStage::Fragment);
+            let vs = glsl_module(
+                device,
+                "glsl",
+                FULLSCREEN_VERTEX,
+                wgpu::naga::ShaderStage::Vertex,
+            );
+            let fs = glsl_module(
+                device,
+                "glsl",
+                EXAMINE_FRAGMENT,
+                wgpu::naga::ShaderStage::Fragment,
+            );
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("examine-layout"),
                 bind_group_layouts: &[Some(&post_bgl)],
@@ -1406,20 +1462,7 @@ impl Gfx {
         has_params: bool,
     ) -> ShaderProgram {
         let glsl = |src: &str, stage: wgpu::naga::ShaderStage| {
-            let define = match stage {
-                wgpu::naga::ShaderStage::Vertex => "VERTEX",
-                _ => "FRAGMENT",
-            };
-            self.gpu
-                .device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("scene-shader"),
-                    source: wgpu::ShaderSource::Glsl {
-                        shader: src.into(),
-                        stage,
-                        defines: &[(define, "1")],
-                    },
-                })
+            glsl_module(&self.gpu.device, "scene-shader", src, stage)
         };
         let vs = glsl(vertex_src, wgpu::naga::ShaderStage::Vertex);
         let fs = glsl(fragment_src, wgpu::naga::ShaderStage::Fragment);
@@ -1623,11 +1666,13 @@ impl Gfx {
     fn build_post_program(&self, fragment_src: &str, has_params: bool) -> PostProgram {
         let vs = glsl_module(
             &self.gpu.device,
+            "glsl",
             FULLSCREEN_VERTEX,
             wgpu::naga::ShaderStage::Vertex,
         );
         let fs = glsl_module(
             &self.gpu.device,
+            "glsl",
             fragment_src,
             wgpu::naga::ShaderStage::Fragment,
         );

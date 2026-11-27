@@ -12,7 +12,7 @@ repository = "https://github.com/wbmagalhaes/tungstengine"
 default = ["2d", "3d", "dialog", "scene"]
 2d = []
 scene = ["dep:uuid"]
-3d = ["dep:gltf", "scene", "wgpu/glsl"]
+3d = ["dep:gltf", "scene", "wgpu/glsl", "wgpu/naga-ir"]
 dialog = ["dep:yarnspinner"]
 
 [dependencies]

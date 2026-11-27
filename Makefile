@@ -19,5 +19,6 @@ features:
 
 wasm:
 	cargo check -p tungstengine --no-default-features --features 2d --target wasm32-unknown-unknown
+	cargo check -p tungstengine --no-default-features --features 3d,dialog --target wasm32-unknown-unknown
 
 check: fmt lint test features wasm
