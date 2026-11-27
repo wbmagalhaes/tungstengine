@@ -139,6 +139,7 @@ fn spawn_renderer(world: &mut World, v: &toml::Value, e: Entity) {
             slots,
             cast_shadows: r.cast_shadows.unwrap_or(true),
             outline_occlude: r.outline_occlude.unwrap_or(true),
+            outline: r.outline.unwrap_or(true),
         },
     );
     if let Some(skeleton) = world
@@ -166,6 +167,10 @@ pub fn set_mesh(world: &mut World, e: Entity, name: &str) {
         .get::<Renderer>(e)
         .map(|r| r.outline_occlude)
         .unwrap_or(true);
+    let outline = world
+        .get::<Renderer>(e)
+        .map(|r| r.outline)
+        .unwrap_or(true);
     if let Some(slot) = slots.first_mut() {
         slot.material = prev.unwrap_or(Material::LIT.color(Color::GRAY_400));
     }
@@ -175,6 +180,7 @@ pub fn set_mesh(world: &mut World, e: Entity, name: &str) {
             slots,
             cast_shadows,
             outline_occlude,
+            outline,
         },
     );
 }

@@ -115,6 +115,7 @@ pub struct RenderItem {
     pub uv_scale: [f32; 2],
     pub params: [f32; 16],
     pub layer: DepthLayer,
+    pub blend: crate::render::d3::Blend,
     pub cast_shadows: bool,
     pub outline_occlude: bool,
 }
@@ -236,6 +237,53 @@ fn cube() -> (Vec<Vertex>, Vec<u32>) {
         [0.0, 0.0, -1.0],
     );
     (v, i)
+}
+
+pub fn tiled_box(half: Vec3, tile: Vec3, anchor: Vec3) -> (Vec<Vertex>, Vec<u32>) {
+    let (faces, _) = cube();
+    let size = half * 2.0;
+    let tile = tile.max(Vec3::splat(f32::EPSILON));
+    let mut verts = Vec::new();
+    let mut indices = Vec::new();
+    for face in faces.chunks(4) {
+        let corner = |k: usize| Vec3::from_array(face[k].position) * size;
+        let origin = corner(0);
+        let across = corner(3) - origin;
+        let up = corner(1) - origin;
+        let cells = |edge: Vec3| {
+            (edge.abs().dot(Vec3::ONE) / edge.abs().normalize_or_zero().dot(tile))
+                .ceil()
+                .max(1.0) as usize
+        };
+        let (na, nb) = (cells(across), cells(up));
+        let at = |a: usize, b: usize| {
+            origin + across * (a as f32 / na as f32) + up * (b as f32 / nb as f32)
+        };
+        let normal = face[0].normal;
+        for a in 0..na {
+            for b in 0..nb {
+                let corners = [at(a, b), at(a, b + 1), at(a + 1, b + 1), at(a + 1, b)];
+                let base = verts.len();
+                quad(
+                    &mut verts,
+                    &mut indices,
+                    corners.map(|c| c.to_array()),
+                    normal,
+                );
+                for vert in &mut verts[base..] {
+                    let uv = (Vec3::from_array(vert.position) + anchor) / tile;
+                    vert.uv = if normal[0].abs() > 0.5 {
+                        [uv.z, -uv.y]
+                    } else if normal[1].abs() > 0.5 {
+                        [uv.x, uv.z]
+                    } else {
+                        [uv.x, -uv.y]
+                    };
+                }
+            }
+        }
+    }
+    (verts, indices)
 }
 
 fn pyramid() -> (Vec<Vertex>, Vec<u32>) {
@@ -622,6 +670,13 @@ impl MeshRegistry {
         mesh
     }
 
+    pub fn add_tiled_box(&mut self, half: Vec3, tile: Vec3, anchor: Vec3, image: usize) -> Mesh {
+        let (verts, indices) = tiled_box(half, tile, anchor);
+        let mesh = self.add(verts, indices);
+        self.set_mesh_texture(mesh, image);
+        mesh
+    }
+
     pub fn update_vertices(&mut self, mesh: Mesh, verts: Vec<Vertex>) {
         if let Some(entry) = self.data.get_mut(mesh.index()) {
             entry.0 = verts;
@@ -871,6 +926,7 @@ pub fn load_glb(path: &str) -> Option<LoadedModel> {
                 uv_scale,
                 params: [0.0; 16],
                 layer: DepthLayer::Normal,
+                blend: crate::render::d3::Blend::Opaque,
             };
             let name = mat.name().unwrap_or_default().to_string();
             prims.push(LoadedPrimitive {

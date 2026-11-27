@@ -92,6 +92,8 @@ pub struct RendererDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outline_occlude: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<ColorSpec>,
@@ -180,6 +182,7 @@ impl MaterialDef {
             uv_scale: def.uv_scale.unwrap_or(base.uv_scale),
             params,
             layer: base.layer,
+            blend: base.blend,
         }
     }
 }
@@ -196,6 +199,7 @@ impl RendererDef {
             mesh,
             cast_shadows: None,
             outline_occlude: None,
+            outline: None,
             material: None,
             color: None,
             shader: None,

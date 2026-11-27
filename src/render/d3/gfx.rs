@@ -170,8 +170,9 @@ struct LightUniform {
     screen: [f32; 4],
 }
 
-type DrawKey = (usize, usize, usize, usize, usize, usize, usize);
+type DrawKey = (usize, usize, usize, usize, usize, usize, usize, usize);
 struct SceneDraw {
+    blend: usize,
     prog: usize,
     mesh: usize,
     face: usize,
@@ -185,6 +186,7 @@ struct SceneDraw {
 
 struct ShaderProgram {
     pipelines: Vec<wgpu::RenderPipeline>,
+    additive: Vec<wgpu::RenderPipeline>,
     mask: wgpu::RenderPipeline,
     has_params: bool,
 }
@@ -202,7 +204,16 @@ const DEPTH_BIAS_CONSTANT: i32 = 64;
 const DEPTH_BIAS_SLOPE: f32 = 8.0;
 
 impl ShaderProgram {
-    fn pipeline(&self, layer: usize, face: usize, depth_write: bool) -> &wgpu::RenderPipeline {
+    fn pipeline(
+        &self,
+        layer: usize,
+        face: usize,
+        depth_write: bool,
+        blend: usize,
+    ) -> &wgpu::RenderPipeline {
+        if blend == crate::render::d3::Blend::Additive.index() {
+            return &self.additive[layer * FACE_MODES + face];
+        }
         let write = depth_write as usize;
         &self.pipelines[(write * DEPTH_LAYERS + layer) * FACE_MODES + face]
     }
@@ -1485,7 +1496,28 @@ impl Gfx {
         let inst_attrs = wgpu::vertex_attr_array![
             2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Uint32, 10 => Float32x2, 11 => Float32x4
         ];
-        let make = |cull: Option<wgpu::Face>, depth_write: bool, layer: usize| {
+        let make = |cull: Option<wgpu::Face>, depth_write: bool, layer: usize, additive: bool| {
+            let add = wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::SrcAlpha,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            };
+            let keep = wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            };
+            let (color_blend, depth_mask) = if additive {
+                (
+                    Some(wgpu::BlendState {
+                        color: add,
+                        alpha: keep,
+                    }),
+                    wgpu::ColorWrites::empty(),
+                )
+            } else {
+                (None, wgpu::ColorWrites::ALL)
+            };
             self.gpu
                 .device
                 .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1514,7 +1546,7 @@ impl Gfx {
                     },
                     depth_stencil: Some(wgpu::DepthStencilState {
                         format: wgpu::TextureFormat::Depth32Float,
-                        depth_write_enabled: Some(depth_write),
+                        depth_write_enabled: Some(depth_write && !additive),
                         depth_compare: Some(wgpu::CompareFunction::Less),
                         stencil: wgpu::StencilState::default(),
                         bias: depth_bias(layer),
@@ -1530,13 +1562,13 @@ impl Gfx {
                         targets: &[
                             Some(wgpu::ColorTargetState {
                                 format: HDR_FORMAT,
-                                blend: None,
+                                blend: color_blend,
                                 write_mask: wgpu::ColorWrites::ALL,
                             }),
                             Some(wgpu::ColorTargetState {
                                 format: DEPTH_TARGET,
                                 blend: None,
-                                write_mask: wgpu::ColorWrites::ALL,
+                                write_mask: depth_mask,
                             }),
                         ],
                     }),
@@ -1550,8 +1582,14 @@ impl Gfx {
         for depth_write in [false, true] {
             for layer in 0..DEPTH_LAYERS {
                 for cull in culls {
-                    pipelines.push(make(cull, depth_write, layer));
+                    pipelines.push(make(cull, depth_write, layer, false));
                 }
+            }
+        }
+        let mut additive = Vec::with_capacity(DEPTH_LAYERS * FACE_MODES);
+        for layer in 0..DEPTH_LAYERS {
+            for cull in culls {
+                additive.push(make(cull, false, layer, true));
             }
         }
         let mask_fs = self
@@ -1611,6 +1649,7 @@ impl Gfx {
             });
         ShaderProgram {
             pipelines,
+            additive,
             mask,
             has_params,
         }
@@ -1767,6 +1806,7 @@ impl Gfx {
             };
             groups
                 .entry((
+                    item.blend.index(),
                     prog,
                     mesh,
                     item.faces.index(),
@@ -1797,9 +1837,10 @@ impl Gfx {
 
         let mut scene_draws: Vec<SceneDraw> = groups
             .iter()
-            .map(|(&(prog, mesh, face, layer, pid, cast, occlude), insts)| {
+            .map(|(&(blend, prog, mesh, face, layer, pid, cast, occlude), insts)| {
                 let buf = self.pooled_instances(bytemuck::cast_slice(insts));
                 SceneDraw {
+                    blend,
                     prog,
                     mesh,
                     face,
@@ -1814,6 +1855,7 @@ impl Gfx {
             .collect();
         scene_draws.sort_by_key(|d| {
             (
+                d.blend,
                 std::cmp::Reverse(d.occlude),
                 d.prog,
                 d.mesh,
@@ -1950,6 +1992,7 @@ impl Gfx {
             layer,
             pid,
             occlude,
+            blend,
             buffer: inst,
             count,
             ..
@@ -1957,7 +2000,7 @@ impl Gfx {
         {
             let program = &self.programs[*prog];
             let mesh = &self.meshes[*mesh_idx];
-            pass.set_pipeline(program.pipeline(*layer, *face, *occlude != 0));
+            pass.set_pipeline(program.pipeline(*layer, *face, *occlude != 0, *blend));
             if program.has_params && *pid >= 1 {
                 pass.set_bind_group(1, &param_bgs[*pid - 1], &[]);
             } else {
@@ -2402,6 +2445,7 @@ impl Gfx {
                 layer,
                 pid,
                 occlude,
+                blend,
                 buffer: inst,
                 count,
                 ..
@@ -2409,7 +2453,7 @@ impl Gfx {
             {
                 let program = &self.programs[*prog];
                 let mesh = &self.meshes[*mesh_idx];
-                pass.set_pipeline(program.pipeline(*layer, *face, *occlude != 0));
+                pass.set_pipeline(program.pipeline(*layer, *face, *occlude != 0, *blend));
                 if program.has_params && *pid >= 1 {
                     pass.set_bind_group(1, &param_bgs[*pid - 1], &[]);
                 } else {

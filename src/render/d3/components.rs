@@ -48,6 +48,19 @@ impl Faces {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Blend {
+    #[default]
+    Opaque,
+    Additive,
+}
+
+impl Blend {
+    pub fn index(self) -> usize {
+        self as usize
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum DepthLayer {
     Behind,
     #[default]
@@ -74,6 +87,7 @@ pub struct Material {
     pub uv_scale: [f32; 2],
     pub params: [f32; 16],
     pub layer: DepthLayer,
+    pub blend: Blend,
 }
 
 impl Material {
@@ -87,6 +101,7 @@ impl Material {
         uv_scale: [1.0, 1.0],
         params: [0.0; 16],
         layer: DepthLayer::Normal,
+        blend: Blend::Opaque,
     };
     pub const UNLIT: Material = Material {
         color: Color::WHITE,
@@ -98,6 +113,7 @@ impl Material {
         uv_scale: [1.0, 1.0],
         params: [0.0; 16],
         layer: DepthLayer::Normal,
+        blend: Blend::Opaque,
     };
 
     pub fn color(mut self, color: Color) -> Self {
@@ -154,6 +170,7 @@ pub struct Renderer {
     pub slots: Vec<RenderSlot>,
     pub cast_shadows: bool,
     pub outline_occlude: bool,
+    pub outline: bool,
 }
 
 impl Renderer {
@@ -166,7 +183,13 @@ impl Renderer {
             }],
             cast_shadows: true,
             outline_occlude: true,
+            outline: true,
         }
+    }
+
+    pub fn no_outline(mut self) -> Self {
+        self.outline = false;
+        self
     }
 
     pub fn no_outline_occlude(mut self) -> Self {

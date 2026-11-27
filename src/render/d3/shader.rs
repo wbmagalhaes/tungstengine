@@ -209,6 +209,7 @@ fn file_mtime(path: &str) -> Option<std::time::SystemTime> {
 }
 
 fn compile(source: String) -> (String, String, Vec<ParamField>) {
+    let affine = source.contains("#define AFFINE_UV");
     let (vertex, fragment) = if source.contains("#version") {
         (source.clone(), source)
     } else {
@@ -227,6 +228,27 @@ fn compile(source: String) -> (String, String, Vec<ParamField>) {
             format!("{SHADER_COMMON}{VERTEX_HEAD}{body}{VERTEX_MAIN}"),
             format!("{SHADER_COMMON}{FRAGMENT_HEAD}{body}{FRAGMENT_MAIN}"),
         )
+    };
+    let (vertex, fragment) = if affine {
+        (
+            vertex
+                .replace(
+                    "out vec2 v_mr;",
+                    "out vec2 v_mr;\nlayout(location = 6) noperspective out vec2 v_uv_affine;",
+                )
+                .replace(
+                    "v_uv = in_uv * in_uvt.xy + in_uvt.zw;",
+                    "v_uv = in_uv * in_uvt.xy + in_uvt.zw;\n    v_uv_affine = v_uv;",
+                ),
+            fragment
+                .replace(
+                    "in vec2 v_mr;",
+                    "in vec2 v_mr;\nlayout(location = 6) noperspective in vec2 v_uv_affine;",
+                )
+                .replace("s.uv = v_uv;", "s.uv = mix(v_uv, v_uv_affine, AFFINE_UV);"),
+        )
+    } else {
+        (vertex, fragment)
     };
     let params = reflect_params(&fragment);
     (vertex, fragment, params)
@@ -430,6 +452,22 @@ mod tests {
             naga::ShaderStage::Fragment,
             "FRAGMENT",
         );
+    }
+
+    #[test]
+    fn affine_uv_is_noperspective_and_compiles() {
+        let mut reg = ShaderRegistry::new();
+        let handle = reg.intern(
+            "affine",
+            "#define AFFINE_UV 0.2\nvec4 frag(Surface s) { return s.color * sample_base(s.uv); }"
+                .to_string(),
+        );
+        let vertex = reg.vertex_source(handle as usize);
+        let fragment = reg.fragment_source(handle as usize);
+        assert!(vertex.contains("noperspective out vec2 v_uv_affine;"));
+        assert!(fragment.contains("mix(v_uv, v_uv_affine, AFFINE_UV)"));
+        compiles(vertex, naga::ShaderStage::Vertex, "VERTEX");
+        compiles(fragment, naga::ShaderStage::Fragment, "FRAGMENT");
     }
 
     #[test]

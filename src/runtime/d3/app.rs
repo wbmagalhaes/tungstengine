@@ -139,6 +139,7 @@ fn gather_scene(world: &World) -> Scene {
                 uv_scale: s.material.uv_scale,
                 params: s.material.params,
                 layer: s.material.layer,
+                blend: s.material.blend,
                 cast_shadows: r.cast_shadows,
                 outline_occlude: r.outline_occlude,
             });
@@ -159,6 +160,9 @@ fn gather_scene(world: &World) -> Scene {
                 continue;
             };
             for_each_slot(world, n, g, r, |model, s| {
+                if !r.outline || s.material.blend == crate::render::d3::Blend::Additive {
+                    return;
+                }
                 outlines.push(RenderItem {
                     mesh: s.mesh,
                     model,
@@ -171,6 +175,7 @@ fn gather_scene(world: &World) -> Scene {
                     uv_scale: [1.0, 1.0],
                     params: [0.0; 16],
                     layer: crate::render::d3::DepthLayer::Normal,
+                    blend: crate::render::d3::Blend::Opaque,
                     cast_shadows: false,
                     outline_occlude: true,
                 });
