@@ -19,9 +19,14 @@ TITLE="$(manifest_value title)"
 ICON="$(manifest_value icon)"
 ICON="${ICON:-🎮}"
 
-if ! command -v wasm-bindgen >/dev/null; then
-  echo "wasm-bindgen not found. install with:" >&2
-  echo "  cargo install wasm-bindgen-cli --version \$(grep -A1 '^name = \"wasm-bindgen\"\$' Cargo.lock | grep version | head -1 | cut -d'\"' -f2)" >&2
+BINDGEN_VERSION="$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | grep version | head -1 | cut -d'"' -f2)"
+BINDGEN_ROOT="$HOME/.cargo/wasm-bindgen-$BINDGEN_VERSION"
+if [ -x "$BINDGEN_ROOT/bin/wasm-bindgen" ]; then
+  export PATH="$BINDGEN_ROOT/bin:$PATH"
+fi
+if ! command -v wasm-bindgen >/dev/null || [ "$(wasm-bindgen --version | cut -d' ' -f2)" != "$BINDGEN_VERSION" ]; then
+  echo "wasm-bindgen $BINDGEN_VERSION not found. install with:" >&2
+  echo "  cargo install wasm-bindgen-cli --version $BINDGEN_VERSION --locked --root $BINDGEN_ROOT" >&2
   exit 1
 fi
 
