@@ -118,6 +118,10 @@ impl Audio {
         self.sustain(Swarm::new())
     }
 
+    pub fn radio_static(&self) -> Option<Drone> {
+        self.sustain(Static::new())
+    }
+
     pub fn drone(&self, base: f32) -> Option<Drone> {
         self.sustain(Motor::new(base))
     }
@@ -754,6 +758,71 @@ impl Iterator for Swarm {
 }
 
 impl Source for Swarm {
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> u16 {
+        1
+    }
+
+    fn sample_rate(&self) -> u32 {
+        RATE
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
+struct Static {
+    n: u64,
+    seed: u32,
+    low: f32,
+    floor: f32,
+    crackle: f32,
+}
+
+impl Static {
+    fn new() -> Self {
+        Static {
+            n: 0,
+            seed: 0x7A1C_3E05,
+            low: 0.0,
+            floor: 0.0,
+            crackle: 0.0,
+        }
+    }
+
+    fn roll(&mut self) -> f32 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 17;
+        self.seed ^= self.seed << 5;
+        self.seed as f32 / u32::MAX as f32
+    }
+}
+
+impl Iterator for Static {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        let t = self.n as f32 / RATE as f32;
+        self.n += 1;
+        let white = self.roll() * 2.0 - 1.0;
+        self.low += (white - self.low) * 0.45;
+        self.floor += (self.low - self.floor) * 0.02;
+        let band = self.low - self.floor;
+        let swell = 0.7 + 0.3 * ((t * 0.37).sin() * 0.6 + (t * 1.9 + 2.0).sin() * 0.4);
+        if self.roll() < 0.0004 {
+            self.crackle = 0.6 + self.roll() * 0.6;
+        }
+        self.crackle *= 0.995;
+        let pop = self.crackle * (self.roll() * 2.0 - 1.0);
+        Some(band * swell * 0.8 + pop * 0.35)
+    }
+}
+
+impl Source for Static {
     fn current_frame_len(&self) -> Option<usize> {
         None
     }
