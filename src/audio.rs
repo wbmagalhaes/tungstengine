@@ -1,10 +1,10 @@
 pub use ecs_macros::Sound;
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use rodio::{OutputStream, OutputStreamHandle, Source};
+use rodio::{OutputStream, OutputStreamHandle, Sink, Source};
 
 use crate::ecs::prelude::*;
 
@@ -85,6 +85,44 @@ impl Audio {
     pub fn vowel(&self, sound: VowelSound, gain: f32) {
         let src = VowelTone::new(sound, gain * VOWEL_GAIN * MASTER);
         let _ = self.handle.play_raw(src);
+    }
+
+    pub fn noise(&self, shape: NoiseShape, gain: f32) {
+        let _ = self.handle.play_raw(NoiseBurst::new(shape, gain * MASTER));
+    }
+
+    pub fn buzz(&self, freq: f32, length: f32, gain: f32) {
+        let _ = self.handle.play_raw(Buzz::new(freq, length, gain * MASTER));
+    }
+
+    pub fn plop(&self, pitch: f32, gain: f32) {
+        self.plop_at(pitch, gain, 0.0);
+    }
+
+    pub fn plop_at(&self, pitch: f32, gain: f32, pan: f32) {
+        let pan = Arc::new(AtomicU32::new(pan.to_bits()));
+        let _ = self
+            .handle
+            .play_raw(Panned::new(Plop::new(pitch, gain * MASTER), pan));
+    }
+
+    pub fn swarm(&self) -> Option<Drone> {
+        self.sustain(Swarm::new())
+    }
+
+    pub fn drone(&self, base: f32) -> Option<Drone> {
+        self.sustain(Motor::new(base))
+    }
+
+    fn sustain<S>(&self, source: S) -> Option<Drone>
+    where
+        S: Source<Item = f32> + Send + 'static,
+    {
+        let sink = Sink::try_new(&self.handle).ok()?;
+        sink.set_volume(0.0);
+        let pan = Arc::new(AtomicU32::new(0f32.to_bits()));
+        sink.append(Panned::new(source, pan.clone()));
+        Some(Drone { sink, pan })
     }
 
     pub fn tone(&self, freq: f32, gain: f32, delay: Duration) {
@@ -456,6 +494,391 @@ const ATTACK: f32 = 0.012;
 const LENGTH: f32 = 0.32;
 const DECAY: f32 = 11.0;
 
+struct Plop {
+    pitch: f32,
+    gain: f32,
+    n: u32,
+    phase: f32,
+}
+
+const PLOP_LENGTH: f32 = 0.12;
+
+impl Plop {
+    fn new(pitch: f32, gain: f32) -> Self {
+        Plop {
+            pitch,
+            gain,
+            n: 0,
+            phase: 0.0,
+        }
+    }
+}
+
+impl Iterator for Plop {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        let t = self.n as f32 / RATE as f32;
+        if t >= PLOP_LENGTH {
+            return None;
+        }
+        self.n += 1;
+        let freq = self.pitch * (1.0 + 2.2 * (1.0 - (-t * 45.0).exp()));
+        self.phase += std::f32::consts::TAU * freq / RATE as f32;
+        let env = (t / 0.003).min(1.0) * (-t * 38.0).exp();
+        Some(self.phase.sin() * env * self.gain)
+    }
+}
+
+impl Source for Plop {
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> u16 {
+        1
+    }
+
+    fn sample_rate(&self) -> u32 {
+        RATE
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        Some(Duration::from_secs_f32(PLOP_LENGTH))
+    }
+}
+
+pub struct Drone {
+    sink: Sink,
+    pan: Arc<AtomicU32>,
+}
+
+impl Drone {
+    pub fn set(&self, gain: f32, pitch: f32) {
+        self.sink.set_volume(gain.max(0.0) * MASTER);
+        self.sink.set_speed(pitch.clamp(0.25, 4.0));
+    }
+
+    pub fn pan(&self, pan: f32) {
+        self.pan.store(pan.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+}
+
+pub fn pan_gains(pan: f32) -> (f32, f32) {
+    let a = (pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
+    (a.cos(), a.sin())
+}
+
+struct Panned<S> {
+    source: S,
+    pan: Arc<AtomicU32>,
+    right: Option<f32>,
+    smooth: f32,
+}
+
+impl<S> Panned<S> {
+    fn new(source: S, pan: Arc<AtomicU32>) -> Self {
+        let start = f32::from_bits(pan.load(Ordering::Relaxed));
+        Panned {
+            source,
+            pan,
+            right: None,
+            smooth: start,
+        }
+    }
+}
+
+impl<S: Iterator<Item = f32>> Iterator for Panned<S> {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if let Some(r) = self.right.take() {
+            return Some(r);
+        }
+        let x = self.source.next()?;
+        let target = f32::from_bits(self.pan.load(Ordering::Relaxed));
+        self.smooth += (target - self.smooth) * 0.002;
+        let (l, r) = pan_gains(self.smooth);
+        self.right = Some(x * r);
+        Some(x * l)
+    }
+}
+
+impl<S: Source<Item = f32>> Source for Panned<S> {
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> u16 {
+        2
+    }
+
+    fn sample_rate(&self) -> u32 {
+        RATE
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        self.source.total_duration()
+    }
+}
+
+struct Swarm {
+    n: u64,
+    phase: f32,
+    low: f32,
+    gate: f32,
+    next: f32,
+    on: bool,
+    seed: u32,
+}
+
+impl Swarm {
+    fn new() -> Self {
+        Swarm {
+            n: 0,
+            phase: 0.0,
+            low: 0.0,
+            gate: 1.0,
+            next: 0.8,
+            on: true,
+            seed: 0x51ED_270B,
+        }
+    }
+
+    fn roll(&mut self) -> f32 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 17;
+        self.seed ^= self.seed << 5;
+        self.seed as f32 / u32::MAX as f32
+    }
+}
+
+impl Iterator for Swarm {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        let t = self.n as f32 / RATE as f32;
+        self.n += 1;
+        if t >= self.next {
+            self.on = !self.on;
+            let r = self.roll();
+            self.next = t + if self.on { 3.0 + r * 4.0 } else { 1.5 + r * 2.5 };
+        }
+        let target = if self.on { 1.0 } else { 0.0 };
+        self.gate += (target - self.gate) * 0.00005;
+        let dart = (t * 0.9).sin() * 0.5 + (t * 2.3 + 1.0).sin() * 0.3;
+        let flutter = (t * 37.0).sin() * 0.03;
+        let freq = 215.0 * (1.0 + dart * 0.12 + flutter);
+        self.phase = (self.phase + freq / RATE as f32).fract();
+        let saw = self.phase * 2.0 - 1.0;
+        self.low += (saw - self.low) * 0.3;
+        Some(self.low * self.gate)
+    }
+}
+
+impl Source for Swarm {
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> u16 {
+        1
+    }
+
+    fn sample_rate(&self) -> u32 {
+        RATE
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
+struct Motor {
+    base: f32,
+    n: u64,
+    seed: u32,
+    low: f32,
+    rumble: f32,
+}
+
+impl Motor {
+    fn new(base: f32) -> Self {
+        Motor {
+            base,
+            n: 0,
+            seed: 0x2545_F491,
+            low: 0.0,
+            rumble: 0.0,
+        }
+    }
+}
+
+impl Iterator for Motor {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        let t = self.n as f32 / RATE as f32;
+        self.n += 1;
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 17;
+        self.seed ^= self.seed << 5;
+        let white = (self.seed as f32 / u32::MAX as f32) * 2.0 - 1.0;
+        self.low += (white - self.low) * 0.07;
+        self.rumble += (white - self.rumble) * 0.02;
+        let wobble = 1.0 + 0.01 * (t * 5.3).sin();
+        let hum = (self.base * wobble * t).fract() * 2.0 - 1.0;
+        let whine = (std::f32::consts::TAU * self.base * 4.0 * wobble * t).sin();
+        Some(self.low * 0.8 + self.rumble * 1.1 + hum * 0.18 + whine * 0.015)
+    }
+}
+
+impl Source for Motor {
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> u16 {
+        1
+    }
+
+    fn sample_rate(&self) -> u32 {
+        RATE
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NoiseShape {
+    pub length: f32,
+    pub attack: f32,
+    pub smooth: f32,
+    pub sweep: f32,
+}
+
+struct NoiseBurst {
+    shape: NoiseShape,
+    gain: f32,
+    n: u32,
+    total: u32,
+    seed: u32,
+    low: f32,
+    prev: f32,
+}
+
+impl NoiseBurst {
+    fn new(shape: NoiseShape, gain: f32) -> Self {
+        NoiseBurst {
+            shape,
+            gain,
+            n: 0,
+            total: (shape.length.max(0.01) * RATE as f32) as u32,
+            seed: 0x9E37_79B9,
+            low: 0.0,
+            prev: 0.0,
+        }
+    }
+}
+
+impl Iterator for NoiseBurst {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if self.n >= self.total {
+            return None;
+        }
+        let t = self.n as f32 / RATE as f32;
+        let k = self.n as f32 / self.total as f32;
+        self.n += 1;
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 17;
+        self.seed ^= self.seed << 5;
+        let white = (self.seed as f32 / u32::MAX as f32) * 2.0 - 1.0;
+        let smooth = (self.shape.smooth + self.shape.sweep * k).clamp(0.01, 0.99);
+        self.low += (white - self.low) * smooth;
+        let high = self.low - self.prev * 0.6;
+        self.prev = self.low;
+        let attack = (t / self.shape.attack.max(0.001)).min(1.0);
+        let release = (1.0 - k).max(0.0).powf(1.5);
+        Some(high * attack * release * self.gain)
+    }
+}
+
+impl Source for NoiseBurst {
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> u16 {
+        1
+    }
+
+    fn sample_rate(&self) -> u32 {
+        RATE
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        Some(Duration::from_secs_f32(self.shape.length))
+    }
+}
+
+struct Buzz {
+    freq: f32,
+    gain: f32,
+    n: u32,
+    total: u32,
+}
+
+impl Buzz {
+    fn new(freq: f32, length: f32, gain: f32) -> Self {
+        Buzz {
+            freq,
+            gain,
+            n: 0,
+            total: (length.max(0.01) * RATE as f32) as u32,
+        }
+    }
+}
+
+impl Iterator for Buzz {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if self.n >= self.total {
+            return None;
+        }
+        let t = self.n as f32 / RATE as f32;
+        let k = self.n as f32 / self.total as f32;
+        self.n += 1;
+        let wobble = 1.0 + 0.06 * (t * 23.0).sin() + 0.03 * (t * 61.0).sin();
+        let phase = (self.freq * wobble * t).fract();
+        let saw = phase * 2.0 - 1.0;
+        let env = (k * 8.0).min(1.0) * (1.0 - k).powf(0.7);
+        Some(saw * 0.5 * env * self.gain)
+    }
+}
+
+impl Source for Buzz {
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> u16 {
+        1
+    }
+
+    fn sample_rate(&self) -> u32 {
+        RATE
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        Some(Duration::from_secs_f32(self.total as f32 / RATE as f32))
+    }
+}
+
 struct SoftTone {
     freq: f32,
     gain: f32,
@@ -551,12 +974,88 @@ pub enum EngineSound {
 }
 
 pub mod prelude {
-    pub use super::{Audio, EngineSound, Sound, Sounds, Volume, drain_sounds};
+    pub use super::{Audio, Drone, EngineSound, NoiseShape, pan_gains, Sound, Sounds, Volume, drain_sounds};
 }
 
 #[cfg(test)]
 mod sound_tests {
     use super::*;
+
+    #[test]
+    fn noise_burst_is_bounded_and_ends() {
+        let shape = NoiseShape {
+            length: 0.1,
+            attack: 0.01,
+            smooth: 0.3,
+            sweep: 0.2,
+        };
+        let samples: Vec<f32> = NoiseBurst::new(shape, 1.0).collect();
+        assert_eq!(samples.len(), (0.1 * RATE as f32) as usize);
+        assert!(samples.iter().all(|x| x.abs() <= 2.0));
+        assert!(samples.iter().any(|x| x.abs() > 0.01));
+    }
+
+    #[test]
+    fn panning_moves_energy_between_ears() {
+        let (l, r) = pan_gains(-1.0);
+        assert!(l > 0.99 && r < 0.01);
+        let (l, r) = pan_gains(1.0);
+        assert!(r > 0.99 && l < 0.01);
+        let (l, r) = pan_gains(0.0);
+        assert!((l - r).abs() < 1e-5);
+        let pan = Arc::new(AtomicU32::new(1f32.to_bits()));
+        let out: Vec<f32> = Panned::new(Plop::new(500.0, 1.0), pan).collect();
+        let left: f32 = out.iter().step_by(2).map(|x| x.abs()).sum();
+        let right: f32 = out.iter().skip(1).step_by(2).map(|x| x.abs()).sum();
+        assert!(right > left * 10.0);
+    }
+
+    #[test]
+    fn drone_through_a_sink_is_audible() {
+        let (sink, mut out) = Sink::new_idle();
+        let pan = Arc::new(AtomicU32::new(0f32.to_bits()));
+        sink.append(Panned::new(Motor::new(118.0), pan.clone()));
+        let drone = Drone { sink, pan };
+        drone.set(1.0, 1.0);
+        drone.pan(0.5);
+        let loud: f32 = (0..20_000).filter_map(|_| out.next()).map(|x| x.abs()).sum();
+        assert!(loud > 100.0, "{loud}");
+        let (sink, mut out) = Sink::new_idle();
+        let pan = Arc::new(AtomicU32::new(0f32.to_bits()));
+        sink.append(Panned::new(Swarm::new(), pan.clone()));
+        let drone = Drone { sink, pan };
+        drone.set(1.0, 1.0);
+        let loud: f32 = (0..20_000).filter_map(|_| out.next()).map(|x| x.abs()).sum();
+        assert!(loud > 100.0, "{loud}");
+    }
+
+    #[test]
+    fn swarm_is_endless_and_bounded() {
+        let samples: Vec<f32> = Swarm::new().take(RATE as usize).collect();
+        assert!(samples.iter().all(|x| x.abs() <= 1.0));
+        assert!(samples.iter().any(|x| x.abs() > 0.05));
+    }
+
+    #[test]
+    fn plop_rises_and_ends() {
+        let samples: Vec<f32> = Plop::new(500.0, 1.0).collect();
+        assert_eq!(samples.len(), (PLOP_LENGTH * RATE as f32).ceil() as usize);
+        assert!(samples.iter().all(|x| x.abs() <= 1.0));
+    }
+
+    #[test]
+    fn motor_is_endless_and_bounded() {
+        let samples: Vec<f32> = Motor::new(118.0).take(RATE as usize).collect();
+        assert_eq!(samples.len(), RATE as usize);
+        assert!(samples.iter().all(|x| x.abs() <= 2.0));
+    }
+
+    #[test]
+    fn buzz_is_bounded_and_ends() {
+        let samples: Vec<f32> = Buzz::new(220.0, 0.2, 1.0).collect();
+        assert_eq!(samples.len(), (0.2 * RATE as f32) as usize);
+        assert!(samples.iter().all(|x| x.abs() <= 1.0));
+    }
 
     #[derive(Sound, Clone, Copy)]
     enum Test {

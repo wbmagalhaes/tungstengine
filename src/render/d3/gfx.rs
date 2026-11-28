@@ -199,7 +199,8 @@ fn fs() -> @location(0) vec4<f32> {
 "#;
 
 const FACE_MODES: usize = 3;
-const DEPTH_LAYERS: usize = 3;
+const DEPTH_LAYERS: usize = 4;
+const OVERLAY_LAYER: usize = 3;
 const DEPTH_BIAS_CONSTANT: i32 = 64;
 const DEPTH_BIAS_SLOPE: f32 = 8.0;
 
@@ -220,6 +221,9 @@ impl ShaderProgram {
 }
 
 fn depth_bias(layer: usize) -> wgpu::DepthBiasState {
+    if layer == OVERLAY_LAYER {
+        return wgpu::DepthBiasState::default();
+    }
     let sign = layer as i32 - 1;
     wgpu::DepthBiasState {
         constant: -sign * DEPTH_BIAS_CONSTANT,
@@ -1515,6 +1519,7 @@ impl Gfx {
             } else {
                 None
             };
+            let overlay = layer == OVERLAY_LAYER;
             let depth_mask = wgpu::ColorWrites::ALL;
             self.gpu
                 .device
@@ -1544,8 +1549,12 @@ impl Gfx {
                     },
                     depth_stencil: Some(wgpu::DepthStencilState {
                         format: wgpu::TextureFormat::Depth32Float,
-                        depth_write_enabled: Some(depth_write && !additive),
-                        depth_compare: Some(wgpu::CompareFunction::Less),
+                        depth_write_enabled: Some(depth_write && !additive && !overlay),
+                        depth_compare: Some(if overlay {
+                            wgpu::CompareFunction::Always
+                        } else {
+                            wgpu::CompareFunction::Less
+                        }),
                         stencil: wgpu::StencilState::default(),
                         bias: depth_bias(layer),
                     }),
