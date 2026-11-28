@@ -106,6 +106,14 @@ impl Audio {
             .play_raw(Panned::new(Plop::new(pitch, gain * MASTER), pan));
     }
 
+    pub fn thump(&self, pitch: f32, body: f32, scuff: f32, pan: f32, seed: u32) {
+        let pan = Arc::new(AtomicU32::new(pan.to_bits()));
+        let _ = self.handle.play_raw(Panned::new(
+            Thump::new(pitch, body * MASTER, scuff * MASTER, seed),
+            pan,
+        ));
+    }
+
     pub fn swarm(&self) -> Option<Drone> {
         self.sustain(Swarm::new())
     }
@@ -545,6 +553,75 @@ impl Source for Plop {
 
     fn total_duration(&self) -> Option<Duration> {
         Some(Duration::from_secs_f32(PLOP_LENGTH))
+    }
+}
+
+struct Thump {
+    pitch: f32,
+    body: f32,
+    scuff: f32,
+    n: u32,
+    phase: f32,
+    seed: u32,
+    low: f32,
+    lower: f32,
+}
+
+const THUMP_LENGTH: f32 = 0.16;
+
+impl Thump {
+    fn new(pitch: f32, body: f32, scuff: f32, seed: u32) -> Self {
+        Thump {
+            pitch,
+            body,
+            scuff,
+            n: 0,
+            phase: 0.0,
+            seed: seed | 1,
+            low: 0.0,
+            lower: 0.0,
+        }
+    }
+}
+
+impl Iterator for Thump {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        let t = self.n as f32 / RATE as f32;
+        if t >= THUMP_LENGTH {
+            return None;
+        }
+        self.n += 1;
+        let freq = self.pitch * (1.0 + 0.8 * (-t * 60.0).exp());
+        self.phase += std::f32::consts::TAU * freq / RATE as f32;
+        let body = self.phase.sin() * (t / 0.002).min(1.0) * (-t * 34.0).exp();
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 17;
+        self.seed ^= self.seed << 5;
+        let white = (self.seed as f32 / u32::MAX as f32) * 2.0 - 1.0;
+        self.low += (white - self.low) * 0.12;
+        self.lower += (self.low - self.lower) * 0.25;
+        let scuff = self.lower * (t / 0.006).min(1.0) * (-t * 26.0).exp();
+        Some(body * self.body + scuff * self.scuff * 3.0)
+    }
+}
+
+impl Source for Thump {
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> u16 {
+        1
+    }
+
+    fn sample_rate(&self) -> u32 {
+        RATE
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        Some(Duration::from_secs_f32(THUMP_LENGTH))
     }
 }
 

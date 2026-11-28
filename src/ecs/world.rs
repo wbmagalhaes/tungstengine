@@ -75,6 +75,13 @@ impl World {
         self.resources.insert(TypeId::of::<T>(), Box::new(value));
     }
 
+    pub fn remove_resource<T: Resource>(&mut self) -> Option<T> {
+        self.resources
+            .remove(&TypeId::of::<T>())
+            .and_then(|r| r.downcast().ok())
+            .map(|b| *b)
+    }
+
     pub fn resource<T: Resource>(&self) -> Result<&T, Box<dyn Error>> {
         self.resources
             .get(&TypeId::of::<T>())
@@ -214,6 +221,20 @@ impl World {
         true
     }
 
+    pub fn despawn_all(&mut self) {
+        let free: std::collections::HashSet<u32> = self.free.iter().copied().collect();
+        for id in 0..self.generations.len() as u32 {
+            if free.contains(&id) {
+                continue;
+            }
+            let e = Entity {
+                id,
+                generation: self.generations[id as usize],
+            };
+            self.despawn_one(e);
+        }
+    }
+
     fn despawn_one(&mut self, e: Entity) {
         if !self.is_alive(e) {
             return;
@@ -335,6 +356,8 @@ mod tests {
 
     impl Component for Position {}
 
+    impl Resource for Position {}
+
     #[test]
     fn spawn_insert_query() {
         let mut world = World::new();
@@ -364,6 +387,17 @@ mod tests {
         assert_ne!(a.generation, b.generation);
         assert!(!world.is_alive(a));
         assert!(world.is_alive(b));
+        let c = world.spawn();
+        world.insert(c, Position(7.0, 0.0));
+        world.despawn_all();
+        assert!(!world.is_alive(b));
+        assert!(!world.is_alive(c));
+        assert_eq!(world.query::<(&Position,)>().count(), 0);
+        let d = world.spawn();
+        assert!(world.is_alive(d));
+        world.insert_resource(Position(1.0, 1.0));
+        assert!(world.remove_resource::<Position>().is_some());
+        assert!(world.resource::<Position>().is_err());
     }
 }
 

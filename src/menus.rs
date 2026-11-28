@@ -53,7 +53,9 @@ pub struct GameMenu {
     pub bindings_key: String,
     pub settings_key: String,
     pub toggles: Vec<MenuToggle>,
+    pub extras: Vec<String>,
     open: bool,
+    standalone: bool,
     page: Page,
     capturing: Option<String>,
 }
@@ -64,6 +66,7 @@ pub struct MenuOutcome {
     pub fullscreen_toggled: bool,
     pub toggles_changed: bool,
     pub quit: bool,
+    pub extra: Option<usize>,
 }
 
 impl GameMenu {
@@ -82,7 +85,14 @@ impl GameMenu {
 
     pub fn close(&mut self) {
         self.open = false;
+        self.standalone = false;
         self.capturing = None;
+    }
+
+    pub fn open_settings(&mut self) {
+        self.open = true;
+        self.standalone = true;
+        self.page = Page::Settings;
     }
 
     pub fn toggle(&mut self) {
@@ -95,6 +105,7 @@ impl GameMenu {
                 self.page = Page::Main;
             }
             (true, Page::Main) => self.open = false,
+            (true, _) if self.standalone => self.close(),
             (true, _) => self.page = Page::Main,
         }
     }
@@ -224,11 +235,12 @@ pub fn draw(
         return out;
     }
     let (page, style) = (menu.page, menu.style.clone());
+    let extras = menu.extras.clone();
     let mut toggles = menu.toggles.clone();
     let z = style.z;
     let names: Vec<String> = world.input().actions.names().map(str::to_string).collect();
     let (w, h) = match page {
-        Page::Main => (460.0, 396.0),
+        Page::Main => (460.0, 396.0 + menu.extras.len() as f32 * 66.0),
         Page::Settings => (460.0, 410.0 + toggles.len() as f32 * TOGGLE_H),
         Page::Controls => (520.0, 230.0 + names.len() as f32 * ROW_H),
     };
@@ -286,6 +298,12 @@ pub fn draw(
                 "menu-controls",
             ) {
                 next = Some(Page::Controls);
+            }
+            for (i, key) in extras.iter().enumerate() {
+                y += 66.0;
+                if button(ui, slot(y), &tr(world, key), true, &format!("menu-extra-{i}")) {
+                    out.extra = Some(i);
+                }
             }
             y += 66.0;
             if cfg!(not(target_arch = "wasm32"))
@@ -354,8 +372,12 @@ pub fn draw(
             m.toggles = toggles;
         }
         if let Some(p) = next {
-            m.page = p;
-            m.capturing = None;
+            if m.standalone && p == Page::Main {
+                m.close();
+            } else {
+                m.page = p;
+                m.capturing = None;
+            }
         }
         if close {
             m.close();

@@ -16,6 +16,8 @@ pub enum Ease {
     OutBack,
     OutElastic,
     OutBounce,
+    InCirc,
+    OutCirc,
 }
 
 fn out_bounce(t: f32) -> f32 {
@@ -71,6 +73,8 @@ impl Ease {
                 }
             }
             Ease::OutBounce => out_bounce(t),
+            Ease::InCirc => 1.0 - (1.0 - t * t).sqrt(),
+            Ease::OutCirc => (1.0 - (t - 1.0) * (t - 1.0)).sqrt(),
         }
     }
 }
