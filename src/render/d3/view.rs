@@ -590,6 +590,7 @@ impl MeshRegistry {
                 prim.image.map(|i| image_base + i)
             );
             let mesh = self.push_mesh(prim.verts, prim.indices);
+            self.dirty.push(mesh.index());
             self.mesh_tex[mesh.index()] = prim.image.map(|i| image_base + i);
             slots.push(RenderSlot {
                 mesh,
