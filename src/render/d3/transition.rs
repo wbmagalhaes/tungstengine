@@ -29,7 +29,10 @@ impl Default for TransitionDef {
 const MASK_SIZE: u32 = 128;
 
 #[derive(Resource, Clone)]
-pub struct TransitionMask(pub Texture2D);
+pub struct TransitionMask {
+    pub texture: Texture2D,
+    pub nearest: bool,
+}
 
 impl Default for TransitionMask {
     fn default() -> Self {
@@ -43,33 +46,14 @@ impl Default for TransitionMask {
                 rgba.extend_from_slice(&[v, v, v, 255]);
             }
         }
-        TransitionMask(Texture2D {
-            width: MASK_SIZE,
-            height: MASK_SIZE,
-            rgba,
-        })
-    }
-}
-
-impl TransitionMask {
-    pub fn sweep(size: u32, noise: f32, cell: u32, seed: u32) -> Self {
-        let mut rng = crate::rng::Rng::seeded(seed);
-        let cells = size.div_ceil(cell.max(1)) as usize;
-        let grid: Vec<f32> = (0..cells * cells).map(|_| rng.unit()).collect();
-        let mut rgba = Vec::with_capacity((size * size * 4) as usize);
-        for y in 0..size {
-            for x in 0..size {
-                let ramp = 1.0 - x as f32 / (size - 1).max(1) as f32;
-                let n = grid[(y / cell) as usize * cells + (x / cell) as usize];
-                let v = ((ramp * (1.0 - noise) + n * noise) * 255.0).clamp(0.0, 255.0) as u8;
-                rgba.extend_from_slice(&[v, v, v, 255]);
-            }
+        TransitionMask {
+            texture: Texture2D {
+                width: MASK_SIZE,
+                height: MASK_SIZE,
+                rgba,
+            },
+            nearest: false,
         }
-        TransitionMask(Texture2D {
-            width: size,
-            height: size,
-            rgba,
-        })
     }
 }
 

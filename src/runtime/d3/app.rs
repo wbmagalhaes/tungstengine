@@ -354,7 +354,7 @@ impl App {
             registry,
             shaders,
             sprites,
-            &mask.0,
+            &mask,
             shadow_size,
             samples,
         )

@@ -560,7 +560,7 @@ impl Gfx {
         registry: &view::MeshRegistry,
         shaders: &ShaderRegistry,
         sprites: &crate::sprites::Sprites,
-        mask_img: &Texture2D,
+        mask: &super::TransitionMask,
         shadow_size: u32,
         samples: u32,
     ) -> Result<Gfx, GfxError> {
@@ -570,7 +570,7 @@ impl Gfx {
             registry,
             shaders,
             sprites,
-            mask_img,
+            mask,
             shadow_size,
             samples,
         ))
@@ -590,7 +590,7 @@ impl Gfx {
         registry: &view::MeshRegistry,
         shaders: &ShaderRegistry,
         sprites: &crate::sprites::Sprites,
-        mask_img: &Texture2D,
+        transition_mask: &super::TransitionMask,
         shadow_size: u32,
         samples: u32,
     ) -> Gfx {
@@ -1239,8 +1239,8 @@ impl Gfx {
         let mask = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("transition-mask"),
             size: wgpu::Extent3d {
-                width: mask_img.width,
-                height: mask_img.height,
+                width: transition_mask.texture.width,
+                height: transition_mask.texture.height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -1257,23 +1257,28 @@ impl Gfx {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &mask_img.rgba,
+            &transition_mask.texture.rgba,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(mask_img.width * 4),
-                rows_per_image: Some(mask_img.height),
+                bytes_per_row: Some(transition_mask.texture.width * 4),
+                rows_per_image: Some(transition_mask.texture.height),
             },
             wgpu::Extent3d {
-                width: mask_img.width,
-                height: mask_img.height,
+                width: transition_mask.texture.width,
+                height: transition_mask.texture.height,
                 depth_or_array_layers: 1,
             },
         );
         let mask_view = mask.create_view(&wgpu::TextureViewDescriptor::default());
+        let mask_filter = if transition_mask.nearest {
+            wgpu::FilterMode::Nearest
+        } else {
+            wgpu::FilterMode::Linear
+        };
         let mask_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("transition-sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
+            mag_filter: mask_filter,
+            min_filter: mask_filter,
             ..Default::default()
         });
 
