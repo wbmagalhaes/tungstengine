@@ -846,6 +846,8 @@ struct Motor {
     seed: u32,
     low: f32,
     rumble: f32,
+    hum: f32,
+    whine: f32,
 }
 
 impl Motor {
@@ -856,6 +858,8 @@ impl Motor {
             seed: 0x2545_F491,
             low: 0.0,
             rumble: 0.0,
+            hum: 0.0,
+            whine: 0.0,
         }
     }
 }
@@ -864,7 +868,7 @@ impl Iterator for Motor {
     type Item = f32;
 
     fn next(&mut self) -> Option<f32> {
-        let t = self.n as f32 / RATE as f32;
+        let t = (self.n % (RATE as u64 * 60)) as f32 / RATE as f32;
         self.n += 1;
         self.seed ^= self.seed << 13;
         self.seed ^= self.seed >> 17;
@@ -873,8 +877,11 @@ impl Iterator for Motor {
         self.low += (white - self.low) * 0.07;
         self.rumble += (white - self.rumble) * 0.02;
         let wobble = 1.0 + 0.01 * (t * 5.3).sin();
-        let hum = (self.base * wobble * t).fract() * 2.0 - 1.0;
-        let whine = (std::f32::consts::TAU * self.base * 4.0 * wobble * t).sin();
+        let step = self.base * wobble / RATE as f32;
+        self.hum = (self.hum + step).fract();
+        self.whine = (self.whine + step * 4.0).fract();
+        let hum = self.hum * 2.0 - 1.0;
+        let whine = (std::f32::consts::TAU * self.whine).sin();
         Some(self.low * 0.8 + self.rumble * 1.1 + hum * 0.18 + whine * 0.015)
     }
 }
