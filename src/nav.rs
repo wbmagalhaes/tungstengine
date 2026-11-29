@@ -273,6 +273,16 @@ impl WalkGrid {
             return None;
         }
 
+        if self.is_blocked_cell(s.0, s.1) {
+            let free = self.nearest_free(start)?;
+            if self.is_blocked(free) {
+                return None;
+            }
+            let mut rest = self.path(free, goal)?;
+            rest.insert(0, free);
+            return Some(rest);
+        }
+
         if s == g {
             return Some(vec![Vec3::new(goal.x, 0.0, goal.z)]);
         }
@@ -298,6 +308,20 @@ impl WalkGrid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_escapes_a_blocked_start() {
+        let mut g = WalkGrid::new(1.0, 10, 10, [0.0, 0.0]);
+        for cz in 3..6 {
+            for cx in 3..6 {
+                g.set(cx, cz, true);
+            }
+        }
+        let path = g.path(g.center(4, 4), g.center(8, 8)).expect("escapes the blocked pocket");
+        let first = path[0];
+        assert!(!g.is_blocked(first));
+        assert_eq!(*path.last().unwrap(), g.center(8, 8));
+    }
 
     #[test]
     fn astar_routes_around_wall() {
