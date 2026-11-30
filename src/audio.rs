@@ -95,6 +95,24 @@ impl Audio {
         let _ = self.handle.play_raw(Buzz::new(freq, length, gain * MASTER));
     }
 
+    pub fn noise_voice(&self, shape: NoiseShape, gain: f32) -> Option<Voice> {
+        self.voice(NoiseBurst::new(shape, gain))
+    }
+
+    pub fn buzz_voice(&self, freq: f32, length: f32, gain: f32) -> Option<Voice> {
+        self.voice(Buzz::new(freq, length, gain))
+    }
+
+    fn voice<S>(&self, source: S) -> Option<Voice>
+    where
+        S: Source<Item = f32> + Send + 'static,
+    {
+        let sink = Sink::try_new(&self.handle).ok()?;
+        sink.set_volume(MASTER);
+        sink.append(source);
+        Some(Voice { sink })
+    }
+
     pub fn plop(&self, pitch: f32, gain: f32) {
         self.plop_at(pitch, gain, 0.0);
     }
@@ -639,6 +657,20 @@ impl Source for Thump {
 
     fn total_duration(&self) -> Option<Duration> {
         Some(Duration::from_secs_f32(THUMP_LENGTH))
+    }
+}
+
+pub struct Voice {
+    sink: Sink,
+}
+
+impl Voice {
+    pub fn fade(&self, level: f32) {
+        self.sink.set_volume(level.clamp(0.0, 1.0) * MASTER);
+    }
+
+    pub fn finished(&self) -> bool {
+        self.sink.empty()
     }
 }
 
