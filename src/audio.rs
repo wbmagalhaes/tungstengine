@@ -406,7 +406,6 @@ impl Wobble {
         self.pitch += (self.pitch_goal - self.pitch) * WOBBLE_FOLLOW;
         self.level += (self.level_goal - self.level) * WOBBLE_FOLLOW;
     }
-
 }
 
 fn smooth(t: f32) -> f32 {
@@ -610,8 +609,7 @@ impl Iterator for Thump {
         self.n += 1;
         let freq = self.pitch * (1.0 + THUMP_SWEEP * (-t * THUMP_SWEEP_RATE).exp());
         self.phase += std::f32::consts::TAU * freq / RATE as f32;
-        let body =
-            self.phase.sin() * (t / THUMP_ATTACK).min(1.0) * (-t * THUMP_DECAY).exp();
+        let body = self.phase.sin() * (t / THUMP_ATTACK).min(1.0) * (-t * THUMP_DECAY).exp();
         self.seed ^= self.seed << 13;
         self.seed ^= self.seed >> 17;
         self.seed ^= self.seed << 5;
@@ -619,9 +617,7 @@ impl Iterator for Thump {
         let [a, b] = THUMP_NOISE_POLES;
         self.low += (white - self.low) * a;
         self.lower += (self.low - self.lower) * b;
-        let scuff = self.lower
-            * (t / THUMP_NOISE_ATTACK).min(1.0)
-            * (-t * THUMP_NOISE_DECAY).exp();
+        let scuff = self.lower * (t / THUMP_NOISE_ATTACK).min(1.0) * (-t * THUMP_NOISE_DECAY).exp();
         let mix = body * self.body + scuff * self.scuff * THUMP_NOISE_GAIN;
         self.out += (mix - self.out) * THUMP_SMOOTH;
         Some(self.out)

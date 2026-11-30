@@ -186,7 +186,7 @@ impl Dialog {
                 self.options.clear();
                 self.elapsed = 0.0;
                 self.spoken = 0;
-                }
+            }
             Presentation::Options(opts) => {
                 self.options = opts;
                 self.focus = 0;

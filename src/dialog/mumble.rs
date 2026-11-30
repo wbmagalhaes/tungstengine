@@ -19,6 +19,7 @@ const LONGEST_HOLD: f32 = 1.6;
 const BLEND_HOLD: f32 = 1.3;
 const SHOUT_HOLD: f32 = 1.5;
 const WHISPER_GAIN: f32 = 0.8;
+
 pub fn vowel_between(
     chars: &[RichChar],
     from: usize,
