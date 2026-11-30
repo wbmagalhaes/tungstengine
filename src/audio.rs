@@ -296,7 +296,10 @@ const WHISPER_LEVEL: f32 = 0.2;
 const GOLDEN_RATIO: f32 = 0.618_034;
 const JITTER: f32 = 0.015;
 const SHIMMER: f32 = 0.14;
-const BREATH: f32 = 0.012;
+const BREATH: f32 = 0.022;
+const BREATH_LOW: f32 = 0.22;
+const BREATH_HIGH: f32 = 0.03;
+const BREATH_BAND_GAIN: f32 = 3.0;
 const WOBBLE_FOLLOW: f32 = 0.004;
 
 static VOWELS_SPOKEN: AtomicU32 = AtomicU32::new(1);
@@ -365,6 +368,8 @@ struct Wobble {
     pitch_goal: f32,
     level: f32,
     level_goal: f32,
+    air: f32,
+    air_floor: f32,
 }
 
 impl Wobble {
@@ -379,6 +384,8 @@ impl Wobble {
             pitch_goal: 0.0,
             level: 0.0,
             level_goal: 0.0,
+            air: 0.0,
+            air_floor: 0.0,
         };
         wobble.pitch = wobble.signed() * JITTER * amount;
         wobble
@@ -407,7 +414,10 @@ impl Wobble {
     }
 
     fn breath(&mut self) -> f32 {
-        self.signed() * BREATH * self.amount
+        let noise = self.signed();
+        self.air += (noise - self.air) * BREATH_LOW;
+        self.air_floor += (self.air - self.air_floor) * BREATH_HIGH;
+        (self.air - self.air_floor) * BREATH_BAND_GAIN * BREATH * self.amount
     }
 }
 
@@ -1828,6 +1838,19 @@ mod vowel_tests {
         let a: Vec<f32> = VowelTone::new(sound(Vowel::A), 1.0).collect();
         let b: Vec<f32> = VowelTone::new(sound(Vowel::A), 1.0).collect();
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn breath_is_soft_band_noise() {
+        let mut w = Wobble::new(170.0, 1.0);
+        let samples: Vec<f32> = (0..4096).map(|_| w.breath()).collect();
+        let edge = samples
+            .windows(2)
+            .map(|p| (p[1] - p[0]).abs())
+            .fold(0.0f32, f32::max);
+        let peak = samples.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!(peak > 0.0);
+        assert!(edge < peak, "{edge} {peak}");
     }
 
     #[test]

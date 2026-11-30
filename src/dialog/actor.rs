@@ -5,6 +5,8 @@ use serde::Deserialize;
 
 use crate::ecs::prelude::*;
 
+const DEFAULT_BRIGHTNESS: f32 = -0.3;
+
 #[derive(Clone, Copy, Deserialize)]
 pub struct Voice {
     pub pitch: f32,
@@ -12,7 +14,7 @@ pub struct Voice {
     pub variation: f32,
     #[serde(default = "default_tract")]
     pub tract: f32,
-    #[serde(default)]
+    #[serde(default = "default_brightness")]
     pub brightness: f32,
     #[serde(default = "default_roughness")]
     pub roughness: f32,
@@ -24,7 +26,7 @@ impl Default for Voice {
             pitch: 1.0,
             variation: 0.2,
             tract: 1.0,
-            brightness: 0.0,
+            brightness: default_brightness(),
             roughness: 0.5,
         }
     }
@@ -36,6 +38,10 @@ fn default_roughness() -> f32 {
 
 fn default_tract() -> f32 {
     1.0
+}
+
+fn default_brightness() -> f32 {
+    DEFAULT_BRIGHTNESS
 }
 
 fn default_variation() -> f32 {
@@ -147,5 +153,19 @@ pub fn load_actors(path: &Path) -> Actors {
             log::error!("actors `{}`: {e}", path.display());
             Actors::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn voices_default_to_the_soft_brightness() {
+        let voice: Voice = toml::from_str("pitch = 1.0").unwrap();
+        assert_eq!(voice.brightness, DEFAULT_BRIGHTNESS);
+        assert_eq!(Voice::default().brightness, DEFAULT_BRIGHTNESS);
+        let bright: Voice = toml::from_str("pitch = 1.0\nbrightness = 0.0").unwrap();
+        assert_eq!(bright.brightness, 0.0);
     }
 }

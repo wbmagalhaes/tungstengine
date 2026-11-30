@@ -21,7 +21,6 @@ pub struct Dialog {
     pub options: Vec<String>,
     pub elapsed: f32,
     pub(super) spoken: usize,
-    pub(super) voiced_at: Option<f32>,
     locale: String,
     pub auto: bool,
     pub focus: usize,
@@ -125,7 +124,6 @@ impl Dialog {
             self.text = self.queue.remove(0);
             self.elapsed = 0.0;
             self.spoken = 0;
-            self.voiced_at = None;
         }
     }
 
@@ -188,8 +186,7 @@ impl Dialog {
                 self.options.clear();
                 self.elapsed = 0.0;
                 self.spoken = 0;
-                self.voiced_at = None;
-            }
+                }
             Presentation::Options(opts) => {
                 self.options = opts;
                 self.focus = 0;

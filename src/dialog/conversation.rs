@@ -25,8 +25,7 @@ const FOCUS_OUTLINE: f32 = 2.0;
 const OPTION_WIDTH: f32 = 340.0;
 const OPTION_PAD: f32 = 14.0;
 const PORTRAIT: f32 = 96.0;
-const TYPE_SPEED: f32 = 22.0;
-const VOICE_GAP: f32 = 0.16;
+const TYPE_SPEED: f32 = 16.0;
 const Z: f32 = 90.0;
 const ENTER: f32 = 0.18;
 const RISE: f32 = 20.0;
@@ -237,13 +236,6 @@ pub fn conversation(world: &mut World, ui: &mut UI) -> bool {
     } else {
         dialog.elapsed += dt;
     }
-    let sound = sound.filter(|_| {
-        let ready = voice_ready(dialog.voiced_at, dialog.elapsed);
-        if ready {
-            dialog.voiced_at = Some(dialog.elapsed);
-        }
-        ready
-    });
     if let Some(sound) = sound {
         let gain = world.resource::<Volume>().copied().unwrap_or_default().sfx;
         if let Ok(audio) = world.resource::<Audio>() {
@@ -251,21 +243,4 @@ pub fn conversation(world: &mut World, ui: &mut UI) -> bool {
         }
     }
     true
-}
-
-fn voice_ready(voiced_at: Option<f32>, now: f32) -> bool {
-    voiced_at.is_none_or(|at| now - at >= VOICE_GAP)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn syllables_wait_for_the_voice_gap() {
-        assert!(voice_ready(None, 0.0));
-        assert!(!voice_ready(Some(0.0), VOICE_GAP * 0.5));
-        assert!(voice_ready(Some(0.0), VOICE_GAP));
-        assert!(1.0 / VOICE_GAP < TYPE_SPEED / 2.0);
-    }
 }
