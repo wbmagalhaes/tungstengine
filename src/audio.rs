@@ -296,16 +296,14 @@ const WHISPER_LEVEL: f32 = 0.2;
 const GOLDEN_RATIO: f32 = 0.618_034;
 const JITTER: f32 = 0.015;
 const SHIMMER: f32 = 0.14;
-const BREATH: f32 = 0.022;
-const BREATH_LOW: f32 = 0.22;
-const BREATH_HIGH: f32 = 0.03;
-const BREATH_BAND_GAIN: f32 = 3.0;
 const WOBBLE_FOLLOW: f32 = 0.004;
 
 static VOWELS_SPOKEN: AtomicU32 = AtomicU32::new(1);
 const VOWEL_GLIDE: f32 = 0.12;
 const VOWEL_GAIN: f32 = 0.3;
 const HARMONICS: usize = 32;
+const FORMANT_CONTRAST: f32 = 2.5;
+const GLOTTAL_TILT: f32 = 1.2;
 
 struct VowelTone {
     freqs: [f32; HARMONICS],
@@ -368,8 +366,6 @@ struct Wobble {
     pitch_goal: f32,
     level: f32,
     level_goal: f32,
-    air: f32,
-    air_floor: f32,
 }
 
 impl Wobble {
@@ -384,8 +380,6 @@ impl Wobble {
             pitch_goal: 0.0,
             level: 0.0,
             level_goal: 0.0,
-            air: 0.0,
-            air_floor: 0.0,
         };
         wobble.pitch = wobble.signed() * JITTER * amount;
         wobble
@@ -413,12 +407,6 @@ impl Wobble {
         self.level += (self.level_goal - self.level) * WOBBLE_FOLLOW;
     }
 
-    fn breath(&mut self) -> f32 {
-        let noise = self.signed();
-        self.air += (noise - self.air) * BREATH_LOW;
-        self.air_floor += (self.air - self.air_floor) * BREATH_HIGH;
-        (self.air - self.air_floor) * BREATH_BAND_GAIN * BREATH * self.amount
-    }
 }
 
 fn smooth(t: f32) -> f32 {
@@ -430,8 +418,11 @@ impl VowelTone {
     fn new(sound: VowelSound, gain: f32) -> Self {
         let freqs: [f32; HARMONICS] = std::array::from_fn(|i| sound.freq * (i + 1) as f32);
         let spectrum = |vowel: Vowel| {
-            let mut weights = freqs
-                .map(|f| vowel.loudness_at(f / sound.tract) * (f / 1000.0).powf(sound.brightness));
+            let mut weights = freqs.map(|f| {
+                vowel.loudness_at(f / sound.tract).powf(FORMANT_CONTRAST)
+                    * (sound.freq / f).powf(GLOTTAL_TILT)
+                    * (f / 1000.0).powf(sound.brightness)
+            });
             let total = weights.iter().sum::<f32>().max(0.001);
             weights.iter_mut().for_each(|w| *w /= total);
             weights
@@ -486,9 +477,8 @@ impl Iterator for VowelTone {
             let weight = self.weights[i] + (self.blended[i] - self.weights[i]) * morph;
             wave += weight * (std::f32::consts::TAU * phase).sin();
         }
-        let breath = self.wobble.breath();
-        let body = wave * (1.0 - self.wobble.level) * (1.0 - BREATH);
-        Some((body + breath) * env * self.gain)
+        let body = wave * (1.0 - self.wobble.level);
+        Some(body * env * self.gain)
     }
 }
 
@@ -1811,6 +1801,15 @@ mod vowel_tests {
     }
 
     #[test]
+    fn a_vowel_carries_its_weight_low_like_a_voice() {
+        for vowel in [Vowel::A, Vowel::E, Vowel::I, Vowel::O, Vowel::U, Vowel::Uh] {
+            let w = VowelTone::new(sound(vowel), 1.0).weights;
+            let low: f32 = w[..6].iter().sum();
+            assert!(low > 0.7, "{vowel:?} {low}");
+        }
+    }
+
+    #[test]
     fn a_smaller_tract_moves_the_curve_up() {
         let small = VowelSound {
             tract: 1.3,
@@ -1841,16 +1840,14 @@ mod vowel_tests {
     }
 
     #[test]
-    fn breath_is_soft_band_noise() {
-        let mut w = Wobble::new(170.0, 1.0);
-        let samples: Vec<f32> = (0..4096).map(|_| w.breath()).collect();
-        let edge = samples
+    fn a_voiced_vowel_carries_no_noise() {
+        let tone: Vec<f32> = VowelTone::new(sound(Vowel::A), 1.0).collect();
+        let edge = tone
             .windows(2)
             .map(|p| (p[1] - p[0]).abs())
             .fold(0.0f32, f32::max);
-        let peak = samples.iter().fold(0.0f32, |m, x| m.max(x.abs()));
-        assert!(peak > 0.0);
-        assert!(edge < peak, "{edge} {peak}");
+        let peak = tone.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!(edge < peak * 0.5, "{edge} {peak}");
     }
 
     #[test]

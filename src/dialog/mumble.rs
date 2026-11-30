@@ -1,4 +1,4 @@
-use crate::audio::{VOWEL_LENGTH, Vowel, VowelSound};
+use crate::audio::{NoiseShape, VOWEL_LENGTH, Vowel, VowelSound};
 use crate::ui::{Delivery, RichChar, typing_time};
 
 use super::Voice;
@@ -19,6 +19,28 @@ const LONGEST_HOLD: f32 = 1.6;
 const BLEND_HOLD: f32 = 1.3;
 const SHOUT_HOLD: f32 = 1.5;
 const WHISPER_GAIN: f32 = 0.8;
+const BREATH_GAIN: f32 = 0.25;
+const PAUSES: &[char] = &[',', '.', ';', ':', '!', '?', '…'];
+pub const BREATH: NoiseShape = NoiseShape {
+    length: 0.32,
+    attack: 0.14,
+    smooth: 0.05,
+    sweep: 0.03,
+};
+
+pub fn breath_between(chars: &[RichChar], from: usize, to: usize, voice: Voice) -> Option<f32> {
+    if voice.roughness <= 0.0 {
+        return None;
+    }
+    let to = to.min(chars.len());
+    (from.min(to)..to)
+        .any(|i| {
+            PAUSES.contains(&chars[i].ch)
+                && chars.get(i + 1).is_some_and(|c| c.ch.is_whitespace())
+                && chars[i + 1..].iter().any(|c| c.ch.is_alphabetic())
+        })
+        .then_some(BREATH_GAIN * voice.roughness)
+}
 
 pub fn vowel_between(
     chars: &[RichChar],
@@ -227,6 +249,21 @@ mod tests {
     use crate::ui::parse_rich;
 
     const SPEED: f32 = 28.0;
+
+    #[test]
+    fn breath_only_at_pauses_inside_the_line() {
+        let voice = Voice::default();
+        let line = parse_rich("Oi, tudo bem. Ok.");
+        assert!(breath_between(&line, 0, 3, voice).is_some());
+        assert!(breath_between(&line, 4, 9, voice).is_none());
+        let end = line.len();
+        assert!(breath_between(&line, end - 1, end, voice).is_none());
+        let robot = Voice {
+            roughness: 0.0,
+            ..voice
+        };
+        assert!(breath_between(&line, 0, 3, robot).is_none());
+    }
 
     #[test]
     fn only_vowels_make_a_sound() {

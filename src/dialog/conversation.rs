@@ -8,7 +8,7 @@ use crate::ui::{
     typed_count, typing_time,
 };
 
-use super::mumble::vowel_between;
+use super::mumble::{BREATH, breath_between, vowel_between};
 use super::{Dialog, PortraitSide};
 
 const SIDE: f32 = 40.0;
@@ -177,6 +177,10 @@ pub fn conversation(world: &mut World, ui: &mut UI) -> bool {
         .speaker
         .as_ref()
         .and_then(|s| vowel_between(&chars, dialog.spoken, typed, s.voice, TYPE_SPEED));
+    let breath = dialog
+        .speaker
+        .as_ref()
+        .and_then(|s| breath_between(&chars, dialog.spoken, typed, s.voice));
     dialog.spoken = dialog.spoken.max(typed);
     let full_text = dialog.text.clone();
     let name = name.unwrap_or_default();
@@ -236,10 +240,13 @@ pub fn conversation(world: &mut World, ui: &mut UI) -> bool {
     } else {
         dialog.elapsed += dt;
     }
-    if let Some(sound) = sound {
-        let gain = world.resource::<Volume>().copied().unwrap_or_default().sfx;
-        if let Ok(audio) = world.resource::<Audio>() {
+    let gain = world.resource::<Volume>().copied().unwrap_or_default().sfx;
+    if let Ok(audio) = world.resource::<Audio>() {
+        if let Some(sound) = sound {
             audio.vowel(sound, gain);
+        }
+        if let Some(level) = breath {
+            audio.noise(BREATH, level * gain);
         }
     }
     true
