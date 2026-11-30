@@ -296,12 +296,12 @@ const WHISPER_LEVEL: f32 = 0.2;
 const GOLDEN_RATIO: f32 = 0.618_034;
 const JITTER: f32 = 0.015;
 const SHIMMER: f32 = 0.14;
-const BREATH: f32 = 0.04;
+const BREATH: f32 = 0.012;
 const WOBBLE_FOLLOW: f32 = 0.004;
 
 static VOWELS_SPOKEN: AtomicU32 = AtomicU32::new(1);
 const VOWEL_GLIDE: f32 = 0.12;
-const VOWEL_GAIN: f32 = 0.5;
+const VOWEL_GAIN: f32 = 0.3;
 const HARMONICS: usize = 32;
 
 struct VowelTone {
