@@ -83,6 +83,7 @@ impl Rect {
         let y0 = self.y.max(other.y);
         let x1 = (self.x + self.w).min(other.x + other.w);
         let y1 = (self.y + self.h).min(other.y + other.h);
+
         Rect {
             z: other.z,
             ..Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))

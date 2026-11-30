@@ -349,15 +349,7 @@ impl App {
             .resource::<TransitionMask>()
             .cloned()
             .unwrap_or_default();
-        Gfx::with_context(
-            gpu,
-            registry,
-            shaders,
-            sprites,
-            &mask,
-            shadow_size,
-            samples,
-        )
+        Gfx::with_context(gpu, registry, shaders, sprites, &mask, shadow_size, samples)
     }
 
     #[cfg(target_arch = "wasm32")]

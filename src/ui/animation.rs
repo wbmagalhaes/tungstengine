@@ -88,18 +88,21 @@ pub fn bbox_center(draws: &[DrawRect]) -> [f32; 2] {
     if draws.is_empty() {
         return [0.0, 0.0];
     }
+
     let (mut min_x, mut min_y, mut max_x, mut max_y) = (
         f32::INFINITY,
         f32::INFINITY,
         f32::NEG_INFINITY,
         f32::NEG_INFINITY,
     );
+
     for d in draws.iter() {
         min_x = min_x.min(d.min[0]);
         min_y = min_y.min(d.min[1]);
         max_x = max_x.max(d.max[0]);
         max_y = max_y.max(d.max[1]);
     }
+
     [(min_x + max_x) * 0.5, (min_y + max_y) * 0.5]
 }
 
@@ -107,18 +110,22 @@ pub fn apply_anim(draws: &mut [DrawRect], frame: AnimFrame, center: [f32; 2], an
     let [cx, cy] = center;
     let [ox, oy] = frame.offset;
     let s = frame.scale;
+
     for d in draws.iter_mut() {
         d.min[0] = cx + (d.min[0] - cx) * s + ox;
         d.max[0] = cx + (d.max[0] - cx) * s + ox;
         d.min[1] = cy + (d.min[1] - cy) * s + oy;
         d.max[1] = cy + (d.max[1] - cy) * s + oy;
+
         if let Some(q) = d.quad.as_mut() {
             for p in q.iter_mut() {
                 p[0] = cx + (p[0] - cx) * s + ox;
                 p[1] = cy + (p[1] - cy) * s + oy;
             }
         }
+
         d.color[3] *= frame.alpha;
+
         if let Some(round) = d.round.as_mut() {
             round.center[0] = cx + (round.center[0] - cx) * s + ox;
             round.center[1] = cy + (round.center[1] - cy) * s + oy;
@@ -126,17 +133,20 @@ pub fn apply_anim(draws: &mut [DrawRect], frame: AnimFrame, center: [f32; 2], an
             round.radii = round.radii.map(|r| r * s);
             round.border *= s;
             round.border_color[3] *= frame.alpha;
+
             if let Some(gradient) = round.gradient.as_mut() {
                 gradient.via[3] *= frame.alpha;
                 gradient.to[3] *= frame.alpha;
             }
         }
+
         if let Some(clip) = d.clip_round.as_mut() {
             clip.center[0] = cx + (clip.center[0] - cx) * s + ox;
             clip.center[1] = cy + (clip.center[1] - cy) * s + oy;
             clip.half = clip.half.map(|h| h * s);
             clip.radii = clip.radii.map(|r| r * s);
         }
+
         if d.clip != ancestor && d.clip[2].is_finite() && d.clip[3].is_finite() {
             d.clip[0] = cx + (d.clip[0] - cx) * s + ox;
             d.clip[1] = cy + (d.clip[1] - cy) * s + oy;
@@ -176,11 +186,13 @@ impl Presence {
     pub fn retarget(&mut self, to: f32) {
         if self.target != to {
             let from = self.tween.value();
+
             let step = if to > 0.0 {
                 self.anim.enter
             } else {
                 self.anim.exit_step()
             };
+
             self.tween = Tween::new(from, to, step.dur).ease(step.ease);
             self.target = to;
         }
@@ -192,6 +204,7 @@ impl Presence {
         } else {
             self.anim.exit_step()
         };
+
         step.frame(self.tween.value())
     }
 }

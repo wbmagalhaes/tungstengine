@@ -520,12 +520,14 @@ pub trait Styled: Sized {
 
 pub trait Stateful: Sized {
     fn hover_mut(&mut self) -> &mut Style;
+
     fn active_mut(&mut self) -> &mut Style;
 
     fn hover(mut self, style: Style) -> Self {
         *self.hover_mut() = style;
         self
     }
+
     fn active(mut self, style: Style) -> Self {
         *self.active_mut() = style;
         self

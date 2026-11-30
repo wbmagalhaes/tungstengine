@@ -1,7 +1,7 @@
 pub use ecs_macros::Sound;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rodio::{OutputStream, OutputStreamHandle, Sink, Source};
@@ -641,7 +641,8 @@ impl Drone {
     }
 
     pub fn pan(&self, pan: f32) {
-        self.pan.store(pan.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.pan
+            .store(pan.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
     }
 }
 
@@ -743,7 +744,11 @@ impl Iterator for Swarm {
         if t >= self.next {
             self.on = !self.on;
             let r = self.roll();
-            self.next = t + if self.on { 3.0 + r * 4.0 } else { 1.5 + r * 2.5 };
+            self.next = t + if self.on {
+                3.0 + r * 4.0
+            } else {
+                1.5 + r * 2.5
+            };
         }
         let target = if self.on { 1.0 } else { 0.0 };
         self.gate += (target - self.gate) * 0.00005;
@@ -1127,7 +1132,9 @@ pub enum EngineSound {
 }
 
 pub mod prelude {
-    pub use super::{Audio, Drone, EngineSound, NoiseShape, pan_gains, Sound, Sounds, Volume, drain_sounds};
+    pub use super::{
+        Audio, Drone, EngineSound, NoiseShape, Sound, Sounds, Volume, drain_sounds, pan_gains,
+    };
 }
 
 #[cfg(test)]
@@ -1171,14 +1178,20 @@ mod sound_tests {
         let drone = Drone { sink, pan };
         drone.set(1.0, 1.0);
         drone.pan(0.5);
-        let loud: f32 = (0..20_000).filter_map(|_| out.next()).map(|x| x.abs()).sum();
+        let loud: f32 = (0..20_000)
+            .filter_map(|_| out.next())
+            .map(|x| x.abs())
+            .sum();
         assert!(loud > 100.0, "{loud}");
         let (sink, mut out) = Sink::new_idle();
         let pan = Arc::new(AtomicU32::new(0f32.to_bits()));
         sink.append(Panned::new(Swarm::new(), pan.clone()));
         let drone = Drone { sink, pan };
         drone.set(1.0, 1.0);
-        let loud: f32 = (0..20_000).filter_map(|_| out.next()).map(|x| x.abs()).sum();
+        let loud: f32 = (0..20_000)
+            .filter_map(|_| out.next())
+            .map(|x| x.abs())
+            .sum();
         assert!(loud > 100.0, "{loud}");
     }
 

@@ -317,7 +317,9 @@ mod tests {
                 g.set(cx, cz, true);
             }
         }
-        let path = g.path(g.center(4, 4), g.center(8, 8)).expect("escapes the blocked pocket");
+        let path = g
+            .path(g.center(4, 4), g.center(8, 8))
+            .expect("escapes the blocked pocket");
         let first = path[0];
         assert!(!g.is_blocked(first));
         assert_eq!(*path.last().unwrap(), g.center(8, 8));

@@ -35,25 +35,31 @@ impl PanZoom {
     ) -> bool {
         let mid = Vec2::new(canvas.x + canvas.w / 2.0, canvas.y + canvas.h / 2.0);
         let over = canvas.contains((cursor.x, cursor.y));
+
         if over && scroll != 0.0 {
             let old = self.zoom;
             self.zoom = (self.zoom * (1.0 + scroll * 0.1)).clamp(self.min_zoom, self.max_zoom);
             let anchor = cursor - mid;
             self.offset = anchor + (self.offset - anchor) * (self.zoom / old);
         }
+
         if pressed && over {
             self.drag = Some((cursor, self.offset));
             self.moved = 0.0;
         }
+
         if let Some((start, origin)) = self.drag {
             self.offset = origin + (cursor - start);
             self.moved = self.moved.max(cursor.distance(start));
         }
+
         let clicked = released && self.moved < 6.0;
+
         if !held {
             self.drag = None;
             self.moved = 0.0;
         }
+
         clicked
     }
 

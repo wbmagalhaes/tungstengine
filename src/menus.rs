@@ -301,7 +301,13 @@ pub fn draw(
             }
             for (i, key) in extras.iter().enumerate() {
                 y += 66.0;
-                if button(ui, slot(y), &tr(world, key), true, &format!("menu-extra-{i}")) {
+                if button(
+                    ui,
+                    slot(y),
+                    &tr(world, key),
+                    true,
+                    &format!("menu-extra-{i}"),
+                ) {
                     out.extra = Some(i);
                 }
             }

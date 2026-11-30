@@ -2749,7 +2749,11 @@ impl Gfx {
     }
 }
 
-fn upload_model_texture(device: &wgpu::Device, queue: &wgpu::Queue, img: &Texture2D) -> wgpu::Texture {
+fn upload_model_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    img: &Texture2D,
+) -> wgpu::Texture {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("model-texture"),
         size: wgpu::Extent3d {

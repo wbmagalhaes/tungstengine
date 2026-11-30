@@ -75,14 +75,17 @@ impl<T: Copy> DragDrop<T> {
         let Some(h) = self.held.as_mut() else {
             return DragEvent::Idle;
         };
+
         let (dx, dy) = (cursor.0 - h.start.0, cursor.1 - h.start.1);
         h.moved = h.moved.max((dx * dx + dy * dy).sqrt());
         let fresh = std::mem::replace(&mut h.fresh, false);
         let payload = h.payload;
+
         if cancel {
             self.held = None;
             return DragEvent::Cancelled(payload);
         }
+
         if released && !h.sticky {
             if h.moved >= self.threshold {
                 self.held = None;
@@ -91,14 +94,17 @@ impl<T: Copy> DragDrop<T> {
                     at: cursor,
                 };
             }
+
             if self.sticky_click {
                 h.sticky = true;
                 h.grab = (0.0, 0.0);
                 return DragEvent::Idle;
             }
+
             self.held = None;
             return DragEvent::Cancelled(payload);
         }
+
         if pressed && h.sticky && !fresh {
             self.held = None;
             return DragEvent::Dropped {
@@ -106,6 +112,7 @@ impl<T: Copy> DragDrop<T> {
                 at: cursor,
             };
         }
+
         DragEvent::Idle
     }
 
