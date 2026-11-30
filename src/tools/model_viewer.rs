@@ -291,7 +291,11 @@ fn segment(verts: &mut Vec<Vertex>, indices: &mut Vec<u32>, a: Vec3, b: Vec3, r:
 
 fn wire_mesh(reg: &mut MeshRegistry, mesh: Mesh) -> Option<Mesh> {
     let (src, idx) = reg.data().get(mesh.index())?.clone();
-    let corners = [[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]];
+    let corners = [
+        [1.0, 0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0, 1.0],
+    ];
     let mut verts = Vec::with_capacity(idx.len());
     for tri in idx.chunks_exact(3) {
         for (k, &i) in tri.iter().enumerate() {
@@ -329,8 +333,20 @@ fn grid_meshes(reg: &mut MeshRegistry) -> Option<[Mesh; 3]> {
             (0, GRID_MINOR_WIDTH)
         };
         let (verts, idx) = &mut buffers[slot];
-        segment(verts, idx, Vec3::new(at, 0.0, -GRID_HALF), Vec3::new(at, 0.0, GRID_HALF), width);
-        segment(verts, idx, Vec3::new(-GRID_HALF, 0.0, at), Vec3::new(GRID_HALF, 0.0, at), width);
+        segment(
+            verts,
+            idx,
+            Vec3::new(at, 0.0, -GRID_HALF),
+            Vec3::new(at, 0.0, GRID_HALF),
+            width,
+        );
+        segment(
+            verts,
+            idx,
+            Vec3::new(-GRID_HALF, 0.0, at),
+            Vec3::new(GRID_HALF, 0.0, at),
+            width,
+        );
     }
     let [minor, major, axes] = buffers;
     Some([
@@ -454,7 +470,8 @@ fn component_color(i: usize) -> Color {
 fn line_item(from: Vec3, to: Vec3, width: f32, color: Color) -> RenderItem {
     let len = from.distance(to).max(1e-6);
     let rot = Quat::from_rotation_arc(Vec3::Y, (to - from) / len);
-    let model = Mat4::from_scale_rotation_translation(Vec3::new(width, len, width), rot, (from + to) * 0.5);
+    let model =
+        Mat4::from_scale_rotation_translation(Vec3::new(width, len, width), rot, (from + to) * 0.5);
     item(Mesh::CUBE, model, color, Shader::UNLIT, DepthLayer::Overlay)
 }
 
@@ -498,8 +515,17 @@ pub fn scene(world: &World) -> Option<Scene> {
     ));
     if let Some(p) = v.selected.as_ref().and_then(|s| v.cache.get(s)) {
         if let Some(grid) = p.grid {
-            for (mesh, color) in grid.into_iter().zip([GRID_MINOR_COLOR, GRID_MAJOR_COLOR, GRID_AXIS_COLOR]) {
-                items.push(item(mesh, Mat4::IDENTITY, color, Shader::UNLIT, DepthLayer::Normal));
+            for (mesh, color) in
+                grid.into_iter()
+                    .zip([GRID_MINOR_COLOR, GRID_MAJOR_COLOR, GRID_AXIS_COLOR])
+            {
+                items.push(item(
+                    mesh,
+                    Mat4::IDENTITY,
+                    color,
+                    Shader::UNLIT,
+                    DepthLayer::Normal,
+                ));
             }
         }
         let animator = v.animator.as_ref().filter(|_| v.animate);
@@ -549,7 +575,12 @@ pub fn scene(world: &World) -> Option<Scene> {
                     let p1 = at + (right * a1.cos() + up * a1.sin()) * ring;
                     items.push(line_item(p0, p1, line, JOINT_COLOR));
                 }
-                items.push(line_item(at - right * ring, at + right * ring, line, JOINT_COLOR));
+                items.push(line_item(
+                    at - right * ring,
+                    at + right * ring,
+                    line,
+                    JOINT_COLOR,
+                ));
                 items.push(line_item(at - up * ring, at + up * ring, line, JOINT_COLOR));
                 let Some(parent) = j.parent else {
                     continue;
@@ -653,10 +684,23 @@ fn axis_gizmo(ui: &mut UI, view: Rect, rot: Quat) {
     for (dir, color, label) in axes {
         let tip = (center.0 + dir.x * GIZMO_LEN, center.1 - dir.y * GIZMO_LEN);
         ui.line_z(center, tip, color, GIZMO_LINE, Z + 0.2);
-        let dot = Rect::new(tip.0 - GIZMO_DOT * 0.5, tip.1 - GIZMO_DOT * 0.5, GIZMO_DOT, GIZMO_DOT).with_z(Z + 0.3);
+        let dot = Rect::new(
+            tip.0 - GIZMO_DOT * 0.5,
+            tip.1 - GIZMO_DOT * 0.5,
+            GIZMO_DOT,
+            GIZMO_DOT,
+        )
+        .with_z(Z + 0.3);
         ui.fill_round(dot, color, GIZMO_DOT * 0.5);
         let w = ui.text_width(GIZMO_TEXT, label);
-        ui.label(tip.0 - w * 0.5, tip.1 - GIZMO_TEXT * 0.55, label, PANEL, GIZMO_TEXT, Z + 0.4);
+        ui.label(
+            tip.0 - w * 0.5,
+            tip.1 - GIZMO_TEXT * 0.55,
+            label,
+            PANEL,
+            GIZMO_TEXT,
+            Z + 0.4,
+        );
     }
 }
 
@@ -776,7 +820,11 @@ pub fn draw(world: &mut World, ui: &mut UI) -> bool {
         if button(ui, reset, "resetar câmera", true, "model-viewer-reset") {
             v.reset_camera();
         }
-        axis_gizmo(ui, view, Quat::from_euler(EulerRot::YXZ, v.yaw, v.pitch, 0.0));
+        axis_gizmo(
+            ui,
+            view,
+            Quat::from_euler(EulerRot::YXZ, v.yaw, v.pitch, 0.0),
+        );
         if v.selected.is_none() {
             let hint = "escolha um modelo na lista";
             let w = ui.text_width(TEXT, hint);

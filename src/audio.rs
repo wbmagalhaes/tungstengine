@@ -569,9 +569,19 @@ struct Thump {
     seed: u32,
     low: f32,
     lower: f32,
+    out: f32,
 }
 
-const THUMP_LENGTH: f32 = 0.16;
+const THUMP_LENGTH: f32 = 0.22;
+const THUMP_ATTACK: f32 = 0.04;
+const THUMP_SWEEP: f32 = 0.3;
+const THUMP_SWEEP_RATE: f32 = 40.0;
+const THUMP_DECAY: f32 = 18.0;
+const THUMP_NOISE_POLES: [f32; 2] = [0.006, 0.015];
+const THUMP_NOISE_GAIN: f32 = 16.0;
+const THUMP_NOISE_ATTACK: f32 = 0.04;
+const THUMP_NOISE_DECAY: f32 = 14.0;
+const THUMP_SMOOTH: f32 = 0.03;
 
 impl Thump {
     fn new(pitch: f32, body: f32, scuff: f32, seed: u32) -> Self {
@@ -584,6 +594,7 @@ impl Thump {
             seed: seed | 1,
             low: 0.0,
             lower: 0.0,
+            out: 0.0,
         }
     }
 }
@@ -597,17 +608,23 @@ impl Iterator for Thump {
             return None;
         }
         self.n += 1;
-        let freq = self.pitch * (1.0 + 0.8 * (-t * 60.0).exp());
+        let freq = self.pitch * (1.0 + THUMP_SWEEP * (-t * THUMP_SWEEP_RATE).exp());
         self.phase += std::f32::consts::TAU * freq / RATE as f32;
-        let body = self.phase.sin() * (t / 0.002).min(1.0) * (-t * 34.0).exp();
+        let body =
+            self.phase.sin() * (t / THUMP_ATTACK).min(1.0) * (-t * THUMP_DECAY).exp();
         self.seed ^= self.seed << 13;
         self.seed ^= self.seed >> 17;
         self.seed ^= self.seed << 5;
         let white = (self.seed as f32 / u32::MAX as f32) * 2.0 - 1.0;
-        self.low += (white - self.low) * 0.12;
-        self.lower += (self.low - self.lower) * 0.25;
-        let scuff = self.lower * (t / 0.006).min(1.0) * (-t * 26.0).exp();
-        Some(body * self.body + scuff * self.scuff * 3.0)
+        let [a, b] = THUMP_NOISE_POLES;
+        self.low += (white - self.low) * a;
+        self.lower += (self.low - self.lower) * b;
+        let scuff = self.lower
+            * (t / THUMP_NOISE_ATTACK).min(1.0)
+            * (-t * THUMP_NOISE_DECAY).exp();
+        let mix = body * self.body + scuff * self.scuff * THUMP_NOISE_GAIN;
+        self.out += (mix - self.out) * THUMP_SMOOTH;
+        Some(self.out)
     }
 }
 
@@ -735,6 +752,8 @@ impl Swarm {
     }
 }
 
+const SWARM_SMOOTH: f32 = 0.15;
+
 impl Iterator for Swarm {
     type Item = f32;
 
@@ -757,7 +776,7 @@ impl Iterator for Swarm {
         let freq = 215.0 * (1.0 + dart * 0.12 + flutter);
         self.phase = (self.phase + freq / RATE as f32).fract();
         let saw = self.phase * 2.0 - 1.0;
-        self.low += (saw - self.low) * 0.3;
+        self.low += (saw - self.low) * SWARM_SMOOTH;
         Some(self.low * self.gate)
     }
 }
@@ -1091,6 +1110,476 @@ impl Source for SoftTone {
     }
 }
 
+pub const MUSIC_LAYERS: usize = 4;
+pub const MUSIC_PAD: usize = 0;
+pub const MUSIC_BASS: usize = 1;
+pub const MUSIC_ARP: usize = 2;
+pub const MUSIC_BELLS: usize = 3;
+
+const MUSIC_LEVEL: f32 = 0.55;
+const STEPS_PER_BEAT: u32 = 2;
+const DECLICK: f32 = 0.04;
+const SILENT: f32 = 1e-5;
+const CHORD_TONES: usize = 4;
+const PAD_DETUNED: usize = 2;
+const PAD_OCTAVE: f32 = 2.0;
+const PAD_CROSSFADE: f32 = 2.5;
+const PAD_BREATH: f32 = 0.25;
+const PAD_BREATH_HZ: f32 = 0.07;
+const PAD_MIX: f32 = 0.3;
+const BASS_OCTAVE: f32 = 1.0;
+const BASS_EVERY_BEATS: u32 = 2;
+const BASS_OFFBEAT: f32 = 0.6;
+const BASS_MIX: f32 = 0.34;
+const BASS: PingShape = PingShape {
+    attack: 0.02,
+    decay: 1.8,
+    partial: 2.0,
+    partial_level: 0.25,
+};
+const ARP_OCTAVE: f32 = 4.0;
+const ARP_ACCENT: f32 = 1.0;
+const ARP_SOFT: f32 = 0.65;
+const ARP_MIX: f32 = 0.16;
+const ARP_UP_DOWN: [usize; 6] = [0, 1, 2, 3, 2, 1];
+const ARP: PingShape = PingShape {
+    attack: 0.004,
+    decay: 5.0,
+    partial: 2.0,
+    partial_level: 0.2,
+};
+const BELL_OCTAVE: f32 = 4.0;
+const BELL_HIGH_CHANCE: f32 = 0.35;
+const BELL_MIX: f32 = 0.11;
+const BELL_ECHO_STEPS: u32 = 3;
+const BELL_FEEDBACK: f32 = 0.45;
+const BELL_WET: f32 = 0.55;
+const ECHO_DAMP: f32 = 0.35;
+const BELL: PingShape = PingShape {
+    attack: 0.003,
+    decay: 1.3,
+    partial: 2.76,
+    partial_level: 0.18,
+};
+const MUSIC_CUTOFF_HZ: f32 = 2600.0;
+const PING_VOICES: usize = 4;
+const MUSIC_SEED_SALT: u32 = 0x6D75_7369;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MusicStyle {
+    pub root_hz: f32,
+    pub bpm: f32,
+    pub beats_per_chord: u32,
+    pub progression: &'static [[i32; CHORD_TONES]],
+    pub scale: &'static [i32],
+    pub pad_detune_cents: f32,
+    pub arp_rest: f32,
+    pub bell_chance: f32,
+    pub seed: u32,
+}
+
+impl MusicStyle {
+    fn valid(&self) -> bool {
+        self.root_hz > 0.0
+            && self.bpm > 0.0
+            && self.beats_per_chord > 0
+            && !self.progression.is_empty()
+            && !self.scale.is_empty()
+    }
+}
+
+struct MusicControls {
+    gain: AtomicU32,
+    layers: [AtomicU32; MUSIC_LAYERS],
+}
+
+impl MusicControls {
+    fn new() -> Self {
+        MusicControls {
+            gain: AtomicU32::new(0f32.to_bits()),
+            layers: std::array::from_fn(|_| AtomicU32::new(0f32.to_bits())),
+        }
+    }
+
+    fn gain(&self) -> f32 {
+        f32::from_bits(self.gain.load(Ordering::Relaxed))
+    }
+
+    fn layer(&self, i: usize) -> f32 {
+        f32::from_bits(self.layers[i].load(Ordering::Relaxed))
+    }
+}
+
+pub struct Music {
+    _sink: Sink,
+    controls: Arc<MusicControls>,
+}
+
+impl Music {
+    pub fn set_gain(&self, gain: f32) {
+        self.controls
+            .gain
+            .store(gain.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn set_layers(&self, layers: [f32; MUSIC_LAYERS]) {
+        for (slot, level) in self.controls.layers.iter().zip(layers) {
+            slot.store(level.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    pub fn gain(&self) -> f32 {
+        self.controls.gain()
+    }
+
+    pub fn layers(&self) -> [f32; MUSIC_LAYERS] {
+        std::array::from_fn(|i| self.controls.layer(i))
+    }
+}
+
+impl Audio {
+    pub fn music(&self, style: MusicStyle) -> Option<Music> {
+        let sink = Sink::try_new(&self.handle).ok()?;
+        music_on(sink, style)
+    }
+}
+
+fn music_on(sink: Sink, style: MusicStyle) -> Option<Music> {
+    if !style.valid() {
+        return None;
+    }
+    let controls = Arc::new(MusicControls::new());
+    sink.set_volume(MASTER);
+    sink.append(MusicSource::new(style, controls.clone()));
+    Some(Music {
+        _sink: sink,
+        controls,
+    })
+}
+
+fn semitones(hz: f32, steps: f32) -> f32 {
+    hz * 2f32.powf(steps / 12.0)
+}
+
+fn follow_rate(seconds: f32) -> f32 {
+    1.0 - (-1.0 / (seconds * RATE as f32)).exp()
+}
+
+fn wave(phase: f32) -> f32 {
+    (std::f32::consts::TAU * phase).sin()
+}
+
+fn advance(phase: &mut f32, freq: f32) {
+    *phase = (*phase + freq / RATE as f32).fract();
+}
+
+struct MusicRng(u32);
+
+impl MusicRng {
+    fn unit(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        (self.0 >> 8) as f32 / (1u32 << 24) as f32
+    }
+
+    fn pick(&mut self, len: usize) -> usize {
+        ((self.unit() * len as f32) as usize).min(len.saturating_sub(1))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PingShape {
+    attack: f32,
+    decay: f32,
+    partial: f32,
+    partial_level: f32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Ping {
+    freq: f32,
+    phase: f32,
+    partial_phase: f32,
+    level: f32,
+    peak: f32,
+    rising: bool,
+}
+
+struct Pings {
+    shape: PingShape,
+    voices: [Ping; PING_VOICES],
+    rise: f32,
+    fall: f32,
+}
+
+impl Pings {
+    fn new(shape: PingShape) -> Self {
+        Pings {
+            shape,
+            voices: [Ping::default(); PING_VOICES],
+            rise: 1.0 / (shape.attack * RATE as f32),
+            fall: (-shape.decay / RATE as f32).exp(),
+        }
+    }
+
+    fn strike(&mut self, freq: f32, peak: f32) {
+        let quietest = (0..PING_VOICES)
+            .min_by(|a, b| self.voices[*a].level.total_cmp(&self.voices[*b].level))
+            .unwrap_or(0);
+        self.voices[quietest] = Ping {
+            freq,
+            peak,
+            rising: true,
+            ..Ping::default()
+        };
+    }
+
+    fn next(&mut self) -> f32 {
+        let shape = self.shape;
+        let mut out = 0.0;
+        for v in &mut self.voices {
+            if v.rising {
+                v.level += self.rise;
+                if v.level >= 1.0 {
+                    v.level = 1.0;
+                    v.rising = false;
+                }
+            } else {
+                v.level *= self.fall;
+            }
+            if v.level < SILENT {
+                continue;
+            }
+            advance(&mut v.phase, v.freq);
+            advance(&mut v.partial_phase, v.freq * shape.partial);
+            let tone = wave(v.phase) + shape.partial_level * wave(v.partial_phase);
+            out += tone * v.level * v.peak / (1.0 + shape.partial_level);
+        }
+        out
+    }
+}
+
+struct Pad {
+    from: [f32; CHORD_TONES],
+    to: [f32; CHORD_TONES],
+    from_phases: [[f32; PAD_DETUNED]; CHORD_TONES],
+    to_phases: [[f32; PAD_DETUNED]; CHORD_TONES],
+    detune: [f32; PAD_DETUNED],
+    fade: f32,
+    fade_step: f32,
+    breath: f32,
+}
+
+impl Pad {
+    fn new(cents: f32) -> Self {
+        Pad {
+            from: [0.0; CHORD_TONES],
+            to: [0.0; CHORD_TONES],
+            from_phases: [[0.0; PAD_DETUNED]; CHORD_TONES],
+            to_phases: [[0.0; PAD_DETUNED]; CHORD_TONES],
+            detune: [
+                semitones(1.0, -cents / 100.0),
+                semitones(1.0, cents / 100.0),
+            ],
+            fade: 1.0,
+            fade_step: 1.0 / (PAD_CROSSFADE * RATE as f32),
+            breath: 0.0,
+        }
+    }
+
+    fn change(&mut self, chord: [f32; CHORD_TONES]) {
+        self.from = self.to;
+        self.from_phases = self.to_phases;
+        self.to = chord;
+        self.to_phases = std::array::from_fn(|t| {
+            std::array::from_fn(|d| ((t * PAD_DETUNED + d) as f32 * GOLDEN_RATIO).fract())
+        });
+        self.fade = 0.0;
+    }
+
+    fn next(&mut self) -> f32 {
+        self.fade = (self.fade + self.fade_step).min(1.0);
+        let mix = smooth(self.fade);
+        let mut to = 0.0;
+        let mut from = 0.0;
+        for t in 0..CHORD_TONES {
+            for d in 0..PAD_DETUNED {
+                advance(&mut self.to_phases[t][d], self.to[t] * self.detune[d]);
+                to += wave(self.to_phases[t][d]);
+                if mix < 1.0 {
+                    advance(&mut self.from_phases[t][d], self.from[t] * self.detune[d]);
+                    from += wave(self.from_phases[t][d]);
+                }
+            }
+        }
+        advance(&mut self.breath, PAD_BREATH_HZ);
+        let breath = 1.0 - PAD_BREATH * (0.5 + 0.5 * wave(self.breath));
+        (to * mix + from * (1.0 - mix)) * breath / (CHORD_TONES * PAD_DETUNED) as f32
+    }
+}
+
+struct Echo {
+    line: Vec<f32>,
+    at: usize,
+    low: f32,
+}
+
+impl Echo {
+    fn new(len: usize) -> Self {
+        Echo {
+            line: vec![0.0; len.max(1)],
+            at: 0,
+            low: 0.0,
+        }
+    }
+
+    fn next(&mut self, dry: f32) -> f32 {
+        let delayed = self.line[self.at];
+        self.low += (delayed - self.low) * ECHO_DAMP;
+        self.line[self.at] = dry + self.low * BELL_FEEDBACK;
+        self.at = (self.at + 1) % self.line.len();
+        dry + self.low * BELL_WET
+    }
+}
+
+struct MusicSource {
+    style: MusicStyle,
+    controls: Arc<MusicControls>,
+    rng: MusicRng,
+    step: u32,
+    step_left: u32,
+    step_len: u32,
+    chord: [f32; CHORD_TONES],
+    arp_shape: usize,
+    pad: Pad,
+    bass: Pings,
+    arp: Pings,
+    bells: Pings,
+    echo: Echo,
+    gain: f32,
+    layers: [f32; MUSIC_LAYERS],
+    follow: f32,
+    tone_low: f32,
+    tone_cut: f32,
+}
+
+impl MusicSource {
+    fn new(style: MusicStyle, controls: Arc<MusicControls>) -> Self {
+        let step_len = ((60.0 * RATE as f32) / (style.bpm * STEPS_PER_BEAT as f32))
+            .round()
+            .max(1.0) as u32;
+        MusicSource {
+            style,
+            controls,
+            rng: MusicRng((style.seed ^ MUSIC_SEED_SALT) | 1),
+            step: 0,
+            step_left: 0,
+            step_len,
+            chord: [0.0; CHORD_TONES],
+            arp_shape: 0,
+            pad: Pad::new(style.pad_detune_cents),
+            bass: Pings::new(BASS),
+            arp: Pings::new(ARP),
+            bells: Pings::new(BELL),
+            echo: Echo::new((step_len * BELL_ECHO_STEPS) as usize),
+            gain: 0.0,
+            layers: [0.0; MUSIC_LAYERS],
+            follow: follow_rate(DECLICK),
+            tone_low: 0.0,
+            tone_cut: 1.0 - (-std::f32::consts::TAU * MUSIC_CUTOFF_HZ / RATE as f32).exp(),
+        }
+    }
+
+    fn tick(&mut self) {
+        let style = self.style;
+        let per_chord = style.beats_per_chord * STEPS_PER_BEAT;
+        let in_chord = self.step % per_chord;
+        let index = (self.step / per_chord) as usize % style.progression.len();
+        self.step = self.step.wrapping_add(1);
+        if in_chord == 0 {
+            let degrees = style.progression[index];
+            self.chord = degrees.map(|d| semitones(style.root_hz, d as f32));
+            self.pad.change(self.chord.map(|f| f * PAD_OCTAVE));
+            self.arp_shape = self.rng.pick(3);
+        }
+        if in_chord % (BASS_EVERY_BEATS * STEPS_PER_BEAT) == 0 {
+            let peak = if in_chord == 0 { 1.0 } else { BASS_OFFBEAT };
+            self.bass.strike(self.chord[0] * BASS_OCTAVE, peak);
+        }
+        let rest = self.rng.unit() < style.arp_rest;
+        if !rest {
+            let i = in_chord as usize;
+            let tone = match self.arp_shape {
+                0 => i % CHORD_TONES,
+                1 => CHORD_TONES - 1 - i % CHORD_TONES,
+                _ => ARP_UP_DOWN[i % ARP_UP_DOWN.len()],
+            };
+            let peak = if in_chord % STEPS_PER_BEAT == 0 {
+                ARP_ACCENT
+            } else {
+                ARP_SOFT
+            };
+            self.arp.strike(self.chord[tone] * ARP_OCTAVE, peak);
+        }
+        let ring = self.rng.unit() < style.bell_chance;
+        let degree = style.scale[self.rng.pick(style.scale.len())];
+        let high = self.rng.unit() < BELL_HIGH_CHANCE;
+        if ring {
+            let octave = if high { BELL_OCTAVE * 2.0 } else { BELL_OCTAVE };
+            self.bells
+                .strike(semitones(style.root_hz, degree as f32) * octave, 1.0);
+        }
+    }
+}
+
+impl Iterator for MusicSource {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if self.step_left == 0 {
+            self.tick();
+            self.step_left = self.step_len;
+        }
+        self.step_left -= 1;
+        let target = self.controls.gain();
+        self.gain += (target - self.gain) * self.follow;
+        for i in 0..MUSIC_LAYERS {
+            let want = self.controls.layer(i);
+            self.layers[i] += (want - self.layers[i]) * self.follow;
+        }
+        if self.gain < SILENT && target <= 0.0 {
+            return Some(0.0);
+        }
+        let l = self.layers;
+        let pad = self.pad.next() * PAD_MIX * l[MUSIC_PAD];
+        let bass = self.bass.next() * BASS_MIX * l[MUSIC_BASS];
+        let arp = self.arp.next() * ARP_MIX * l[MUSIC_ARP];
+        let bells = self.echo.next(self.bells.next()) * BELL_MIX * l[MUSIC_BELLS];
+        self.tone_low += (arp + bells - self.tone_low) * self.tone_cut;
+        let out = (pad + bass + self.tone_low) * self.gain * MUSIC_LEVEL;
+        Some(out.clamp(-1.0, 1.0))
+    }
+}
+
+impl Source for MusicSource {
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> u16 {
+        1
+    }
+
+    fn sample_rate(&self) -> u32 {
+        RATE
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
 pub fn drain_sounds(world: &mut World) -> SysResult {
     let queued = take_queued_sounds();
     let now = world.elapsed();
@@ -1133,13 +1622,25 @@ pub enum EngineSound {
 
 pub mod prelude {
     pub use super::{
-        Audio, Drone, EngineSound, NoiseShape, Sound, Sounds, Volume, drain_sounds, pan_gains,
+        Audio, Drone, EngineSound, MUSIC_LAYERS, Music, MusicStyle, NoiseShape, Sound, Sounds,
+        Volume, drain_sounds, pan_gains,
     };
 }
 
 #[cfg(test)]
 mod sound_tests {
     use super::*;
+
+    #[test]
+    fn thump_is_muffled() {
+        let samples: Vec<f32> = Thump::new(60.0, 1.0, 1.0, 7).collect();
+        let peak = samples.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        let edge = samples
+            .windows(2)
+            .fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+        assert!(peak > 0.1, "{peak}");
+        assert!(edge / peak < 0.01, "{}", edge / peak);
+    }
 
     #[test]
     fn noise_burst_is_bounded_and_ends() {
@@ -1380,5 +1881,126 @@ mod vowel_tests {
         assert!(Vowel::I.loudness_at(2607.0) > Vowel::U.loudness_at(2607.0));
         assert_eq!(Vowel::U.loudness_at(2000.0), 0.0);
         assert_eq!(Vowel::A.loudness_at(100.0), 1.0);
+    }
+}
+
+#[cfg(test)]
+mod music_tests {
+    use super::*;
+
+    const CHORDS: &[[i32; 4]] = &[
+        [0, 4, 7, 11],
+        [5, 9, 12, 16],
+        [-3, 0, 4, 7],
+        [7, 11, 14, 17],
+    ];
+    const SCALE: &[i32] = &[0, 2, 4, 7, 9];
+
+    fn style(seed: u32) -> MusicStyle {
+        MusicStyle {
+            root_hz: 110.0,
+            bpm: 120.0,
+            beats_per_chord: 4,
+            progression: CHORDS,
+            scale: SCALE,
+            pad_detune_cents: 7.0,
+            arp_rest: 0.2,
+            bell_chance: 0.3,
+            seed,
+        }
+    }
+
+    fn source(seed: u32, gain: f32, layers: [f32; MUSIC_LAYERS]) -> MusicSource {
+        let controls = Arc::new(MusicControls::new());
+        controls.gain.store(gain.to_bits(), Ordering::Relaxed);
+        for (slot, level) in controls.layers.iter().zip(layers) {
+            slot.store(level.to_bits(), Ordering::Relaxed);
+        }
+        MusicSource::new(style(seed), controls)
+    }
+
+    fn peak(samples: &[f32]) -> f32 {
+        samples.iter().fold(0.0, |m, s| m.max(s.abs()))
+    }
+
+    #[test]
+    fn music_is_finite_bounded_and_audible() {
+        let samples: Vec<f32> = source(7, 1.0, [1.0; MUSIC_LAYERS])
+            .take(RATE as usize * 20)
+            .collect();
+        assert!(samples.iter().all(|s| s.is_finite()));
+        let loudest = peak(&samples);
+        assert!(loudest < 0.9, "{loudest}");
+        assert!(loudest > 0.05, "{loudest}");
+    }
+
+    #[test]
+    fn every_layer_sounds_alone() {
+        for layer in 0..MUSIC_LAYERS {
+            let mut layers = [0.0; MUSIC_LAYERS];
+            layers[layer] = 1.0;
+            let samples: Vec<f32> = source(3, 1.0, layers).take(RATE as usize * 8).collect();
+            assert!(peak(&samples) > 0.01, "layer {layer}");
+        }
+    }
+
+    #[test]
+    fn muted_layers_fade_to_silence() {
+        let mut music = source(5, 1.0, [1.0; MUSIC_LAYERS]);
+        let _: Vec<f32> = music.by_ref().take(RATE as usize * 3).collect();
+        for slot in &music.controls.layers {
+            slot.store(0f32.to_bits(), Ordering::Relaxed);
+        }
+        let _: Vec<f32> = music.by_ref().take(RATE as usize).collect();
+        let tail: Vec<f32> = music.take(RATE as usize).collect();
+        assert!(peak(&tail) < 1e-4, "{}", peak(&tail));
+    }
+
+    #[test]
+    fn gain_changes_glide_without_clicks() {
+        let mut music = source(9, 0.0, [1.0; MUSIC_LAYERS]);
+        let _: Vec<f32> = music.by_ref().take(RATE as usize).collect();
+        music.controls.gain.store(1f32.to_bits(), Ordering::Relaxed);
+        let first: Vec<f32> = music.by_ref().take(64).collect();
+        assert!(peak(&first) < 0.05, "{}", peak(&first));
+    }
+
+    #[test]
+    fn the_same_seed_plays_the_same_music() {
+        let a: Vec<f32> = source(11, 1.0, [1.0; MUSIC_LAYERS])
+            .take(RATE as usize * 4)
+            .collect();
+        let b: Vec<f32> = source(11, 1.0, [1.0; MUSIC_LAYERS])
+            .take(RATE as usize * 4)
+            .collect();
+        let c: Vec<f32> = source(12, 1.0, [1.0; MUSIC_LAYERS])
+            .take(RATE as usize * 4)
+            .collect();
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+    }
+
+    #[test]
+    fn a_broken_style_makes_no_music() {
+        let (sink, _) = Sink::new_idle();
+        let empty = MusicStyle {
+            progression: &[],
+            ..style(1)
+        };
+        assert!(music_on(sink, empty).is_none());
+    }
+
+    #[test]
+    fn the_handle_drives_the_sink() {
+        let (sink, mut out) = Sink::new_idle();
+        let music = music_on(sink, style(2)).unwrap();
+        let quiet: f32 = (0..20_000).filter_map(|_| out.next()).map(f32::abs).sum();
+        assert!(quiet < 1e-3, "{quiet}");
+        music.set_gain(2.0);
+        music.set_layers([1.0, 1.0, 0.5, -1.0]);
+        assert_eq!(music.gain(), 1.0);
+        assert_eq!(music.layers(), [1.0, 1.0, 0.5, 0.0]);
+        let loud: f32 = (0..40_000).filter_map(|_| out.next()).map(f32::abs).sum();
+        assert!(loud > 50.0, "{loud}");
     }
 }

@@ -129,7 +129,11 @@ impl Transition {
             cutoff: self.cutoff(),
             soft: self.def.soft,
             color: self.def.color,
-            flip: if self.def.flip_out && self.t > 1.0 { 1.0 } else { 0.0 },
+            flip: if self.def.flip_out && self.t > 1.0 {
+                1.0
+            } else {
+                0.0
+            },
         }
     }
 }
