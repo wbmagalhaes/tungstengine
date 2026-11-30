@@ -330,6 +330,10 @@ impl ShaderRegistry {
         changed
     }
 
+    pub fn source(&mut self, name: &str, source: &str) -> u32 {
+        self.intern(name, source.to_string())
+    }
+
     pub fn resolve(&mut self, name: &str) -> u32 {
         if let Some(&handle) = self.by_name.get(name) {
             return handle;

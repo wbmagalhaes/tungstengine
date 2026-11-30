@@ -32,25 +32,54 @@ const FOLDER: Color = Color::rgb(200, 170, 90);
 const FILE: Color = Color::rgb(140, 170, 220);
 const LABEL: Color = Color::rgb(220, 222, 228);
 const MUTED: Color = Color::rgb(130, 134, 144);
-const CLAY: Color = Color::rgb(190, 190, 196);
-const WIRE: Color = Color::rgb(12, 12, 16);
 const NORMAL: Color = Color::rgb(90, 160, 255);
-const BONE: Color = Color::rgb(255, 170, 60);
+const BONE: Color = Color::rgb(190, 255, 110);
+const JOINT_COLOR: Color = Color::rgb(255, 180, 110);
 const ORBIT_SPEED: f32 = 0.008;
 const ZOOM_STEP: f32 = 0.1;
 const PITCH_LIMIT: f32 = 1.5;
-const WIRE_WIDTH: f32 = 0.0025;
 const NORMAL_LEN: f32 = 0.05;
 const NORMAL_WIDTH: f32 = 0.0015;
-const BONE_WIDTH: f32 = 0.006;
-const JOINT_SIZE: f32 = 0.02;
+const BONE_LINE: f32 = 0.0018;
+const BONE_GIRTH: f32 = 0.1;
+const BONE_WAIST: f32 = 0.12;
+const JOINT_RING: f32 = 0.022;
+const JOINT_SIDES: usize = 16;
 const FIT_DISTANCE: f32 = 2.6;
-const GRID_CELLS: i32 = 20;
-const GRID_LINE: f32 = 0.004;
-const GRID: Color = Color::rgb(58, 60, 68);
-const GRID_AXIS: Color = Color::rgb(96, 100, 112);
-const WIRE_LIFT: f32 = 1.5;
+const GRID_HALF: f32 = 10.0;
+const GRID_MINOR: f32 = 0.5;
+const GRID_MINOR_WIDTH: f32 = 0.002;
+const GRID_MAJOR_WIDTH: f32 = 0.004;
+const GRID_AXIS_WIDTH: f32 = 0.007;
+const GRID_MINOR_COLOR: Color = Color::rgb(40, 42, 48);
+const GRID_MAJOR_COLOR: Color = Color::rgb(62, 64, 72);
+const GRID_AXIS_COLOR: Color = Color::rgb(100, 104, 116);
+const WIRE_SHADER: &str = "tools/model_viewer/wire";
+const WIRE_GLSL: &str = "
+vec4 frag(Surface s) {
+    vec3 b = s.color.rgb;
+    vec3 w = fwidth(b);
+    vec3 e = step(w * 0.9, b);
+    if (min(min(e.x, e.y), e.z) > 0.5) { discard; }
+    return vec4(0.006, 0.006, 0.008, 1.0);
+}
+";
 const LIGHT_FROM: Vec3 = Vec3::new(0.45, 0.7, 1.0);
+const COMPONENT_HUE_STEP: f32 = 0.618_034;
+const COMPONENT_SAT: f32 = 0.45;
+const COMPONENT_VALUE: f32 = 0.85;
+const START_YAW: f32 = 0.6;
+const START_PITCH: f32 = -0.25;
+const NEAR_WHITE: f32 = 0.98;
+const RESET_W: f32 = 140.0;
+const GIZMO_MARGIN: f32 = 60.0;
+const GIZMO_LEN: f32 = 36.0;
+const GIZMO_LINE: f32 = 3.0;
+const GIZMO_DOT: f32 = 18.0;
+const GIZMO_TEXT: f32 = 12.0;
+const GIZMO_X: Color = Color::rgb(232, 84, 84);
+const GIZMO_Y: Color = Color::rgb(130, 214, 90);
+const GIZMO_Z: Color = Color::rgb(84, 144, 240);
 const AMBIENT: Color = Color::rgb(70, 74, 86);
 
 #[derive(Default)]
@@ -59,7 +88,7 @@ struct Prepared {
     plain: Vec<Mesh>,
     wire: Vec<Mesh>,
     normals: Vec<Mesh>,
-    grid: Option<(Mesh, Mesh)>,
+    grid: Option<[Mesh; 3]>,
     center: Vec3,
     radius: f32,
     skeleton: Option<Arc<Skeleton>>,
@@ -87,6 +116,7 @@ pub struct ModelViewer {
     animator: Option<Animator>,
     cache: HashMap<String, Prepared>,
     last_cursor: Option<(f32, f32)>,
+    wire_shader: Shader,
 }
 
 impl ModelViewer {
@@ -99,8 +129,8 @@ impl ModelViewer {
             scroll: (0.0, 0.0),
             closed: BTreeSet::new(),
             selected: None,
-            yaw: 0.6,
-            pitch: -0.25,
+            yaw: START_YAW,
+            pitch: START_PITCH,
             distance: 3.0,
             target: Vec3::ZERO,
             textured: true,
@@ -112,9 +142,28 @@ impl ModelViewer {
             animator: None,
             cache: HashMap::new(),
             last_cursor: None,
+            wire_shader: Shader::UNLIT,
         };
         viewer.rescan();
         viewer
+    }
+
+    fn frame(&mut self, center: Vec3, radius: f32) {
+        self.yaw = START_YAW;
+        self.pitch = START_PITCH;
+        self.target = center;
+        self.distance = radius * FIT_DISTANCE;
+    }
+
+    pub fn reset_camera(&mut self) {
+        let fit = self
+            .selected
+            .as_ref()
+            .and_then(|s| self.cache.get(s))
+            .map(|p| (p.center, p.radius));
+        if let Some((center, radius)) = fit {
+            self.frame(center, radius);
+        }
     }
 
     pub fn rescan(&mut self) {
@@ -240,33 +289,18 @@ fn segment(verts: &mut Vec<Vertex>, indices: &mut Vec<u32>, a: Vec3, b: Vec3, r:
     }
 }
 
-fn wire_mesh(reg: &mut MeshRegistry, mesh: Mesh, width: f32) -> Option<Mesh> {
+fn wire_mesh(reg: &mut MeshRegistry, mesh: Mesh) -> Option<Mesh> {
     let (src, idx) = reg.data().get(mesh.index())?.clone();
-    let mut edges: BTreeSet<(u32, u32)> = BTreeSet::new();
-    let key = |p: [f32; 3]| p.map(|v| (v * 1e4).round() as i64);
-    let mut weld: HashMap<[i64; 3], u32> = HashMap::new();
-    let id: Vec<u32> = src
-        .iter()
-        .enumerate()
-        .map(|(i, v)| *weld.entry(key(v.position)).or_insert(i as u32))
-        .collect();
-    let mut normals = vec![Vec3::ZERO; src.len()];
+    let corners = [[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]];
+    let mut verts = Vec::with_capacity(idx.len());
     for tri in idx.chunks_exact(3) {
-        let p = [tri[0], tri[1], tri[2]].map(|i| Vec3::from_array(src[i as usize].position));
-        let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
-        for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
-            let (a, b) = (id[a as usize], id[b as usize]);
-            normals[a as usize] += n;
-            edges.insert((a.min(b), a.max(b)));
+        for (k, &i) in tri.iter().enumerate() {
+            let mut v = src[i as usize];
+            v.color = corners[k];
+            verts.push(v);
         }
     }
-    let lift = |i: u32| {
-        Vec3::from_array(src[i as usize].position) + normals[i as usize].normalize_or_zero() * width * WIRE_LIFT
-    };
-    let (mut verts, mut indices) = (Vec::new(), Vec::new());
-    for (a, b) in edges {
-        segment(&mut verts, &mut indices, lift(a), lift(b), width);
-    }
+    let indices = (0..verts.len() as u32).collect();
     (!verts.is_empty()).then(|| reg.add(verts, indices))
 }
 
@@ -282,19 +316,28 @@ fn normal_mesh(reg: &mut MeshRegistry, mesh: Mesh, len: f32, width: f32) -> Opti
     (!verts.is_empty()).then(|| reg.add(verts, indices))
 }
 
-fn grid_meshes(reg: &mut MeshRegistry, radius: f32) -> Option<(Mesh, Mesh)> {
-    let cell = 10f32.powf((radius * 0.5).log10().floor());
-    let half = cell * GRID_CELLS as f32;
-    let width = radius * GRID_LINE;
-    let (mut lines, mut lines_idx) = (Vec::new(), Vec::new());
-    let (mut axes, mut axes_idx) = (Vec::new(), Vec::new());
-    for k in -GRID_CELLS..=GRID_CELLS {
-        let at = k as f32 * cell;
-        let (verts, idx) = if k == 0 { (&mut axes, &mut axes_idx) } else { (&mut lines, &mut lines_idx) };
-        segment(verts, idx, Vec3::new(at, 0.0, -half), Vec3::new(at, 0.0, half), width);
-        segment(verts, idx, Vec3::new(-half, 0.0, at), Vec3::new(half, 0.0, at), width);
+fn grid_meshes(reg: &mut MeshRegistry) -> Option<[Mesh; 3]> {
+    let steps = (GRID_HALF / GRID_MINOR).round() as i32;
+    let mut buffers: [(Vec<Vertex>, Vec<u32>); 3] = Default::default();
+    for k in -steps..=steps {
+        let at = k as f32 * GRID_MINOR;
+        let (slot, width) = if k == 0 {
+            (2, GRID_AXIS_WIDTH)
+        } else if k % 2 == 0 {
+            (1, GRID_MAJOR_WIDTH)
+        } else {
+            (0, GRID_MINOR_WIDTH)
+        };
+        let (verts, idx) = &mut buffers[slot];
+        segment(verts, idx, Vec3::new(at, 0.0, -GRID_HALF), Vec3::new(at, 0.0, GRID_HALF), width);
+        segment(verts, idx, Vec3::new(-GRID_HALF, 0.0, at), Vec3::new(GRID_HALF, 0.0, at), width);
     }
-    Some((reg.add(lines, lines_idx), reg.add(axes, axes_idx)))
+    let [minor, major, axes] = buffers;
+    Some([
+        reg.add(minor.0, minor.1),
+        reg.add(major.0, major.1),
+        reg.add(axes.0, axes.1),
+    ])
 }
 
 fn bounds(reg: &MeshRegistry, slots: &[RenderSlot]) -> (Vec3, f32) {
@@ -326,13 +369,13 @@ fn prepare(reg: &mut MeshRegistry, path: &str) -> Prepared {
     for s in &slots {
         let data = reg.data().get(s.mesh.index()).cloned();
         plain.push(data.map_or(s.mesh, |(v, i)| reg.add(v, i)));
-        wire.push(wire_mesh(reg, s.mesh, radius * WIRE_WIDTH).unwrap_or(Mesh::CUBE));
+        wire.push(wire_mesh(reg, s.mesh).unwrap_or(Mesh::CUBE));
         normals.push(
             normal_mesh(reg, s.mesh, radius * NORMAL_LEN, radius * NORMAL_WIDTH)
                 .unwrap_or(Mesh::CUBE),
         );
     }
-    let grid = grid_meshes(reg, radius);
+    let grid = grid_meshes(reg);
     Prepared {
         slots,
         plain,
@@ -346,6 +389,13 @@ fn prepare(reg: &mut MeshRegistry, path: &str) -> Prepared {
 }
 
 pub fn select(world: &mut World, path: String) {
+    let shader = world
+        .resource_mut::<crate::render::d3::ShaderRegistry>()
+        .ok()
+        .map(|r| Shader(r.source(WIRE_SHADER, WIRE_GLSL)));
+    if let (Some(shader), Ok(v)) = (shader, world.resource_mut::<ModelViewer>()) {
+        v.wire_shader = shader;
+    }
     let ready = world
         .resource::<ModelViewer>()
         .is_ok_and(|v| v.cache.contains_key(&path));
@@ -366,8 +416,7 @@ pub fn select(world: &mut World, path: String) {
         .get(&path)
         .map(|p| (p.center, p.radius, p.skeleton.clone()))
         .unwrap_or((Vec3::ZERO, 1.0, None));
-    v.target = center;
-    v.distance = radius * FIT_DISTANCE;
+    v.frame(center, radius);
     v.clip = 0;
     v.animator = skeleton.map(Animator::new);
     v.selected = Some(path);
@@ -390,6 +439,23 @@ fn item(mesh: Mesh, model: Mat4, color: Color, shader: Shader, layer: DepthLayer
         cast_shadows: false,
         outline_occlude: true,
     }
+}
+
+fn component_color(i: usize) -> Color {
+    let hue = (i as f32 * COMPONENT_HUE_STEP).fract() * 6.0;
+    let k = |n: f32| {
+        let x = (n + hue) % 6.0;
+        1.0 - COMPONENT_SAT * (x.min(4.0 - x).clamp(0.0, 1.0))
+    };
+    let v = COMPONENT_VALUE * 255.0;
+    Color::rgb((k(5.0) * v) as u8, (k(3.0) * v) as u8, (k(1.0) * v) as u8)
+}
+
+fn line_item(from: Vec3, to: Vec3, width: f32, color: Color) -> RenderItem {
+    let len = from.distance(to).max(1e-6);
+    let rot = Quat::from_rotation_arc(Vec3::Y, (to - from) / len);
+    let model = Mat4::from_scale_rotation_translation(Vec3::new(width, len, width), rot, (from + to) * 0.5);
+    item(Mesh::CUBE, model, color, Shader::UNLIT, DepthLayer::Overlay)
 }
 
 fn joint_worlds(skeleton: &Skeleton, animator: Option<&Animator>) -> Vec<Mat4> {
@@ -431,9 +497,10 @@ pub fn scene(world: &World) -> Option<Scene> {
         DepthLayer::Normal,
     ));
     if let Some(p) = v.selected.as_ref().and_then(|s| v.cache.get(s)) {
-        if let Some((lines, axes)) = p.grid {
-            items.push(item(lines, Mat4::IDENTITY, GRID, Shader::UNLIT, DepthLayer::Normal));
-            items.push(item(axes, Mat4::IDENTITY, GRID_AXIS, Shader::UNLIT, DepthLayer::Normal));
+        if let Some(grid) = p.grid {
+            for (mesh, color) in grid.into_iter().zip([GRID_MINOR_COLOR, GRID_MAJOR_COLOR, GRID_AXIS_COLOR]) {
+                items.push(item(mesh, Mat4::IDENTITY, color, Shader::UNLIT, DepthLayer::Normal));
+            }
         }
         let animator = v.animator.as_ref().filter(|_| v.animate);
         for (i, s) in p.slots.iter().enumerate() {
@@ -441,8 +508,8 @@ pub fn scene(world: &World) -> Option<Scene> {
             let base = s.material.color;
             let (mesh, color) = if v.textured {
                 (s.mesh, Color::WHITE)
-            } else if base == Color::WHITE {
-                (p.plain[i], CLAY)
+            } else if base.r > NEAR_WHITE && base.g > NEAR_WHITE && base.b > NEAR_WHITE {
+                (p.plain[i], component_color(i))
             } else {
                 (p.plain[i], base)
             };
@@ -451,8 +518,8 @@ pub fn scene(world: &World) -> Option<Scene> {
                 items.push(item(
                     p.wire[i],
                     model,
-                    WIRE,
-                    Shader::UNLIT,
+                    Color::WHITE,
+                    v.wire_shader,
                     DepthLayer::Front,
                 ));
             }
@@ -470,37 +537,38 @@ pub fn scene(world: &World) -> Option<Scene> {
             && let Some(sk) = &p.skeleton
         {
             let worlds = joint_worlds(sk, animator);
+            let line = p.radius * BONE_LINE;
+            let ring = p.radius * JOINT_RING;
+            let (right, up) = (rot * Vec3::X, rot * Vec3::Y);
             for (i, j) in sk.joints.iter().enumerate() {
                 let at = worlds[i].transform_point3(Vec3::ZERO);
-                let joint = Mat4::from_scale_rotation_translation(
-                    Vec3::splat(p.radius * JOINT_SIZE),
-                    Quat::IDENTITY,
-                    at,
-                );
-                items.push(item(
-                    Mesh::CUBE,
-                    joint,
-                    BONE,
-                    Shader::UNLIT,
-                    DepthLayer::Overlay,
-                ));
-                if let Some(parent) = j.parent {
-                    let from = worlds[parent].transform_point3(Vec3::ZERO);
-                    let len = from.distance(at);
-                    if len > 1e-5 {
-                        let mid = (from + at) * 0.5;
-                        let rot = Quat::from_rotation_arc(Vec3::Y, (at - from) / len);
-                        let w = p.radius * BONE_WIDTH;
-                        let bone =
-                            Mat4::from_scale_rotation_translation(Vec3::new(w, len, w), rot, mid);
-                        items.push(item(
-                            Mesh::CUBE,
-                            bone,
-                            BONE,
-                            Shader::UNLIT,
-                            DepthLayer::Overlay,
-                        ));
-                    }
+                for k in 0..JOINT_SIDES {
+                    let a0 = k as f32 / JOINT_SIDES as f32 * std::f32::consts::TAU;
+                    let a1 = (k + 1) as f32 / JOINT_SIDES as f32 * std::f32::consts::TAU;
+                    let p0 = at + (right * a0.cos() + up * a0.sin()) * ring;
+                    let p1 = at + (right * a1.cos() + up * a1.sin()) * ring;
+                    items.push(line_item(p0, p1, line, JOINT_COLOR));
+                }
+                items.push(line_item(at - right * ring, at + right * ring, line, JOINT_COLOR));
+                items.push(line_item(at - up * ring, at + up * ring, line, JOINT_COLOR));
+                let Some(parent) = j.parent else {
+                    continue;
+                };
+                let from = worlds[parent].transform_point3(Vec3::ZERO);
+                let len = from.distance(at);
+                if len < 1e-5 {
+                    continue;
+                }
+                let dir = (at - from) / len;
+                let side = if dir.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+                let u = dir.cross(side).normalize() * len * BONE_GIRTH;
+                let w = dir.cross(u).normalize() * len * BONE_GIRTH;
+                let waist = from + dir * len * BONE_WAIST;
+                let corners = [waist + u, waist + w, waist - u, waist - w];
+                for c in 0..4 {
+                    items.push(line_item(from, corners[c], line, BONE));
+                    items.push(line_item(corners[c], at, line, BONE));
+                    items.push(line_item(corners[c], corners[(c + 1) % 4], line, BONE));
                 }
             }
         }
@@ -570,6 +638,25 @@ fn orbit(world: &mut World, ui: &UI, view: Rect) {
     }
     if inside && wheel != 0.0 {
         v.distance = (v.distance * (1.0 - wheel.signum() * ZOOM_STEP)).max(0.01);
+    }
+}
+
+fn axis_gizmo(ui: &mut UI, view: Rect, rot: Quat) {
+    let center = (view.x + GIZMO_MARGIN, view.y + view.h - GIZMO_MARGIN);
+    let to_view = rot.inverse();
+    let mut axes: Vec<(Vec3, Color, &str)> = vec![
+        (to_view * Vec3::X, GIZMO_X, "X"),
+        (to_view * Vec3::Y, GIZMO_Y, "Y"),
+        (to_view * Vec3::Z, GIZMO_Z, "Z"),
+    ];
+    axes.sort_by(|a, b| a.0.z.total_cmp(&b.0.z));
+    for (dir, color, label) in axes {
+        let tip = (center.0 + dir.x * GIZMO_LEN, center.1 - dir.y * GIZMO_LEN);
+        ui.line_z(center, tip, color, GIZMO_LINE, Z + 0.2);
+        let dot = Rect::new(tip.0 - GIZMO_DOT * 0.5, tip.1 - GIZMO_DOT * 0.5, GIZMO_DOT, GIZMO_DOT).with_z(Z + 0.3);
+        ui.fill_round(dot, color, GIZMO_DOT * 0.5);
+        let w = ui.text_width(GIZMO_TEXT, label);
+        ui.label(tip.0 - w * 0.5, tip.1 - GIZMO_TEXT * 0.55, label, PANEL, GIZMO_TEXT, Z + 0.4);
     }
 }
 
@@ -685,6 +772,11 @@ pub fn draw(world: &mut World, ui: &mut UI) -> bool {
         }
         let r = Rect::new(ui.width - PAD - 90.0, y - 2.0, 90.0, 28.0).with_z(Z + 0.1);
         close = button(ui, r, "fechar", true, "model-viewer-close");
+        let reset = Rect::new(r.x - PAD - RESET_W, y - 2.0, RESET_W, 28.0).with_z(Z + 0.1);
+        if button(ui, reset, "resetar câmera", true, "model-viewer-reset") {
+            v.reset_camera();
+        }
+        axis_gizmo(ui, view, Quat::from_euler(EulerRot::YXZ, v.yaw, v.pitch, 0.0));
         if v.selected.is_none() {
             let hint = "escolha um modelo na lista";
             let w = ui.text_width(TEXT, hint);
