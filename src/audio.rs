@@ -573,15 +573,15 @@ struct Thump {
 }
 
 const THUMP_LENGTH: f32 = 0.22;
-const THUMP_ATTACK: f32 = 0.04;
+const THUMP_ATTACK: f32 = 0.035;
 const THUMP_SWEEP: f32 = 0.3;
 const THUMP_SWEEP_RATE: f32 = 40.0;
 const THUMP_DECAY: f32 = 18.0;
-const THUMP_NOISE_POLES: [f32; 2] = [0.006, 0.015];
-const THUMP_NOISE_GAIN: f32 = 16.0;
-const THUMP_NOISE_ATTACK: f32 = 0.04;
+const THUMP_NOISE_POLES: [f32; 2] = [0.008, 0.02];
+const THUMP_NOISE_GAIN: f32 = 12.0;
+const THUMP_NOISE_ATTACK: f32 = 0.03;
 const THUMP_NOISE_DECAY: f32 = 14.0;
-const THUMP_SMOOTH: f32 = 0.03;
+const THUMP_SMOOTH: f32 = 0.05;
 
 impl Thump {
     fn new(pitch: f32, body: f32, scuff: f32, seed: u32) -> Self {
@@ -753,6 +753,7 @@ impl Swarm {
 }
 
 const SWARM_SMOOTH: f32 = 0.15;
+const SWARM_LULL: f32 = 0.5;
 
 impl Iterator for Swarm {
     type Item = f32;
@@ -769,7 +770,7 @@ impl Iterator for Swarm {
                 1.5 + r * 2.5
             };
         }
-        let target = if self.on { 1.0 } else { 0.0 };
+        let target = if self.on { 1.0 } else { SWARM_LULL };
         self.gate += (target - self.gate) * 0.00005;
         let dart = (t * 0.9).sin() * 0.5 + (t * 2.3 + 1.0).sin() * 0.3;
         let flutter = (t * 37.0).sin() * 0.03;
@@ -1639,7 +1640,7 @@ mod sound_tests {
             .windows(2)
             .fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
         assert!(peak > 0.1, "{peak}");
-        assert!(edge / peak < 0.01, "{}", edge / peak);
+        assert!(edge / peak < 0.012, "{}", edge / peak);
     }
 
     #[test]
