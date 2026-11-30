@@ -12,6 +12,7 @@ pub struct TransitionDef {
     pub color: [f32; 4],
     pub soft: f32,
     pub ease: Ease,
+    pub flip_out: bool,
 }
 
 impl Default for TransitionDef {
@@ -22,6 +23,7 @@ impl Default for TransitionDef {
             color: [0.02, 0.02, 0.03, 1.0],
             soft: 0.02,
             ease: Ease::InOutCubic,
+            flip_out: false,
         }
     }
 }
@@ -127,6 +129,7 @@ impl Transition {
             cutoff: self.cutoff(),
             soft: self.def.soft,
             color: self.def.color,
+            flip: if self.def.flip_out && self.t > 1.0 { 1.0 } else { 0.0 },
         }
     }
 }
@@ -136,4 +139,5 @@ pub struct TransitionView {
     pub cutoff: f32,
     pub soft: f32,
     pub color: [f32; 4],
+    pub flip: f32,
 }

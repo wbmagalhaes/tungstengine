@@ -108,7 +108,7 @@ struct T {
     cutoff: f32,
     soft: f32,
     aspect: f32,
-    pad: f32,
+    flip: f32,
 };
 @group(0) @binding(0) var<uniform> t: T;
 @group(0) @binding(1) var mask: texture_2d<f32>;
@@ -142,7 +142,8 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
         p.x = p.x * t.aspect;
     }
     let uv = p + vec2<f32>(0.5, 0.5);
-    let m = textureSample(mask, samp, uv).r;
+    let sampled = textureSample(mask, samp, uv).r;
+    let m = mix(sampled, 1.0 - sampled, t.flip);
     let edge = 1.0 - t.cutoff;
     let coverage = smoothstep(edge - t.soft, edge, m);
     return vec4<f32>(t.color.rgb, t.color.a * coverage);
@@ -2718,7 +2719,7 @@ impl Gfx {
                 transition.cutoff,
                 transition.soft,
                 aspect,
-                0.0,
+                transition.flip,
             ];
             self.gpu
                 .queue

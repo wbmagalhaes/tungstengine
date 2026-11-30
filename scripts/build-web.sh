@@ -33,7 +33,7 @@ fi
 rustup target add wasm32-unknown-unknown >/dev/null 2>&1 || true
 
 echo "==> building wasm"
-cargo build --release --lib --target wasm32-unknown-unknown
+cargo build --release --lib --target wasm32-unknown-unknown ${CARGO_FLAGS:-}
 
 echo "==> running wasm-bindgen"
 rm -rf "$OUT"

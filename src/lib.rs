@@ -37,6 +37,8 @@ pub mod sprites;
 pub mod storage;
 pub mod texture;
 pub mod tilemap;
+#[cfg(feature = "3d")]
+pub mod tools;
 pub mod ui;
 
 #[cfg(target_arch = "wasm32")]

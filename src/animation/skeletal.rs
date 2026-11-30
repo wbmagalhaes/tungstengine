@@ -113,7 +113,7 @@ impl Animator {
         }
     }
 
-    fn advance(&mut self, dt: f32) {
+    pub fn advance(&mut self, dt: f32) {
         if self.playing {
             self.time += dt * self.speed;
             if self.prev.is_some() {
