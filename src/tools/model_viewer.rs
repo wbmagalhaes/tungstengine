@@ -297,7 +297,7 @@ fn wire_mesh(reg: &mut MeshRegistry, mesh: Mesh) -> Option<Mesh> {
         [0.0, 0.0, 1.0, 1.0],
     ];
     let mut verts = Vec::with_capacity(idx.len());
-    for tri in idx.chunks_exact(3) {
+    for tri in idx.as_chunks::<3>().0 {
         for (k, &i) in tri.iter().enumerate() {
             let mut v = src[i as usize];
             v.color = corners[k];
@@ -311,7 +311,7 @@ fn wire_mesh(reg: &mut MeshRegistry, mesh: Mesh) -> Option<Mesh> {
 fn normal_mesh(reg: &mut MeshRegistry, mesh: Mesh, len: f32, width: f32) -> Option<Mesh> {
     let (src, idx) = reg.data().get(mesh.index())?.clone();
     let (mut verts, mut indices) = (Vec::new(), Vec::new());
-    for tri in idx.chunks_exact(3) {
+    for tri in idx.as_chunks::<3>().0 {
         let p = [tri[0], tri[1], tri[2]].map(|i| Vec3::from_array(src[i as usize].position));
         let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
         let c = (p[0] + p[1] + p[2]) / 3.0;

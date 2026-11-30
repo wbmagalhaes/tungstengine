@@ -237,10 +237,10 @@ pub fn conversation(world: &mut World, ui: &mut UI) -> bool {
         dialog.elapsed += dt;
     }
     let gain = world.resource::<Volume>().copied().unwrap_or_default().sfx;
-    if let Ok(audio) = world.resource::<Audio>() {
-        if let Some(sound) = sound {
-            audio.vowel(sound, gain);
-        }
+    if let Ok(audio) = world.resource::<Audio>()
+        && let Some(sound) = sound
+    {
+        audio.vowel(sound, gain);
     }
     true
 }

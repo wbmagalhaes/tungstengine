@@ -19,8 +19,8 @@ pub mod manifest;
 pub mod menus;
 #[cfg(feature = "3d")]
 pub mod nav;
-pub mod packed;
 pub mod num;
+pub mod packed;
 pub mod particles;
 pub mod physics;
 #[cfg(feature = "3d")]

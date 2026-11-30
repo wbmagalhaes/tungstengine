@@ -1506,7 +1506,7 @@ impl MusicSource {
             self.pad.change(self.chord.map(|f| f * PAD_OCTAVE));
             self.arp_shape = self.rng.pick(3);
         }
-        if in_chord % (BASS_EVERY_BEATS * STEPS_PER_BEAT) == 0 {
+        if in_chord.is_multiple_of(BASS_EVERY_BEATS * STEPS_PER_BEAT) {
             let peak = if in_chord == 0 { 1.0 } else { BASS_OFFBEAT };
             self.bass.strike(self.chord[0] * BASS_OCTAVE, peak);
         }
@@ -1518,7 +1518,7 @@ impl MusicSource {
                 1 => CHORD_TONES - 1 - i % CHORD_TONES,
                 _ => ARP_UP_DOWN[i % ARP_UP_DOWN.len()],
             };
-            let peak = if in_chord % STEPS_PER_BEAT == 0 {
+            let peak = if in_chord.is_multiple_of(STEPS_PER_BEAT) {
                 ARP_ACCENT
             } else {
                 ARP_SOFT
