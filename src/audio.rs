@@ -861,6 +861,9 @@ impl Source for Static {
     }
 }
 
+const MOTOR_HUM: f32 = 0.14;
+const MOTOR_HUM_SMOOTH: f32 = 0.04;
+
 struct Motor {
     base: f32,
     n: u64,
@@ -868,6 +871,7 @@ struct Motor {
     low: f32,
     rumble: f32,
     hum: f32,
+    hum_soft: f32,
     whine: f32,
 }
 
@@ -880,6 +884,7 @@ impl Motor {
             low: 0.0,
             rumble: 0.0,
             hum: 0.0,
+            hum_soft: 0.0,
             whine: 0.0,
         }
     }
@@ -902,8 +907,9 @@ impl Iterator for Motor {
         self.hum = (self.hum + step).fract();
         self.whine = (self.whine + step * 4.0).fract();
         let hum = self.hum * 2.0 - 1.0;
+        self.hum_soft += (hum - self.hum_soft) * MOTOR_HUM_SMOOTH;
         let whine = (std::f32::consts::TAU * self.whine).sin();
-        Some(self.low * 0.8 + self.rumble * 1.1 + hum * 0.18 + whine * 0.015)
+        Some(self.low * 0.8 + self.rumble * 1.1 + self.hum_soft * MOTOR_HUM + whine * 0.015)
     }
 }
 
@@ -1844,6 +1850,16 @@ mod vowel_tests {
             .fold(0.0f32, f32::max);
         let peak = tone.iter().fold(0.0f32, |m, x| m.max(x.abs()));
         assert!(edge < peak * 0.5, "{edge} {peak}");
+    }
+
+    #[test]
+    fn motor_hum_has_no_saw_edge() {
+        let samples: Vec<f32> = Motor::new(118.0).take(RATE as usize / 2).collect();
+        let edge = samples
+            .windows(2)
+            .map(|p| (p[1] - p[0]).abs())
+            .fold(0.0f32, f32::max);
+        assert!(edge < 0.12, "{edge}");
     }
 
     #[test]
