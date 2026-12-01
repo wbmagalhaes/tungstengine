@@ -1108,3 +1108,22 @@ pub fn load_models(reg: &mut MeshRegistry, dir: &std::path::Path) {
         }
     }
 }
+
+#[cfg(test)]
+mod frustum_tests {
+    use super::*;
+
+    #[test]
+    fn frustum_keeps_what_is_ahead_and_drops_the_rest() {
+        let f = Frustum::new(Mat4::IDENTITY, 70f32.to_radians(), 0.1, 60.0, 16.0 / 9.0);
+        assert!(f.sees(Vec3::new(0.0, 0.0, -10.0), 0.5));
+        assert!(!f.sees(Vec3::new(0.0, 0.0, 10.0), 0.5));
+        assert!(!f.sees(Vec3::new(0.0, 0.0, -80.0), 0.5));
+        assert!(!f.sees(Vec3::new(40.0, 0.0, -10.0), 0.5));
+        assert!(!f.sees(Vec3::new(0.0, 30.0, -10.0), 0.5));
+        assert!(f.sees(Vec3::new(9.0, 0.0, -10.0), 3.0));
+        let turned = Mat4::from_rotation_y(std::f32::consts::PI);
+        let g = Frustum::new(turned, 70f32.to_radians(), 0.1, 60.0, 16.0 / 9.0);
+        assert!(g.sees(Vec3::new(0.0, 0.0, 10.0), 0.5));
+    }
+}
