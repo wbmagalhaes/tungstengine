@@ -114,6 +114,8 @@ fn for_each_slot(
     }
 }
 
+const CULL_ASPECT: f32 = 2.5;
+
 fn gather_scene(world: &World) -> Scene {
     let camera = main_camera(world)
         .map(|(world, fov, near, far)| CameraView {
@@ -124,9 +126,30 @@ fn gather_scene(world: &World) -> Scene {
         })
         .unwrap_or_default();
 
+    let frustum = crate::render::d3::view::Frustum::new(
+        camera.world,
+        camera.fov,
+        camera.near,
+        camera.far,
+        CULL_ASPECT,
+    );
+    let meshes = world.resource::<MeshRegistry>().ok();
     let mut items = Vec::new();
     for (e, g, r) in world.query::<(&GlobalTransform, &Renderer)>() {
         for_each_slot(world, e, g, r, |model, s| {
+            if !r.cast_shadows
+                && let Some((center, radius)) = meshes.and_then(|m| m.bounds(s.mesh))
+            {
+                let scale = model
+                    .x_axis
+                    .truncate()
+                    .length()
+                    .max(model.y_axis.truncate().length())
+                    .max(model.z_axis.truncate().length());
+                if !frustum.sees(model.transform_point3(center), radius * scale) {
+                    return;
+                }
+            }
             items.push(RenderItem {
                 mesh: s.mesh,
                 model,

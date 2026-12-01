@@ -532,6 +532,56 @@ pub struct MeshRegistry {
     skeletons: HashMap<String, Arc<Skeleton>>,
     tex_paths: HashMap<String, usize>,
     dirty: Vec<usize>,
+    bounds: Vec<(Vec3, f32)>,
+}
+
+fn sphere_of(verts: &[Vertex]) -> (Vec3, f32) {
+    if verts.is_empty() {
+        return (Vec3::ZERO, 0.0);
+    }
+
+    let (lo, hi) = verts.iter().fold(
+        (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+        |(lo, hi), v| {
+            let p = Vec3::from_array(v.position);
+            (lo.min(p), hi.max(p))
+        },
+    );
+
+    ((lo + hi) * 0.5, (hi - lo).length() * 0.5)
+}
+
+pub struct Frustum {
+    view: Mat4,
+    near: f32,
+    far: f32,
+    sides: [Vec3; 4],
+}
+
+impl Frustum {
+    pub fn new(camera: Mat4, fov: f32, near: f32, far: f32, aspect: f32) -> Self {
+        let b = fov * 0.5;
+        let a = (b.tan() * aspect).atan();
+        Frustum {
+            view: camera.inverse(),
+            near,
+            far,
+            sides: [
+                Vec3::new(a.cos(), 0.0, a.sin()),
+                Vec3::new(-a.cos(), 0.0, a.sin()),
+                Vec3::new(0.0, b.cos(), b.sin()),
+                Vec3::new(0.0, -b.cos(), b.sin()),
+            ],
+        }
+    }
+
+    pub fn sees(&self, center: Vec3, radius: f32) -> bool {
+        let p = self.view.transform_point3(center);
+        if p.z > -self.near + radius || p.z < -self.far - radius {
+            return false;
+        }
+        self.sides.iter().all(|n| n.dot(p) <= radius)
+    }
 }
 
 impl MeshRegistry {
@@ -554,9 +604,14 @@ impl MeshRegistry {
 
     fn push_mesh(&mut self, verts: Vec<Vertex>, indices: Vec<u32>) -> Mesh {
         let mesh = Mesh(self.data.len() as u32);
+        self.bounds.push(sphere_of(&verts));
         self.data.push((verts, indices));
         self.mesh_tex.push(None);
         mesh
+    }
+
+    pub fn bounds(&self, mesh: Mesh) -> Option<(Vec3, f32)> {
+        self.bounds.get(mesh.index()).copied()
     }
 
     pub fn load(&mut self, path: &str) -> Option<()> {
@@ -680,6 +735,9 @@ impl MeshRegistry {
 
     pub fn update_vertices(&mut self, mesh: Mesh, verts: Vec<Vertex>) {
         if let Some(entry) = self.data.get_mut(mesh.index()) {
+            if let Some(b) = self.bounds.get_mut(mesh.index()) {
+                *b = sphere_of(&verts);
+            }
             entry.0 = verts;
             self.dirty.push(mesh.index());
         }

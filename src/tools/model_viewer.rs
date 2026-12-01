@@ -533,7 +533,7 @@ pub fn scene(world: &World) -> Option<Scene> {
             let model = animator.map_or(Mat4::IDENTITY, |a| a.delta(s.bone));
             let base = s.material.color;
             let (mesh, color) = if v.textured {
-                (s.mesh, Color::WHITE)
+                (s.mesh, base)
             } else if base.r > NEAR_WHITE && base.g > NEAR_WHITE && base.b > NEAR_WHITE {
                 (p.plain[i], component_color(i))
             } else {
