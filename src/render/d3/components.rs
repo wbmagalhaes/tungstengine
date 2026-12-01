@@ -66,14 +66,16 @@ pub enum DepthLayer {
     #[default]
     Normal,
     Front,
+    Top,
     Overlay,
 }
 
 impl DepthLayer {
-    pub const ALL: [DepthLayer; 4] = [
+    pub const ALL: [DepthLayer; 5] = [
         DepthLayer::Behind,
         DepthLayer::Normal,
         DepthLayer::Front,
+        DepthLayer::Top,
         DepthLayer::Overlay,
     ];
 

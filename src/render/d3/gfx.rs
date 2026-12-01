@@ -200,8 +200,8 @@ fn fs() -> @location(0) vec4<f32> {
 "#;
 
 const FACE_MODES: usize = 3;
-const DEPTH_LAYERS: usize = 4;
-const OVERLAY_LAYER: usize = 3;
+const DEPTH_LAYERS: usize = 5;
+const OVERLAY_LAYER: usize = 4;
 const DEPTH_BIAS_CONSTANT: i32 = 64;
 const DEPTH_BIAS_SLOPE: f32 = 8.0;
 

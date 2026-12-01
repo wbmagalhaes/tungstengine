@@ -60,6 +60,7 @@ pub enum PortraitSide {
 pub struct Actor {
     #[serde(skip)]
     pub id: String,
+    #[serde(default)]
     pub name: String,
     #[serde(default = "unknown_default")]
     pub unknown: String,
