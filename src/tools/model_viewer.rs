@@ -97,6 +97,7 @@ struct Prepared {
     center: Vec3,
     radius: f32,
     skeleton: Option<Arc<Skeleton>>,
+    triangles: usize,
 }
 
 #[derive(Resource)]
@@ -448,6 +449,11 @@ fn prepare(reg: &mut MeshRegistry, path: &str) -> Prepared {
     let mut plain = Vec::new();
     let mut wire = Vec::new();
     let mut normals = Vec::new();
+    let triangles = slots
+        .iter()
+        .filter_map(|s| reg.data().get(s.mesh.index()))
+        .map(|(_, i)| i.len() / 3)
+        .sum();
     for s in &slots {
         let data = reg.data().get(s.mesh.index()).cloned();
         plain.push(data.map_or(s.mesh, |(v, i)| reg.add(v, i)));
@@ -467,6 +473,7 @@ fn prepare(reg: &mut MeshRegistry, path: &str) -> Prepared {
         center,
         radius,
         skeleton: reg.skeleton(path),
+        triangles,
     }
 }
 
@@ -888,6 +895,23 @@ pub fn draw(world: &mut World, ui: &mut UI) -> bool {
             view,
             Quat::from_euler(EulerRot::YXZ, v.yaw, v.pitch, 0.0),
         );
+        let tris = v
+            .selected
+            .as_ref()
+            .and_then(|p| v.cache.get(p))
+            .map(|p| p.triangles);
+        if let Some(t) = tris {
+            let text = format!("{t} triângulos");
+            let w = ui.text_width(TEXT, &text);
+            ui.label(
+                view.x + view.w - w - PAD,
+                view.y + view.h - TEXT - PAD,
+                &text,
+                MUTED,
+                TEXT,
+                Z,
+            );
+        }
         if v.selected.is_none() {
             let hint = "escolha um modelo na lista";
             let w = ui.text_width(TEXT, hint);
