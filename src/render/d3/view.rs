@@ -696,6 +696,13 @@ impl MeshRegistry {
         Some(i)
     }
 
+    pub fn texture_path(&self, image: usize) -> Option<&str> {
+        self.tex_paths
+            .iter()
+            .find(|(_, i)| **i == image)
+            .map(|(p, _)| p.as_str())
+    }
+
     pub fn set_mesh_texture(&mut self, mesh: Mesh, image: usize) {
         if let Some(slot) = self.mesh_tex.get_mut(mesh.index()) {
             *slot = Some(image);

@@ -46,31 +46,36 @@ const BONE_WAIST: f32 = 0.12;
 const JOINT_RING: f32 = 0.022;
 const JOINT_SIDES: usize = 16;
 const FIT_DISTANCE: f32 = 2.6;
-const GRID_HALF: f32 = 10.0;
+const GRID_HALF: f32 = 30.0;
 const GRID_MINOR: f32 = 0.5;
-const GRID_MINOR_WIDTH: f32 = 0.002;
-const GRID_MAJOR_WIDTH: f32 = 0.004;
-const GRID_AXIS_WIDTH: f32 = 0.007;
+const GRID_MAJOR: f32 = 1.0;
+const GRID_FADE_FROM: f32 = 4.0;
+const GRID_FADE_TO: f32 = 14.0;
+const GRID_SHADER: &str = "tools/model_viewer/grid";
 const GRID_MINOR_COLOR: Color = Color::rgb(40, 42, 48);
 const GRID_MAJOR_COLOR: Color = Color::rgb(62, 64, 72);
 const GRID_AXIS_COLOR: Color = Color::rgb(100, 104, 116);
 const WIRE_SHADER: &str = "tools/model_viewer/wire";
 const WIRE_GLSL: &str = "
+vec4 clip(vec4 p) {
+    return vec4(p.xy, p.z - 0.00005 * p.w, p.w);
+}
 vec4 frag(Surface s) {
     vec3 b = s.color.rgb;
     vec3 w = fwidth(b);
-    vec3 e = step(w * 0.9, b);
-    if (min(min(e.x, e.y), e.z) > 0.5) { discard; }
-    return vec4(0.006, 0.006, 0.008, 1.0);
+    vec3 d = b / max(w, vec3(1e-5));
+    float edge = min(min(d.x, d.y), d.z);
+    if (edge > 0.6) { discard; }
+    return vec4(0.02, 0.022, 0.028, 1.0);
 }
 ";
+const WIRE_FLAT: f32 = 0.999;
 const LIGHT_FROM: Vec3 = Vec3::new(0.45, 0.7, 1.0);
 const COMPONENT_HUE_STEP: f32 = 0.618_034;
 const COMPONENT_SAT: f32 = 0.45;
 const COMPONENT_VALUE: f32 = 0.85;
 const START_YAW: f32 = 0.6;
 const START_PITCH: f32 = -0.25;
-const NEAR_WHITE: f32 = 0.98;
 const RESET_W: f32 = 140.0;
 const GIZMO_MARGIN: f32 = 60.0;
 const GIZMO_LEN: f32 = 36.0;
@@ -88,7 +93,7 @@ struct Prepared {
     plain: Vec<Mesh>,
     wire: Vec<Mesh>,
     normals: Vec<Mesh>,
-    grid: Option<[Mesh; 3]>,
+    grid: Option<Mesh>,
     center: Vec3,
     radius: f32,
     skeleton: Option<Arc<Skeleton>>,
@@ -107,6 +112,7 @@ pub struct ModelViewer {
     pitch: f32,
     distance: f32,
     target: Vec3,
+    pub colors: bool,
     pub textured: bool,
     pub wireframe: bool,
     pub normals: bool,
@@ -117,6 +123,7 @@ pub struct ModelViewer {
     cache: HashMap<String, Prepared>,
     last_cursor: Option<(f32, f32)>,
     wire_shader: Shader,
+    grid_shader: Shader,
 }
 
 impl ModelViewer {
@@ -133,6 +140,7 @@ impl ModelViewer {
             pitch: START_PITCH,
             distance: 3.0,
             target: Vec3::ZERO,
+            colors: true,
             textured: true,
             wireframe: false,
             normals: false,
@@ -143,6 +151,7 @@ impl ModelViewer {
             cache: HashMap::new(),
             last_cursor: None,
             wire_shader: Shader::UNLIT,
+            grid_shader: Shader::UNLIT,
         };
         viewer.rescan();
         viewer
@@ -291,16 +300,56 @@ fn segment(verts: &mut Vec<Vertex>, indices: &mut Vec<u32>, a: Vec3, b: Vec3, r:
 
 fn wire_mesh(reg: &mut MeshRegistry, mesh: Mesh) -> Option<Mesh> {
     let (src, idx) = reg.data().get(mesh.index())?.clone();
-    let corners = [
-        [1.0, 0.0, 0.0, 1.0],
-        [0.0, 1.0, 0.0, 1.0],
-        [0.0, 0.0, 1.0, 1.0],
-    ];
+    let tris = idx.as_chunks::<3>().0;
+    let pos = |i: u32| Vec3::from_array(src[i as usize].position);
+    let key = |p: Vec3| {
+        let q = (p * 1e4).round();
+        (q.x as i64, q.y as i64, q.z as i64)
+    };
+    let normals: Vec<Vec3> = tris
+        .iter()
+        .map(|t| {
+            let p = t.map(pos);
+            (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero()
+        })
+        .collect();
+    let mut edges: std::collections::HashMap<_, Vec<usize>> = std::collections::HashMap::new();
+    for (n, t) in tris.iter().enumerate() {
+        for k in 0..3 {
+            let (a, b) = (key(pos(t[k])), key(pos(t[(k + 1) % 3])));
+            let e = if a < b { (a, b) } else { (b, a) };
+            edges.entry(e).or_default().push(n);
+        }
+    }
+    let flat = |n: usize, a: u32, b: u32| {
+        let (ka, kb) = (key(pos(a)), key(pos(b)));
+        let e = if ka < kb { (ka, kb) } else { (kb, ka) };
+        edges.get(&e).is_some_and(|faces| {
+            faces.len() == 2
+                && faces
+                    .iter()
+                    .filter(|&&f| f != n)
+                    .all(|&f| normals[f].dot(normals[n]) > WIRE_FLAT)
+        })
+    };
     let mut verts = Vec::with_capacity(idx.len());
-    for tri in idx.as_chunks::<3>().0 {
+    for (n, tri) in tris.iter().enumerate() {
+        let mut colors = [
+            [1.0, 0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0, 1.0],
+        ];
+        for k in 0..3 {
+            let (a, b) = (tri[(k + 1) % 3], tri[(k + 2) % 3]);
+            if flat(n, a, b) {
+                for c in &mut colors {
+                    c[k] = 1.0;
+                }
+            }
+        }
         for (k, &i) in tri.iter().enumerate() {
             let mut v = src[i as usize];
-            v.color = corners[k];
+            v.color = colors[k];
             verts.push(v);
         }
     }
@@ -320,40 +369,57 @@ fn normal_mesh(reg: &mut MeshRegistry, mesh: Mesh, len: f32, width: f32) -> Opti
     (!verts.is_empty()).then(|| reg.add(verts, indices))
 }
 
-fn grid_meshes(reg: &mut MeshRegistry) -> Option<[Mesh; 3]> {
-    let steps = (GRID_HALF / GRID_MINOR).round() as i32;
-    let mut buffers: [(Vec<Vertex>, Vec<u32>); 3] = Default::default();
-    for k in -steps..=steps {
-        let at = k as f32 * GRID_MINOR;
-        let (slot, width) = if k == 0 {
-            (2, GRID_AXIS_WIDTH)
-        } else if k % 2 == 0 {
-            (1, GRID_MAJOR_WIDTH)
-        } else {
-            (0, GRID_MINOR_WIDTH)
-        };
-        let (verts, idx) = &mut buffers[slot];
-        segment(
-            verts,
-            idx,
-            Vec3::new(at, 0.0, -GRID_HALF),
-            Vec3::new(at, 0.0, GRID_HALF),
-            width,
-        );
-        segment(
-            verts,
-            idx,
-            Vec3::new(-GRID_HALF, 0.0, at),
-            Vec3::new(GRID_HALF, 0.0, at),
-            width,
-        );
-    }
-    let [minor, major, axes] = buffers;
-    Some([
-        reg.add(minor.0, minor.1),
-        reg.add(major.0, major.1),
-        reg.add(axes.0, axes.1),
-    ])
+fn grid_mesh(reg: &mut MeshRegistry) -> Option<Mesh> {
+    let h = GRID_HALF;
+    let corner = |x: f32, z: f32| Vertex {
+        position: [x, 0.0, z],
+        normal: [0.0, 1.0, 0.0],
+        color: [1.0; 4],
+        uv: [0.0, 0.0],
+    };
+    let verts = vec![corner(-h, -h), corner(h, -h), corner(h, h), corner(-h, h)];
+    Some(reg.add(verts, vec![0, 2, 1, 0, 3, 2]))
+}
+
+fn vec3_glsl(c: Color) -> String {
+    let [r, g, b, _] = c.to_array();
+    format!("vec3({r:.5}, {g:.5}, {b:.5})")
+}
+
+fn grid_glsl() -> String {
+    format!(
+        "
+float lines(vec2 p, float step) {{
+    vec2 q = p / step;
+    vec2 g = abs(fract(q - 0.5) - 0.5) / max(fwidth(q), vec2(1e-5));
+    return min(g.x, g.y);
+}}
+vec4 frag(Surface s) {{
+    vec2 p = s.world.xz;
+    vec2 ga = abs(p) / max(fwidth(p), vec2(1e-5));
+    float axis = min(ga.x, ga.y);
+    float major = lines(p, {major:.4});
+    float minor = lines(p, {minor:.4});
+    vec3 c;
+    float a;
+    if (axis < 1.5) {{ c = {axis_c}; a = 1.0 - axis / 1.5; }}
+    else if (major < 1.0) {{ c = {major_c}; a = 1.0 - major; }}
+    else if (minor < 0.8) {{ c = {minor_c}; a = 1.0 - minor / 0.8; }}
+    else {{ discard; }}
+    a *= 1.0 - smoothstep({fade_from:.3}, {fade_to:.3}, length(p));
+    if (a < 0.02) {{ discard; }}
+    return vec4(mix({back}, c, a), 1.0);
+}}
+",
+        major = GRID_MAJOR,
+        minor = GRID_MINOR,
+        axis_c = vec3_glsl(GRID_AXIS_COLOR),
+        major_c = vec3_glsl(GRID_MAJOR_COLOR),
+        minor_c = vec3_glsl(GRID_MINOR_COLOR),
+        back = vec3_glsl(BACKDROP),
+        fade_from = GRID_FADE_FROM,
+        fade_to = GRID_FADE_TO,
+    )
 }
 
 fn bounds(reg: &MeshRegistry, slots: &[RenderSlot]) -> (Vec3, f32) {
@@ -391,7 +457,7 @@ fn prepare(reg: &mut MeshRegistry, path: &str) -> Prepared {
                 .unwrap_or(Mesh::CUBE),
         );
     }
-    let grid = grid_meshes(reg);
+    let grid = grid_mesh(reg);
     Prepared {
         slots,
         plain,
@@ -405,12 +471,18 @@ fn prepare(reg: &mut MeshRegistry, path: &str) -> Prepared {
 }
 
 pub fn select(world: &mut World, path: String) {
-    let shader = world
+    let shaders = world
         .resource_mut::<crate::render::d3::ShaderRegistry>()
         .ok()
-        .map(|r| Shader(r.source(WIRE_SHADER, WIRE_GLSL)));
-    if let (Some(shader), Ok(v)) = (shader, world.resource_mut::<ModelViewer>()) {
-        v.wire_shader = shader;
+        .map(|r| {
+            (
+                Shader(r.source(WIRE_SHADER, WIRE_GLSL)),
+                Shader(r.source(GRID_SHADER, &grid_glsl())),
+            )
+        });
+    if let (Some((wire, grid)), Ok(v)) = (shaders, world.resource_mut::<ModelViewer>()) {
+        v.wire_shader = wire;
+        v.grid_shader = grid;
     }
     let ready = world
         .resource::<ModelViewer>()
@@ -515,30 +587,20 @@ pub fn scene(world: &World) -> Option<Scene> {
     ));
     if let Some(p) = v.selected.as_ref().and_then(|s| v.cache.get(s)) {
         if let Some(grid) = p.grid {
-            for (mesh, color) in
-                grid.into_iter()
-                    .zip([GRID_MINOR_COLOR, GRID_MAJOR_COLOR, GRID_AXIS_COLOR])
-            {
-                items.push(item(
-                    mesh,
-                    Mat4::IDENTITY,
-                    color,
-                    Shader::UNLIT,
-                    DepthLayer::Normal,
-                ));
-            }
+            items.push(item(
+                grid,
+                Mat4::IDENTITY,
+                Color::WHITE,
+                v.grid_shader,
+                DepthLayer::Behind,
+            ));
         }
         let animator = v.animator.as_ref().filter(|_| v.animate);
         for (i, s) in p.slots.iter().enumerate() {
             let model = animator.map_or(Mat4::IDENTITY, |a| a.delta(s.bone));
             let base = s.material.color;
-            let (mesh, color) = if v.textured {
-                (s.mesh, base)
-            } else if base.r > NEAR_WHITE && base.g > NEAR_WHITE && base.b > NEAR_WHITE {
-                (p.plain[i], component_color(i))
-            } else {
-                (p.plain[i], base)
-            };
+            let mesh = if v.textured { s.mesh } else { p.plain[i] };
+            let color = if v.colors { base } else { component_color(i) };
             items.push(item(mesh, model, color, Shader::LIT, DepthLayer::Normal));
             if v.wireframe {
                 items.push(item(
@@ -546,7 +608,7 @@ pub fn scene(world: &World) -> Option<Scene> {
                     model,
                     Color::WHITE,
                     v.wire_shader,
-                    DepthLayer::Front,
+                    DepthLayer::Normal,
                 ));
             }
             if v.normals {
@@ -793,6 +855,7 @@ pub fn draw(world: &mut World, ui: &mut UI) -> bool {
         let y = (BAR_H - 24.0) * 0.5;
         let has_bones = v.animator.is_some();
         for (value, label) in [
+            (&mut v.colors, "cores"),
             (&mut v.textured, "textura"),
             (&mut v.wireframe, "wireframe"),
             (&mut v.normals, "normais"),
@@ -858,4 +921,60 @@ pub fn draw(world: &mut World, ui: &mut UI) -> bool {
         None => orbit(world, ui, view),
     }
     true
+}
+
+#[cfg(test)]
+mod shader_tests {
+    use super::*;
+    use crate::render::d3::ShaderRegistry;
+    use wgpu::naga;
+
+    fn stage_compiles(name: &str, src: &str, stage: naga::ShaderStage, define: &str) {
+        let mut opts = naga::front::glsl::Options::from(stage);
+        opts.defines.insert(define.to_string(), "1".to_string());
+        let module = naga::front::glsl::Frontend::default()
+            .parse(&opts, src)
+            .unwrap_or_else(|e| panic!("{name} {define}: {e:?}"));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("{name} {define}: {e:?}"));
+    }
+
+    fn fragment_compiles(name: &str, source: &str) {
+        let mut reg = ShaderRegistry::new();
+        let handle = reg.source(name, source) as usize;
+        stage_compiles(
+            name,
+            reg.vertex_source(handle),
+            naga::ShaderStage::Vertex,
+            "VERTEX",
+        );
+        stage_compiles(
+            name,
+            reg.fragment_source(handle),
+            naga::ShaderStage::Fragment,
+            "FRAGMENT",
+        );
+    }
+
+    #[test]
+    fn viewer_shaders_compile() {
+        fragment_compiles(WIRE_SHADER, WIRE_GLSL);
+        fragment_compiles(GRID_SHADER, &grid_glsl());
+    }
+
+    #[test]
+    fn flat_quads_hide_their_diagonal() {
+        let mut reg = MeshRegistry::new();
+        let wire = wire_mesh(&mut reg, Mesh::CUBE).unwrap();
+        let (verts, _) = &reg.data()[wire.index()];
+        let hidden = verts
+            .chunks(3)
+            .filter(|t| (0..3).any(|k| t.iter().all(|v| v.color[k] == 1.0)))
+            .count();
+        assert_eq!(hidden, verts.len() / 3);
+    }
 }
