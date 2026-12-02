@@ -60,6 +60,7 @@ impl Wrap {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Curve {
     Ease(Ease),
     Keys {

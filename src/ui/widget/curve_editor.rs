@@ -1,12 +1,17 @@
 use crate::animation::{Curve, Key, MAX_KEYS, Wrap};
 use crate::ui::immediate::UI;
 use crate::ui::rect::Rect;
-use crate::ui::widget::{ContextMenu, ContextState, MenuItem, Widget};
+use crate::ui::widget::{ContextMenu, ContextState, MenuItem, NumberEdit, NumberField, Widget};
 
 const POINT: f32 = 5.0;
 const HIT: f32 = 8.0;
 const CLICK_SLOP: f32 = 4.0;
-const MENU: [&str; 4] = ["Delete", "Smooth", "Linear", "Flat"];
+const MENU: [&str; 5] = ["Delete", "Smooth", "Linear", "Flat", "Edit..."];
+const FIELDS: f32 = 26.0;
+const FIELD_W: f32 = 90.0;
+const DOUBLE_CLICK: f32 = 0.35;
+const POP_W: f32 = 220.0;
+const POP_ROW: f32 = 26.0;
 const HANDLE_PX: f32 = 42.0;
 const SEGMENTS: usize = 96;
 const RULER: f32 = 18.0;
@@ -29,6 +34,28 @@ pub struct CurveEdit {
     press: Option<(f32, f32)>,
     menu: ContextState,
     menu_key: Option<usize>,
+    last_press: Option<(usize, f32)>,
+    popover: Option<(usize, Key)>,
+    pop_fields: [NumberEdit; 4],
+    row_fields: [NumberEdit; 2],
+}
+
+pub fn set_key_exact(curve: &mut Curve, i: usize, t: f32, v: f32, tin: f32, tout: f32) -> bool {
+    let mut keys = curve.key_list();
+    let n = keys.len();
+    if i >= n {
+        return false;
+    }
+    let t = if i == 0 {
+        keys[0].t
+    } else if i + 1 == n {
+        keys[n - 1].t
+    } else {
+        t.clamp(keys[i - 1].t + 1e-3, keys[i + 1].t - 1e-3)
+    };
+    keys[i] = Key::new(t, v, tin, tout);
+    *curve = curve.with_keys(&keys);
+    true
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -192,6 +219,15 @@ fn pick(canvas: &Canvas, keys: &[Key], selected: Option<usize>, at: (f32, f32)) 
         .map(Grab::Key)
 }
 
+fn op_of(p: usize) -> PointOp {
+    [
+        PointOp::Delete,
+        PointOp::Smooth,
+        PointOp::Linear,
+        PointOp::Flat,
+    ][p.min(3)]
+}
+
 fn span_at(canvas: &Canvas, curve: &Curve, at: (f32, f32)) -> Option<(f32, f32)> {
     let (t, _) = canvas.value_at(at);
     if !(0.0..=1.0).contains(&t) {
@@ -239,6 +275,7 @@ fn drag(canvas: &Canvas, keys: &mut [Key], grab: Grab, at: (f32, f32)) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw(
     ui: &mut UI,
     canvas: &Canvas,
@@ -391,8 +428,11 @@ impl Widget for CurveEditor<'_> {
             head,
             seconds,
         } = self;
-        let ruler = Rect::new(rect.x, rect.y + rect.h - RULER, rect.w, RULER).with_z(rect.z);
-        let area = Rect::new(rect.x, rect.y, rect.w, (rect.h - RULER).max(1.0)).with_z(rect.z);
+        let fields_row = Rect::new(rect.x, rect.y + rect.h - FIELDS, rect.w, FIELDS).with_z(rect.z);
+        let ruler =
+            Rect::new(rect.x, rect.y + rect.h - FIELDS - RULER, rect.w, RULER).with_z(rect.z);
+        let area =
+            Rect::new(rect.x, rect.y, rect.w, (rect.h - RULER - FIELDS).max(1.0)).with_z(rect.z);
         let (lo, hi) = state.frozen.unwrap_or_else(|| range_of(curve));
         let canvas = Canvas {
             rect: area,
@@ -411,13 +451,11 @@ impl Widget for CurveEditor<'_> {
                 ("curve-menu", rect.x as i32, rect.y as i32),
             ));
             if let (Some(p), Some(i)) = (picked, state.menu_key) {
-                let op = [
-                    PointOp::Delete,
-                    PointOp::Smooth,
-                    PointOp::Linear,
-                    PointOp::Flat,
-                ][p];
-                if edit_point(curve, i, op) && op == PointOp::Delete {
+                if p == 4 {
+                    if let Some(k) = curve.key_list().get(i) {
+                        state.popover = Some((i, *k));
+                    }
+                } else if edit_point(curve, i, op_of(p)) && op_of(p) == PointOp::Delete {
                     state.selected = None;
                 }
             }
@@ -439,6 +477,18 @@ impl Widget for CurveEditor<'_> {
                     state.selected = Some(i);
                     state.spans.clear();
                     state.frozen = Some((lo, hi));
+                    let now = ui.time();
+                    if matches!(state.grab, Some(Grab::Key(_)))
+                        && state
+                            .last_press
+                            .is_some_and(|(j, at)| j == i && now - at < DOUBLE_CLICK)
+                        && let Some(k) = curve.key_list().get(i)
+                    {
+                        state.popover = Some((i, *k));
+                        state.grab = None;
+                        state.frozen = None;
+                    }
+                    state.last_press = Some((i, now));
                 }
                 _ => match span_at(&canvas, curve, cursor) {
                     Some(span) => {
@@ -523,6 +573,111 @@ impl Widget for CurveEditor<'_> {
         {
             state.selected = None;
         }
+        let unit = seconds.unwrap_or(1.0) * curve.wrap().span();
+        let unit = unit.max(1e-4);
+        let pop_open = state.popover.is_some();
+        if let Some(i) = state.selected.filter(|_| !pop_open)
+            && let Some(k) = curve.key_list().get(i).copied()
+        {
+            let th = ui.theme;
+            let font = th.font_size;
+            let ty = fields_row.y + (FIELDS - font) / 2.0;
+            let mut x = fields_row.x;
+            let mut time = k.t * unit;
+            let mut value = k.v;
+            let [tf, vf] = &mut state.row_fields;
+            ui.label(x, ty, "time", th.label, font, rect.z + 0.1);
+            x += ui.text_width(font, "time") + 6.0;
+            let tr = Rect::new(x, fields_row.y + 1.0, FIELD_W, FIELDS - 2.0).with_z(rect.z + 0.1);
+            let t_changed = ui.add(
+                NumberField::new(
+                    tr,
+                    ("curve-time", rect.x as i32, rect.y as i32),
+                    &mut time,
+                    tf,
+                )
+                .decimals(3)
+                .per_px(0.002 * unit),
+            );
+            x += FIELD_W + 14.0;
+            ui.label(x, ty, "value", th.label, font, rect.z + 0.1);
+            x += ui.text_width(font, "value") + 6.0;
+            let vr = Rect::new(x, fields_row.y + 1.0, FIELD_W, FIELDS - 2.0).with_z(rect.z + 0.1);
+            let v_changed = ui.add(
+                NumberField::new(
+                    vr,
+                    ("curve-value", rect.x as i32, rect.y as i32),
+                    &mut value,
+                    vf,
+                )
+                .decimals(3)
+                .per_px(0.005),
+            );
+            if t_changed || v_changed {
+                set_key_exact(curve, i, time / unit, value, k.tin, k.tout);
+            }
+        }
+        if let Some((i, mut draft)) = state.popover {
+            let th = ui.theme;
+            let at = canvas.to_px(draft.t, draft.v);
+            let h = POP_ROW * 5.0 + 12.0;
+            let px = (at.0 + 14.0).min(rect.x + rect.w - POP_W).max(rect.x);
+            let py = (at.1 - h * 0.5).clamp(rect.y, (rect.y + rect.h - h).max(rect.y));
+            let pop = Rect::new(px, py, POP_W, h).with_z(rect.z + 5.0);
+            ui.fill_bordered(pop, th.field_bg, th.border_radius, 1.0, th.panel_border);
+            ui.block_pointer(pop);
+            let mut vals = [draft.t * unit, draft.v, draft.tin, draft.tout];
+            let names = ["time (s)", "value", "in", "out"];
+            let font = th.font_size;
+            for (k, ((name, val), field)) in names
+                .iter()
+                .zip(vals.iter_mut())
+                .zip(state.pop_fields.iter_mut())
+                .enumerate()
+            {
+                let y = pop.y + 6.0 + k as f32 * POP_ROW;
+                ui.label(
+                    pop.x + 8.0,
+                    y + (POP_ROW - font) / 2.0,
+                    name,
+                    th.label,
+                    font,
+                    pop.z + 0.1,
+                );
+                let r = Rect::new(pop.x + 90.0, y + 1.0, POP_W - 98.0, POP_ROW - 2.0)
+                    .with_z(pop.z + 0.1);
+                ui.add(
+                    NumberField::new(
+                        r,
+                        ("curve-pop", k, rect.x as i32, rect.y as i32),
+                        val,
+                        field,
+                    )
+                    .decimals(3),
+                );
+            }
+            draft = Key::new(vals[0] / unit, vals[1], vals[2], vals[3]);
+            let hint_y = pop.y + 6.0 + 4.0 * POP_ROW;
+            ui.label(
+                pop.x + 8.0,
+                hint_y + (POP_ROW - font) / 2.0,
+                "Enter applies, Esc cancels",
+                th.disabled_fg,
+                font * 0.85,
+                pop.z + 0.1,
+            );
+            let edit = ui.edit_input();
+            let clicked_out = ui.clicked && !pop.contains(cursor);
+            if edit.enter {
+                set_key_exact(curve, i, draft.t, draft.v, draft.tin, draft.tout);
+                state.popover = None;
+                state.selected = Some(i);
+            } else if edit.escape || clicked_out {
+                state.popover = None;
+            } else {
+                state.popover = Some((i, draft));
+            }
+        }
         ui.block_pointer(rect);
         draw(
             ui,
@@ -596,7 +751,7 @@ mod tests {
     fn pixel_of(curve: &Curve, state: &CurveEdit, i: usize) -> (f32, f32) {
         let (lo, hi) = state.frozen.unwrap_or_else(|| range_of(curve));
         let canvas = Canvas {
-            rect: Rect::new(0.0, 0.0, 400.0, 200.0),
+            rect: Rect::new(0.0, 0.0, 400.0, 218.0 - RULER - FIELDS),
             lo,
             hi,
             span: curve.wrap().span(),
@@ -694,6 +849,38 @@ mod tests {
     }
 
     #[test]
+    fn typing_exact_values_sets_the_key() {
+        let mut curve = three_keys();
+        let mut state = CurveEdit {
+            selected: Some(1),
+            ..Default::default()
+        };
+        let mut head = 0.0;
+        let mut ui = UI::new();
+        let rect = Rect::new(0.0, 0.0, 400.0, 218.0);
+        for (id, text) in [("curve-time", "0.375"), ("curve-value", "0.8125")] {
+            ui.begin(800.0, 600.0, 0.016, crate::input::Pointer::default());
+            ui.set_focus(Some(crate::ui::immediate::key_hash((id, 0, 0))));
+            ui.set_edit(crate::ui::EditInput {
+                select_all: true,
+                ..Default::default()
+            });
+            ui.add(CurveEditor::new(rect, &mut curve, &mut state, &mut head));
+            ui.begin(800.0, 600.0, 0.016, crate::input::Pointer::default());
+            ui.set_edit(crate::ui::EditInput {
+                typed: text.into(),
+                enter: true,
+                ..Default::default()
+            });
+            ui.add(CurveEditor::new(rect, &mut curve, &mut state, &mut head));
+        }
+        let k = curve.key_list()[1];
+        assert_eq!((k.t, k.v), (0.375, 0.8125));
+        assert!(set_key_exact(&mut curve, 1, 2.0, 0.0, 0.0, 0.0));
+        assert!(curve.key_list()[1].t < 1.0);
+    }
+
+    #[test]
     fn dragging_on_empty_canvas_adds_nothing_and_the_ruler_scrubs() {
         let mut curve = Curve::default();
         let mut state = CurveEdit::default();
@@ -732,7 +919,7 @@ mod tests {
             &mut curve,
             &mut state,
             &mut head,
-            (300.0, 210.0),
+            (300.0, 218.0 - FIELDS - RULER * 0.5),
             true,
             true,
         );
@@ -742,7 +929,7 @@ mod tests {
             &mut curve,
             &mut state,
             &mut head,
-            (100.0, 210.0),
+            (100.0, 218.0 - FIELDS - RULER * 0.5),
             false,
             true,
         );
