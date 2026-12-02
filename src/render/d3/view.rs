@@ -121,6 +121,7 @@ pub struct RenderItem {
     pub emissive: [f32; 3],
     pub cast_shadows: bool,
     pub outline_occlude: bool,
+    pub cell: u32,
 }
 
 pub struct CameraView {
@@ -160,6 +161,7 @@ pub struct Scene {
     pub lighting: Lighting,
     pub time: f32,
     pub post: std::sync::Arc<[super::post::PostPass]>,
+    pub cell_params: CellParams,
 }
 
 #[repr(C)]
@@ -529,6 +531,7 @@ pub const BUILTIN_MESH_NAMES: [&str; 7] = [
 pub struct MeshRegistry {
     data: Vec<(Vec<Vertex>, Vec<u32>)>,
     mesh_tex: Vec<Option<usize>>,
+    mesh_detail: Vec<Option<usize>>,
     images: Vec<Texture2D>,
     models: HashMap<String, Vec<RenderSlot>>,
     names: HashMap<String, Vec<String>>,
@@ -572,6 +575,85 @@ pub struct SizeCull(pub f32);
 
 #[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Cell(pub u32);
+
+pub const CELL_VEC4S: usize = 4;
+pub const MAX_CELLS: usize = 255;
+pub const CELL_ROWS: usize = MAX_CELLS + 1;
+
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ParamCell(pub u32);
+
+impl ParamCell {
+    pub const NONE: ParamCell = ParamCell(u32::MAX);
+}
+
+static CELL_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[derive(Resource, Clone)]
+pub struct CellParams {
+    rows: Arc<Vec<[f32; 4]>>,
+    version: u64,
+}
+
+impl Default for CellParams {
+    fn default() -> Self {
+        CellParams {
+            rows: Arc::new(Vec::new()),
+            version: 0,
+        }
+    }
+}
+
+impl CellParams {
+    pub fn row(cell: Option<u32>) -> u32 {
+        match cell {
+            Some(c) if (c as usize) < MAX_CELLS => c + 1,
+            _ => 0,
+        }
+    }
+
+    pub fn get(&self, cell: u32, i: usize) -> [f32; 4] {
+        let row = Self::row(Some(cell)) as usize;
+        if row == 0 || i >= CELL_VEC4S {
+            return [0.0; 4];
+        }
+        self.rows
+            .get(row * CELL_VEC4S + i)
+            .copied()
+            .unwrap_or([0.0; 4])
+    }
+
+    pub fn set(&mut self, cell: u32, i: usize, value: [f32; 4]) {
+        let row = Self::row(Some(cell)) as usize;
+        if row == 0 || i >= CELL_VEC4S {
+            return;
+        }
+        let at = row * CELL_VEC4S + i;
+        if self.rows.get(at).copied().unwrap_or([0.0; 4]) == value {
+            return;
+        }
+        let rows = Arc::make_mut(&mut self.rows);
+        rows.resize(CELL_ROWS * CELL_VEC4S, [0.0; 4]);
+        rows[at] = value;
+        self.version = CELL_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn data(&self) -> &[[f32; 4]] {
+        &self.rows
+    }
+}
+
+pub fn param_cell_of(world: &World, e: Entity) -> u32 {
+    let cell = world
+        .get::<ParamCell>(e)
+        .map(|c| c.0)
+        .or_else(|| cell_of(world, e).map(|c| c.0));
+    CellParams::row(cell)
+}
 
 #[derive(Resource, Default, Clone)]
 pub struct VisibleCells(pub Option<std::collections::HashSet<u32>>);
@@ -657,6 +739,7 @@ impl MeshRegistry {
         self.bounds.push(sphere_of(&verts));
         self.data.push((verts, indices));
         self.mesh_tex.push(None);
+        self.mesh_detail.push(None);
         mesh
     }
 
@@ -842,6 +925,17 @@ impl MeshRegistry {
 
     pub fn mesh_textures(&self) -> &[Option<usize>] {
         &self.mesh_tex
+    }
+
+    pub fn mesh_details(&self) -> &[Option<usize>] {
+        &self.mesh_detail
+    }
+
+    pub fn set_mesh_detail(&mut self, mesh: Mesh, image: Option<usize>) {
+        if let Some(slot) = self.mesh_detail.get_mut(mesh.index()) {
+            *slot = image;
+            self.dirty.push(mesh.index());
+        }
     }
 
     pub fn load_texture(&mut self, path: &str) -> Option<usize> {

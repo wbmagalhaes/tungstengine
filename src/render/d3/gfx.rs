@@ -159,7 +159,10 @@ struct Instance {
     mr: [f32; 2],
     uvt: [f32; 4],
     emissive: [f32; 3],
+    cell: u32,
 }
+
+const CELL_BUFFER_BYTES: u64 = (view::CELL_ROWS * view::CELL_VEC4S * 16) as u64;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -449,6 +452,37 @@ fn make_mask(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu
     tex.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
+fn texture_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    view: &wgpu::TextureView,
+    detail: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("texture-bg"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(detail),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    })
+}
+
 fn make_outline_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
@@ -502,6 +536,8 @@ pub struct Gfx {
     _model_textures: Vec<wgpu::Texture>,
     camera_buffer: wgpu::Buffer,
     light_buffer: wgpu::Buffer,
+    cell_buffer: wgpu::Buffer,
+    cell_version: u64,
     camera_bind_group: wgpu::BindGroup,
 
     shadow_enabled: bool,
@@ -555,6 +591,62 @@ pub struct Gfx {
 pub use crate::render::core::GfxError;
 pub use crate::render::core::GpuContext;
 use crate::render::core::GpuLimits;
+
+type ParamSets = Vec<[f32; MATERIAL_FLOATS]>;
+
+fn group_items(
+    items: &[view::RenderItem],
+    meshes: usize,
+    has_params: &[bool],
+) -> (ParamSets, FastMap<DrawKey, Vec<Instance>>) {
+    let nprog = has_params.len();
+    let mut param_sets: ParamSets = Vec::new();
+    let mut param_lookup: FastMap<[u32; MATERIAL_FLOATS], usize> = FastMap::default();
+    let mut groups: FastMap<DrawKey, Vec<Instance>> = FastMap::default();
+    for item in items {
+        let mesh = item.mesh.index();
+        if mesh >= meshes {
+            continue;
+        }
+        let prog = (item.shader.0 as usize).min(nprog.saturating_sub(1));
+        let param_id = if has_params.get(prog).copied().unwrap_or(false) {
+            let key: [u32; MATERIAL_FLOATS] = std::array::from_fn(|i| item.params[i].to_bits());
+            *param_lookup.entry(key).or_insert_with(|| {
+                param_sets.push(item.params);
+                param_sets.len()
+            })
+        } else {
+            0
+        };
+        groups
+            .entry((
+                item.blend.index(),
+                prog,
+                mesh,
+                item.faces.index(),
+                item.layer.index(),
+                param_id,
+                item.cast_shadows as usize,
+                item.outline_occlude as usize,
+            ))
+            .or_default()
+            .push(Instance {
+                model: item.model.to_cols_array_2d(),
+                color: item.color.to_array(),
+                shader: item.shader.0,
+                mr: [item.metallic, item.roughness],
+                uvt: [
+                    item.uv_scale[0],
+                    item.uv_scale[1],
+                    item.uv_offset[0],
+                    item.uv_offset[1],
+                ],
+                emissive: item.emissive,
+                cell: item.cell,
+            });
+    }
+    (param_sets, groups)
+}
 
 impl Gfx {
     pub async fn new(
@@ -663,6 +755,12 @@ impl Gfx {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let cell_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cell-params"),
+            size: CELL_BUFFER_BYTES,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let shadow_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shadow-vp"),
             size: 64,
@@ -756,6 +854,16 @@ impl Gfx {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let camera_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -781,6 +889,10 @@ impl Gfx {
                 wgpu::BindGroupEntry {
                     binding: 4,
                     resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: cell_buffer.as_entire_binding(),
                 },
             ],
         });
@@ -853,6 +965,22 @@ impl Gfx {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let model_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -878,32 +1006,20 @@ impl Gfx {
         for tex in &model_textures {
             model_views.push(tex.create_view(&wgpu::TextureViewDescriptor::default()));
         }
-        let make_texture_bg = |view: &wgpu::TextureView| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("texture-bg"),
-                layout: &texture_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&model_sampler),
-                    },
-                ],
-            })
+        let make_texture_bg = |view: &wgpu::TextureView, detail: &wgpu::TextureView| {
+            texture_bind_group(device, &texture_bgl, &model_sampler, view, detail)
         };
-        let plain_texture = make_texture_bg(&model_views[0]);
-        let mesh_textures: Vec<wgpu::BindGroup> = registry
-            .mesh_textures()
-            .iter()
-            .map(|slot| {
-                let view = match slot {
-                    Some(i) => &model_views[i + 1],
-                    None => &model_views[0],
-                };
-                make_texture_bg(view)
+        let plain_texture = make_texture_bg(&model_views[0], &model_views[0]);
+        let pick = |slot: Option<&Option<usize>>| match slot.copied().flatten() {
+            Some(i) => &model_views[i + 1],
+            None => &model_views[0],
+        };
+        let mesh_textures: Vec<wgpu::BindGroup> = (0..registry.mesh_textures().len())
+            .map(|i| {
+                make_texture_bg(
+                    pick(registry.mesh_textures().get(i)),
+                    pick(registry.mesh_details().get(i)),
+                )
             })
             .collect();
 
@@ -1396,6 +1512,8 @@ impl Gfx {
             model_sampler,
             camera_buffer,
             light_buffer,
+            cell_buffer,
+            cell_version: 0,
             camera_bind_group,
             shadow_enabled,
             shadow_buffer,
@@ -1474,7 +1592,7 @@ impl Gfx {
 
         let mesh_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 8 => Float32x4, 9 => Float32x2];
         let inst_attrs = wgpu::vertex_attr_array![
-            2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Uint32, 10 => Float32x2, 11 => Float32x4, 12 => Float32x3
+            2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Uint32, 10 => Float32x2, 11 => Float32x4, 12 => Float32x3, 13 => Uint32
         ];
         let make = |cull: Option<wgpu::Face>, depth_write: bool, layer: usize, additive: bool| {
             let add = wgpu::BlendComponent {
@@ -1638,23 +1756,14 @@ impl Gfx {
         }
     }
 
-    fn texture_group(&self, view: &wgpu::TextureView) -> wgpu::BindGroup {
-        self.gpu
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("texture-bg"),
-                layout: &self.texture_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.model_sampler),
-                    },
-                ],
-            })
+    fn texture_group(&self, view: &wgpu::TextureView, detail: &wgpu::TextureView) -> wgpu::BindGroup {
+        texture_bind_group(
+            &self.gpu.device,
+            &self.texture_bgl,
+            &self.model_sampler,
+            view,
+            detail,
+        )
     }
 
     fn sync_textures(&mut self, registry: &view::MeshRegistry) {
@@ -1692,10 +1801,14 @@ impl Gfx {
             while self.mesh_textures.len() < self.meshes.len() {
                 self.mesh_textures.push(self.plain_texture.clone());
             }
-            if let Some(Some(img)) = registry.mesh_textures().get(i).copied()
-                && let Some(view) = self.model_views.get(img + 1)
-            {
-                self.mesh_textures[i] = self.texture_group(view);
+            let base = registry.mesh_textures().get(i).copied().flatten();
+            let detail = registry.mesh_details().get(i).copied().flatten();
+            if base.is_some() || detail.is_some() {
+                let view_of = |img: Option<usize>| {
+                    img.and_then(|n| self.model_views.get(n + 1))
+                        .unwrap_or(&self.model_views[0])
+                };
+                self.mesh_textures[i] = self.texture_group(view_of(base), view_of(detail));
             }
         }
     }
@@ -1798,58 +1911,25 @@ impl Gfx {
         }
     }
 
-    fn prepare_draws(&mut self, scene: &Scene) -> (Vec<wgpu::BindGroup>, Vec<SceneDraw>) {
-        let nprog = self.programs.len();
-        let mut param_sets: Vec<[f32; MATERIAL_FLOATS]> = Vec::new();
-        let mut param_lookup: FastMap<[u32; MATERIAL_FLOATS], usize> = FastMap::default();
-        let mut groups: FastMap<DrawKey, Vec<Instance>> = FastMap::default();
-        for item in &scene.items {
-            let mesh = item.mesh.index();
-            if mesh >= self.meshes.len() {
-                continue;
-            }
-            let prog = (item.shader.0 as usize).min(nprog.saturating_sub(1));
-            let param_id = if self
-                .programs
-                .get(prog)
-                .map(|p| p.has_params)
-                .unwrap_or(false)
-            {
-                let key: [u32; MATERIAL_FLOATS] = std::array::from_fn(|i| item.params[i].to_bits());
-                *param_lookup.entry(key).or_insert_with(|| {
-                    param_sets.push(item.params);
-                    param_sets.len()
-                })
-            } else {
-                0
-            };
-            groups
-                .entry((
-                    item.blend.index(),
-                    prog,
-                    mesh,
-                    item.faces.index(),
-                    item.layer.index(),
-                    param_id,
-                    item.cast_shadows as usize,
-                    item.outline_occlude as usize,
-                ))
-                .or_default()
-                .push(Instance {
-                    model: item.model.to_cols_array_2d(),
-                    color: item.color.to_array(),
-                    shader: item.shader.0,
-                    mr: [item.metallic, item.roughness],
-                    uvt: [
-                        item.uv_scale[0],
-                        item.uv_scale[1],
-                        item.uv_offset[0],
-                        item.uv_offset[1],
-                    ],
-                    emissive: item.emissive,
-                });
+    fn write_cell_params(&mut self, cells: &view::CellParams) {
+        if cells.version() == self.cell_version {
+            return;
         }
+        self.cell_version = cells.version();
+        let data = cells.data();
+        if data.is_empty() {
+            let zeros = vec![0u8; CELL_BUFFER_BYTES as usize];
+            self.gpu.queue.write_buffer(&self.cell_buffer, 0, &zeros);
+        } else {
+            self.gpu
+                .queue
+                .write_buffer(&self.cell_buffer, 0, bytemuck::cast_slice(data));
+        }
+    }
 
+    fn prepare_draws(&mut self, scene: &Scene) -> (Vec<wgpu::BindGroup>, Vec<SceneDraw>) {
+        let has_params: Vec<bool> = self.programs.iter().map(|p| p.has_params).collect();
+        let (param_sets, groups) = group_items(&scene.items, self.meshes.len(), &has_params);
         let param_bgs: Vec<wgpu::BindGroup> = param_sets
             .iter()
             .map(|set| self.pooled_params(bytemuck::cast_slice(set)))
@@ -2263,6 +2343,7 @@ impl Gfx {
             .queue
             .write_buffer(&self.shadow_buffer, 0, bytemuck::cast_slice(&light_vp));
 
+        self.write_cell_params(&scene.cell_params);
         let (param_bgs, scene_draws) = self.prepare_draws(scene);
 
         self.last_stats = view::RenderStats {
@@ -2298,6 +2379,7 @@ impl Gfx {
                         item.uv_offset[1],
                     ],
                     emissive: item.emissive,
+                    cell: item.cell,
                 });
         }
         let outline_draws: Vec<(usize, usize, wgpu::Buffer, u32)> = outline_groups
@@ -2792,4 +2874,67 @@ fn upload_model_texture(
         },
     );
     tex
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::d3::{Blend, DepthLayer, Faces, Mesh, Shader};
+
+    fn item(mesh: u32, cell: u32) -> view::RenderItem {
+        view::RenderItem {
+            mesh: Mesh(mesh),
+            model: glam::Mat4::IDENTITY,
+            color: crate::color::Color::WHITE,
+            shader: Shader(0),
+            faces: Faces::Front,
+            metallic: 0.0,
+            roughness: 1.0,
+            uv_offset: [0.0; 2],
+            uv_scale: [1.0; 2],
+            params: [0.0; MATERIAL_FLOATS],
+            layer: DepthLayer::Normal,
+            blend: Blend::Opaque,
+            emissive: [0.0; 3],
+            cast_shadows: true,
+            outline_occlude: false,
+            cell,
+        }
+    }
+
+    #[test]
+    fn same_mesh_in_different_cells_shares_one_draw() {
+        let items = [item(0, 1), item(0, 2), item(0, 0), item(1, 2)];
+        let (sets, groups) = group_items(&items, 2, &[true]);
+        assert_eq!(sets.len(), 1);
+        assert_eq!(groups.len(), 2);
+        let mut cells: Vec<u32> = groups
+            .values()
+            .find(|g| g.len() == 3)
+            .unwrap()
+            .iter()
+            .map(|i| i.cell)
+            .collect();
+        cells.sort();
+        assert_eq!(cells, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn cell_params_fill_the_uniform_rows() {
+        let mut cells = view::CellParams::default();
+        assert_eq!(cells.data().len(), 0);
+        let before = cells.version();
+        cells.set(3, 1, [1.0, 2.0, 3.0, 4.0]);
+        let after = cells.version();
+        assert_ne!(before, after);
+        cells.set(3, 1, [1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(cells.version(), after);
+        let bytes: &[u8] = bytemuck::cast_slice(cells.data());
+        assert_eq!(bytes.len() as u64, CELL_BUFFER_BYTES);
+        let row = view::CellParams::row(Some(3)) as usize;
+        assert_eq!(cells.data()[row * view::CELL_VEC4S + 1], [1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(cells.get(3, 1), [1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(view::CellParams::row(None), 0);
+        assert_eq!(view::CellParams::row(Some(view::MAX_CELLS as u32)), 0);
+    }
 }

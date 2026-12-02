@@ -148,6 +148,7 @@ pub fn gather_scene(world: &World) -> Scene {
         if cells.is_some_and(|v| !v.shows(crate::render::d3::view::cell_of(world, e).as_ref())) {
             continue;
         }
+        let cell = crate::render::d3::view::param_cell_of(world, e);
         for_each_slot(world, e, g, r, |model, s| {
             if !r.cast_shadows
                 && let Some((center, radius)) = meshes.and_then(|m| m.bounds(s.mesh))
@@ -182,6 +183,7 @@ pub fn gather_scene(world: &World) -> Scene {
                 emissive: s.material.emissive,
                 cast_shadows: r.cast_shadows,
                 outline_occlude: r.outline_occlude,
+                cell,
             });
         });
     }
@@ -219,6 +221,7 @@ pub fn gather_scene(world: &World) -> Scene {
                     emissive: [0.0; 3],
                     cast_shadows: false,
                     outline_occlude: true,
+                    cell: 0,
                 });
             });
         }
@@ -242,6 +245,10 @@ pub fn gather_scene(world: &World) -> Scene {
         lighting,
         time,
         post,
+        cell_params: world
+            .resource::<crate::render::d3::CellParams>()
+            .cloned()
+            .unwrap_or_default(),
     }
 }
 

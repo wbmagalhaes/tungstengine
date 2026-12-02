@@ -54,6 +54,8 @@ struct Surface { vec3 normal; vec3 world; vec3 local; vec4 color; vec2 uv; float
 #define u_time (light.cam_pos.w)
 #define u_cam (light.cam_pos.xyz)
 #define u_resolution (light.screen.xy)
+layout(set = 0, binding = 5) uniform CellParams { vec4 rows[1024]; } cells;
+#define CELL_VEC4S 4
 "#;
 
 const VERTEX_HEAD: &str = r#"
@@ -70,6 +72,7 @@ layout(location = 9) in vec2 in_uv;
 layout(location = 10) in vec2 in_mr;
 layout(location = 11) in vec4 in_uvt;
 layout(location = 12) in vec3 in_emissive;
+layout(location = 13) in uint in_cell;
 layout(location = 0) out vec3 v_normal;
 layout(location = 1) out vec4 v_color;
 layout(location = 2) out vec3 v_world;
@@ -77,7 +80,10 @@ layout(location = 3) out vec3 v_local;
 layout(location = 4) out vec2 v_uv;
 layout(location = 5) out vec2 v_mr;
 layout(location = 7) out vec3 v_emissive;
+layout(location = 8) flat out uint v_cell;
+vec4 cell_param(int i) { return cells.rows[int(in_cell) * CELL_VEC4S + i]; }
 vec4 sample_base(vec2 uv) { return vec4(1.0); }
+vec4 sample_detail(vec2 uv) { return vec4(1.0); }
 float shadow_factor(vec3 world, vec3 n, float ndl) { return 1.0; }
 "#;
 
@@ -94,6 +100,7 @@ void main() {
     v_uv = in_uv * in_uvt.xy + in_uvt.zw;
     v_mr = in_mr;
     v_emissive = in_emissive;
+    v_cell = in_cell;
 }
 "#;
 
@@ -105,12 +112,19 @@ layout(location = 3) in vec3 v_local;
 layout(location = 4) in vec2 v_uv;
 layout(location = 5) in vec2 v_mr;
 layout(location = 7) in vec3 v_emissive;
+layout(location = 8) flat in uint v_cell;
+vec4 cell_param(int i) { return cells.rows[int(v_cell) * CELL_VEC4S + i]; }
 layout(location = 0) out vec4 frag_out;
 layout(location = 1) out vec4 depth_out;
 layout(set = 2, binding = 0) uniform texture2D u_basecolor;
 layout(set = 2, binding = 1) uniform sampler u_basecolor_sampler;
 vec4 sample_base(vec2 uv) {
     return texture(sampler2D(u_basecolor, u_basecolor_sampler), uv);
+}
+layout(set = 2, binding = 2) uniform texture2D u_detail;
+layout(set = 2, binding = 3) uniform sampler u_detail_sampler;
+vec4 sample_detail(vec2 uv) {
+    return texture(sampler2D(u_detail, u_detail_sampler), uv);
 }
 layout(set = 0, binding = 2) uniform Shadow { mat4 light_vp; } shadowm;
 layout(set = 0, binding = 3) uniform texture2D shadow_map;
@@ -464,6 +478,36 @@ mod tests {
                 .to_string(),
         );
         assert!(reg.has_params(handle as usize));
+        compiles(
+            reg.vertex_source(handle as usize),
+            naga::ShaderStage::Vertex,
+            "VERTEX",
+        );
+        compiles(
+            reg.fragment_source(handle as usize),
+            naga::ShaderStage::Fragment,
+            "FRAGMENT",
+        );
+    }
+
+    #[test]
+    fn cell_params_are_readable_in_both_stages() {
+        let mut reg = ShaderRegistry::new();
+        let handle = reg.intern(
+            "cells",
+            "vec3 vert(vec3 p) { return p + cell_param(1).xyz; }\n\
+             vec4 frag(Surface s) { return s.color * cell_param(0); }"
+                .to_string(),
+        );
+        let rows = format!(
+            "vec4 rows[{}]",
+            super::super::view::CELL_ROWS * super::super::view::CELL_VEC4S
+        );
+        assert!(reg.vertex_source(handle as usize).contains(&rows));
+        assert!(SHADER_COMMON.contains(&format!(
+            "#define CELL_VEC4S {}",
+            super::super::view::CELL_VEC4S
+        )));
         compiles(
             reg.vertex_source(handle as usize),
             naga::ShaderStage::Vertex,

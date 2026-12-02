@@ -134,6 +134,8 @@ pub struct MaterialDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub params: Option<BTreeMap<String, ParamSpec>>,
 }
 
@@ -157,6 +159,7 @@ impl MaterialDef {
             uv_offset: self.uv_offset.or(base.uv_offset),
             uv_scale: self.uv_scale.or(base.uv_scale),
             texture: self.texture.clone().or(base.texture),
+            detail: self.detail.clone().or(base.detail),
             params: self.params.clone().or(base.params),
         }
     }
@@ -238,6 +241,7 @@ impl RendererDef {
             uv_offset: None,
             uv_scale: None,
             texture: None,
+            detail: None,
             params: self.params.clone(),
             name: None,
         };
@@ -272,24 +276,27 @@ impl RendererDef {
         materials: &Materials,
     ) {
         for (i, def) in self.materials.iter().enumerate() {
-            let Some(path) = def.merged(materials).texture else {
+            let merged = def.merged(materials);
+            let texture = merged.texture.and_then(|p| meshes.load_texture(&p));
+            let detail = merged.detail.and_then(|p| meshes.load_texture(&p));
+            if texture.is_none() && detail.is_none() {
                 continue;
+            }
+            let targets: Vec<crate::render::d3::Mesh> = match &def.name {
+                Some(want) => slots
+                    .iter()
+                    .enumerate()
+                    .filter(|(si, _)| names.get(*si).is_some_and(|n| n == want))
+                    .map(|(_, slot)| slot.mesh)
+                    .collect(),
+                None => slots.get(i).map(|slot| slot.mesh).into_iter().collect(),
             };
-            let Some(img) = meshes.load_texture(&path) else {
-                continue;
-            };
-            match &def.name {
-                Some(want) => {
-                    for (si, slot) in slots.iter().enumerate() {
-                        if names.get(si).is_some_and(|n| n == want) {
-                            meshes.set_mesh_texture(slot.mesh, img);
-                        }
-                    }
+            for mesh in targets {
+                if let Some(img) = texture {
+                    meshes.set_mesh_texture(mesh, img);
                 }
-                None => {
-                    if let Some(slot) = slots.get(i) {
-                        meshes.set_mesh_texture(slot.mesh, img);
-                    }
+                if detail.is_some() {
+                    meshes.set_mesh_detail(mesh, detail);
                 }
             }
         }
