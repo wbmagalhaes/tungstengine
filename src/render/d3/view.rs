@@ -554,6 +554,21 @@ fn sphere_of(verts: &[Vertex]) -> (Vec3, f32) {
 #[derive(Resource, Clone, Copy)]
 pub struct SizeCull(pub f32);
 
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Cell(pub u32);
+
+#[derive(Resource, Default, Clone)]
+pub struct VisibleCells(pub Option<std::collections::HashSet<u32>>);
+
+impl VisibleCells {
+    pub fn shows(&self, cell: Option<&Cell>) -> bool {
+        match (&self.0, cell) {
+            (Some(set), Some(c)) => set.contains(&c.0),
+            _ => true,
+        }
+    }
+}
+
 impl SizeCull {
     pub fn keeps(&self, eye: Vec3, center: Vec3, radius: f32) -> bool {
         radius >= self.0 * eye.distance(center)

@@ -139,8 +139,12 @@ fn gather_scene(world: &World) -> Scene {
         .ok()
         .copied();
     let eye = camera.world.w_axis.truncate();
+    let cells = world.resource::<crate::render::d3::VisibleCells>().ok();
     let mut items = Vec::new();
     for (e, g, r) in world.query::<(&GlobalTransform, &Renderer)>() {
+        if cells.is_some_and(|v| !v.shows(world.get::<crate::render::d3::Cell>(e))) {
+            continue;
+        }
         for_each_slot(world, e, g, r, |model, s| {
             if !r.cast_shadows
                 && let Some((center, radius)) = meshes.and_then(|m| m.bounds(s.mesh))
