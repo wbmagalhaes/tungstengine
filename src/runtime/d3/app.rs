@@ -116,7 +116,7 @@ fn for_each_slot(
 
 const CULL_ASPECT: f32 = 2.5;
 
-fn gather_scene(world: &World) -> Scene {
+pub fn gather_scene(world: &World) -> Scene {
     let camera = main_camera(world)
         .map(|(world, fov, near, far)| CameraView {
             world,
@@ -142,6 +142,9 @@ fn gather_scene(world: &World) -> Scene {
     let cells = world.resource::<crate::render::d3::VisibleCells>().ok();
     let mut items = Vec::new();
     for (e, g, r) in world.query::<(&GlobalTransform, &Renderer)>() {
+        if world.has::<crate::render::d3::Hidden>(e) {
+            continue;
+        }
         if cells.is_some_and(|v| !v.shows(crate::render::d3::view::cell_of(world, e).as_ref())) {
             continue;
         }
@@ -176,6 +179,7 @@ fn gather_scene(world: &World) -> Scene {
                 params: s.material.params,
                 layer: s.material.layer,
                 blend: s.material.blend,
+                emissive: s.material.emissive,
                 cast_shadows: r.cast_shadows,
                 outline_occlude: r.outline_occlude,
             });
@@ -212,6 +216,7 @@ fn gather_scene(world: &World) -> Scene {
                     params: [0.0; 16],
                     layer: crate::render::d3::DepthLayer::Normal,
                     blend: crate::render::d3::Blend::Opaque,
+                    emissive: [0.0; 3],
                     cast_shadows: false,
                     outline_occlude: true,
                 });
@@ -559,10 +564,21 @@ impl ApplicationHandler for App {
                     event_loop.exit();
                 }
 
-                let mut scene = gather_scene(&self.world);
-                if let Ok(clear) = self.world.resource::<crate::render::ClearColor>() {
-                    scene.lighting.background = clear.0;
-                }
+                let staged = self
+                    .world
+                    .resource_mut::<crate::render::d3::SceneOverride>()
+                    .ok()
+                    .and_then(|s| s.0.take());
+                let scene = match staged {
+                    Some(scene) => scene,
+                    None => {
+                        let mut scene = gather_scene(&self.world);
+                        if let Ok(clear) = self.world.resource::<crate::render::ClearColor>() {
+                            scene.lighting.background = clear.0;
+                        }
+                        scene
+                    }
+                };
                 let overlay = self.world.resource::<OverlayHook>().ok().copied();
                 let examine = overlay.and_then(|o| (o.scene)(&self.world));
                 let examine_intro = overlay.map_or(0.0, |o| (o.intro)(&self.world));

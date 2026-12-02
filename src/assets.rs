@@ -19,6 +19,31 @@ pub fn read_dir(dir: impl AsRef<Path>) -> io::Result<Vec<PathBuf>> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub fn read_dir_all(dir: impl AsRef<Path>) -> io::Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.as_ref().to_path_buf()];
+    let mut first = true;
+    while let Some(d) = stack.pop() {
+        let entries = match std::fs::read_dir(&d) {
+            Ok(e) => e,
+            Err(e) if first => return Err(e),
+            Err(_) => continue,
+        };
+        first = false;
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn is_dir(path: impl AsRef<Path>) -> bool {
     path.as_ref().is_dir()
 }
@@ -164,6 +189,23 @@ mod web {
             return Err(not_found(dir));
         }
         Ok(children)
+    }
+
+    pub fn read_dir_all(dir: impl AsRef<Path>) -> io::Result<Vec<PathBuf>> {
+        let dir = dir.as_ref();
+        let prefix = format!("{}/", super::key(dir));
+        let mut files: Vec<PathBuf> = STORE.with_borrow(|s| {
+            s.files
+                .keys()
+                .filter(|k| k.starts_with(&prefix))
+                .map(PathBuf::from)
+                .collect()
+        });
+        files.sort();
+        if files.is_empty() {
+            return Err(not_found(dir));
+        }
+        Ok(files)
     }
 
     pub fn is_dir(path: impl AsRef<Path>) -> bool {
@@ -376,5 +418,18 @@ mod tests {
         assert_eq!(files["assets/look.toml"], b"post = \"crt\"");
         assert_eq!(files["assets/shaders/ps1.glsl"].len(), 600);
         assert_eq!(key(Path::new("./assets/post/")), "assets/post");
+    }
+
+    #[test]
+    fn read_dir_all_walks_subfolders() {
+        let dir = std::env::temp_dir().join(format!("assets-walk-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a/b")).unwrap();
+        std::fs::write(dir.join("top.toml"), "").unwrap();
+        std::fs::write(dir.join("a/b/deep.toml"), "").unwrap();
+        let files = read_dir_all(&dir).unwrap();
+        assert_eq!(files.len(), 2);
+        assert!(files.iter().any(|p| p.ends_with("a/b/deep.toml")));
+        assert!(read_dir_all(dir.join("missing")).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

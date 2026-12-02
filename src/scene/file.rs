@@ -133,7 +133,7 @@ pub fn load_prefabs(dir: &Path) -> Prefabs {
     let mut by_id = HashMap::new();
     let mut names = HashMap::new();
     let mut ids = HashMap::new();
-    if let Ok(entries) = crate::assets::read_dir(dir) {
+    if let Ok(entries) = crate::assets::read_dir_all(dir) {
         for path in entries {
             if path.extension().and_then(|e| e.to_str()) != Some("toml") {
                 continue;

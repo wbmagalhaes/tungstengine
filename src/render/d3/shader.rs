@@ -50,7 +50,7 @@ layout(set = 0, binding = 1) uniform Light {
     vec4 cam_pos;
     vec4 screen;
 } light;
-struct Surface { vec3 normal; vec3 world; vec3 local; vec4 color; vec2 uv; float metallic; float roughness; };
+struct Surface { vec3 normal; vec3 world; vec3 local; vec4 color; vec2 uv; float metallic; float roughness; vec3 emissive; };
 #define u_time (light.cam_pos.w)
 #define u_cam (light.cam_pos.xyz)
 #define u_resolution (light.screen.xy)
@@ -69,12 +69,14 @@ layout(location = 8) in vec4 in_vcolor;
 layout(location = 9) in vec2 in_uv;
 layout(location = 10) in vec2 in_mr;
 layout(location = 11) in vec4 in_uvt;
+layout(location = 12) in vec3 in_emissive;
 layout(location = 0) out vec3 v_normal;
 layout(location = 1) out vec4 v_color;
 layout(location = 2) out vec3 v_world;
 layout(location = 3) out vec3 v_local;
 layout(location = 4) out vec2 v_uv;
 layout(location = 5) out vec2 v_mr;
+layout(location = 7) out vec3 v_emissive;
 vec4 sample_base(vec2 uv) { return vec4(1.0); }
 float shadow_factor(vec3 world, vec3 n, float ndl) { return 1.0; }
 "#;
@@ -91,6 +93,7 @@ void main() {
     v_local = in_position;
     v_uv = in_uv * in_uvt.xy + in_uvt.zw;
     v_mr = in_mr;
+    v_emissive = in_emissive;
 }
 "#;
 
@@ -101,6 +104,7 @@ layout(location = 2) in vec3 v_world;
 layout(location = 3) in vec3 v_local;
 layout(location = 4) in vec2 v_uv;
 layout(location = 5) in vec2 v_mr;
+layout(location = 7) in vec3 v_emissive;
 layout(location = 0) out vec4 frag_out;
 layout(location = 1) out vec4 depth_out;
 layout(set = 2, binding = 0) uniform texture2D u_basecolor;
@@ -143,7 +147,9 @@ void main() {
     s.uv = v_uv;
     s.metallic = v_mr.x;
     s.roughness = v_mr.y;
-    frag_out = frag(s);
+    s.emissive = v_emissive;
+    vec4 shaded = frag(s);
+    frag_out = vec4(shaded.rgb + s.emissive, shaded.a);
     depth_out = vec4(length(v_world - u_cam), 0.0, 0.0, 1.0);
 }
 "#;

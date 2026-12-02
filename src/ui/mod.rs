@@ -44,4 +44,8 @@ pub use widget::{
     Widget, button, button_outlined, hold_button, parse_rich, repeat_button, slot_ghost, slot_pick,
     typed_count, typing_time,
 };
-pub use widget::{ContextMenu, ContextState, Dialog, DialogEvent, MenuItem, Toasts};
+pub use widget::{
+    ContextMenu, ContextState, CurveEdit, CurveEditor, Dialog, DirRow, DirTree, DirTreeState,
+    FileLabel, dir_rows, fit_label, scan as scan_dir, DialogEvent, MenuItem, Toasts,
+    Waveform,
+};

@@ -2,6 +2,7 @@ use tungstengine::ecs::prelude::*;
 use tungstengine::physics::Collider;
 use tungstengine::raycast::{closest, collider_hit, mesh_hit, ray_sphere, subtree};
 use tungstengine::render::d3::prelude::*;
+use tungstengine::render::d3::Hidden;
 
 use super::state::Placed;
 
@@ -14,8 +15,14 @@ fn object_hit(
     ray: &CursorRay,
 ) -> Option<(f32, Entity)> {
     let mut best: Option<(f32, Entity)> = None;
+    if world.has::<Hidden>(p.entity) {
+        return None;
+    }
     let mut solid = false;
     for e in subtree(world, p.entity) {
+        if world.has::<Hidden>(e) {
+            continue;
+        }
         solid |= world.has::<Renderer>(e) || world.has::<Collider>(e);
         let d = closest(mesh_hit(world, meshes, e, ray), collider_hit(world, e, ray));
         if let Some(d) = d

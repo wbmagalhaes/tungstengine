@@ -1,37 +1,35 @@
-use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use winit::event::MouseButton;
 
-use crate::animation::{Animator, Skeleton};
-use crate::color::Color;
-use crate::ecs::prelude::*;
-use crate::input::Input;
-use crate::render::d3::{
-    Blend, CameraView, DepthLayer, Faces, Lighting, Mesh, MeshRegistry, RenderItem, RenderSlot,
-    Scene, Shader, Vertex,
+use tungstengine::animation::{Animator, Skeleton};
+use tungstengine::color::Color;
+use tungstengine::ecs::prelude::*;
+use tungstengine::input::Input;
+use tungstengine::render::d3::model_override::{
+    BLENDS, FACES, ModelOverride, PartOverride, SHADERS, blend_name, faces_name, shader_name,
+    sidecar_path,
 };
-use crate::ui::{Checkbox, Rect, ScrollView, TextInput, UI, button};
+use tungstengine::render::d3::{
+    Blend, CameraView, DepthLayer, Faces, Lighting, Material, Mesh, MeshRegistry, RenderItem,
+    RenderSlot, Scene, Shader, Vertex, refresh_renderers,
+};
+use tungstengine::ui::{
+    Checkbox, ColorPicker, DirTree, DirTreeState, Rect, ScrollView, Slider, TextInput, UI, button,
+    scan_dir as scan,
+};
 
 const PANEL_W: f32 = 320.0;
 const PAD: f32 = 12.0;
 const ROW_H: f32 = 26.0;
-const INDENT: f32 = 16.0;
 const SEARCH_H: f32 = 34.0;
 const TEXT: f32 = 15.0;
-const ICON: f32 = 10.0;
 const BAR_H: f32 = 44.0;
 const Z: f32 = 40.0;
 const BACKDROP: Color = Color::rgb(24, 26, 32);
-const PANEL: Color = Color::rgb(16, 18, 22);
-const ROW_HOVER: Color = Color::rgb(36, 40, 50);
-const ROW_PICKED: Color = Color::rgb(70, 60, 110);
-const FOLDER: Color = Color::rgb(200, 170, 90);
-const FILE: Color = Color::rgb(140, 170, 220);
-const LABEL: Color = Color::rgb(220, 222, 228);
-const MUTED: Color = Color::rgb(130, 134, 144);
 const NORMAL: Color = Color::rgb(90, 160, 255);
 const BONE: Color = Color::rgb(190, 255, 110);
 const JOINT_COLOR: Color = Color::rgb(255, 180, 110);
@@ -86,10 +84,23 @@ const GIZMO_X: Color = Color::rgb(232, 84, 84);
 const GIZMO_Y: Color = Color::rgb(130, 214, 90);
 const GIZMO_Z: Color = Color::rgb(84, 144, 240);
 const AMBIENT: Color = Color::rgb(70, 74, 86);
+const EDIT_W: f32 = 300.0;
+const FOOT_H: f32 = 76.0;
+const FIELD_H: f32 = 22.0;
+const PICKER_H: f32 = 140.0;
+const SWATCH: f32 = 12.0;
+const POS_RANGE: f32 = 2.0;
+const SCALE_MIN: f32 = 0.05;
+const SCALE_MAX: f32 = 4.0;
+const EMISSIVE_MAX: f32 = 8.0;
 
 #[derive(Default)]
 struct Prepared {
     slots: Vec<RenderSlot>,
+    names: Vec<String>,
+    base: Vec<Material>,
+    pivots: Vec<Vec3>,
+    textured: Vec<Mesh>,
     plain: Vec<Mesh>,
     wire: Vec<Mesh>,
     normals: Vec<Mesh>,
@@ -104,11 +115,9 @@ struct Prepared {
 pub struct ModelViewer {
     pub open: bool,
     root: String,
-    files: Vec<String>,
+    files: Vec<PathBuf>,
     search: String,
-    scroll: (f32, f32),
-    closed: BTreeSet<String>,
-    folded: bool,
+    tree: DirTreeState,
     selected: Option<String>,
     yaw: f32,
     pitch: f32,
@@ -126,6 +135,14 @@ pub struct ModelViewer {
     last_cursor: Option<(f32, f32)>,
     wire_shader: Shader,
     grid_shader: Shader,
+    textures: Vec<String>,
+    part: Option<usize>,
+    draft: ModelOverride,
+    saved: ModelOverride,
+    hsv: (f32, f32, f32),
+    glow_hsv: (f32, f32, f32),
+    edit_scroll: (f32, f32),
+    status: Option<String>,
 }
 
 impl ModelViewer {
@@ -135,9 +152,7 @@ impl ModelViewer {
             root: root.to_string(),
             files: Vec::new(),
             search: String::new(),
-            scroll: (0.0, 0.0),
-            closed: BTreeSet::new(),
-            folded: false,
+            tree: DirTreeState::default(),
             selected: None,
             yaw: START_YAW,
             pitch: START_PITCH,
@@ -155,6 +170,14 @@ impl ModelViewer {
             last_cursor: None,
             wire_shader: Shader::UNLIT,
             grid_shader: Shader::UNLIT,
+            textures: Vec::new(),
+            part: None,
+            draft: ModelOverride::default(),
+            saved: ModelOverride::default(),
+            hsv: (0.0, 0.0, 1.0),
+            glow_hsv: (0.0, 0.0, 1.0),
+            edit_scroll: (0.0, 0.0),
+            status: None,
         };
         viewer.rescan();
         viewer
@@ -179,120 +202,17 @@ impl ModelViewer {
     }
 
     pub fn rescan(&mut self) {
-        let mut files = Vec::new();
-        collect(Path::new(&self.root), &mut files);
-        files.sort_by_key(|f| tree_key(f));
-        self.files = files;
-        if !self.folded {
-            self.folded = true;
-            let nested = self.nested_folders();
-            self.closed.extend(nested);
-        }
-    }
-
-    fn nested_folders(&self) -> Vec<String> {
-        self.files
-            .iter()
-            .flat_map(|f| {
-                let parts: Vec<&str> = self.relative(f).split('/').collect();
-                (1..parts.len().saturating_sub(1))
-                    .map(|d| parts[..=d].join("/"))
-                    .collect::<Vec<_>>()
+        self.files = scan(Path::new(&self.root), Some("glb"));
+        self.textures = Path::new(&self.root)
+            .parent()
+            .map(|dir| {
+                scan(&dir.join("textures"), Some("png"))
+                    .into_iter()
+                    .filter_map(|p| p.to_str().map(str::to_string))
+                    .collect()
             })
-            .collect()
+            .unwrap_or_default();
     }
-
-    fn relative<'a>(&self, path: &'a str) -> &'a str {
-        path.strip_prefix(&self.root)
-            .map(|p| p.trim_start_matches('/'))
-            .unwrap_or(path)
-    }
-}
-
-fn tree_key(path: &str) -> Vec<(bool, String)> {
-    let parts: Vec<&str> = path.split('/').collect();
-    let last = parts.len().saturating_sub(1);
-    parts
-        .iter()
-        .enumerate()
-        .map(|(i, p)| (i == last, p.to_lowercase()))
-        .collect()
-}
-
-fn collect(dir: &Path, out: &mut Vec<String>) {
-    let Ok(entries) = crate::assets::read_dir(dir) else {
-        return;
-    };
-    for path in entries {
-        if crate::assets::is_dir(&path) {
-            collect(&path, out);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("glb")
-            && let Some(s) = path.to_str()
-        {
-            out.push(s.to_string());
-        }
-    }
-}
-
-enum Row {
-    Folder {
-        path: String,
-        name: String,
-        depth: usize,
-        open: bool,
-    },
-    File {
-        path: String,
-        name: String,
-        depth: usize,
-    },
-}
-
-fn rows(viewer: &ModelViewer) -> Vec<Row> {
-    let needle = viewer.search.trim().to_lowercase();
-    if !needle.is_empty() {
-        return viewer
-            .files
-            .iter()
-            .filter(|f| viewer.relative(f).to_lowercase().contains(&needle))
-            .map(|f| Row::File {
-                path: f.clone(),
-                name: viewer.relative(f).to_string(),
-                depth: 0,
-            })
-            .collect();
-    }
-    let mut out = Vec::new();
-    let mut shown: BTreeSet<String> = BTreeSet::new();
-    for file in &viewer.files {
-        let rel = viewer.relative(file);
-        let parts: Vec<&str> = rel.split('/').collect();
-        let mut hidden = false;
-        for depth in 0..parts.len() - 1 {
-            let folder = parts[..=depth].join("/");
-            if hidden {
-                break;
-            }
-            let open = !viewer.closed.contains(&folder);
-            if shown.insert(folder.clone()) {
-                out.push(Row::Folder {
-                    path: folder.clone(),
-                    name: parts[depth].to_string(),
-                    depth,
-                    open,
-                });
-            }
-            hidden = !open;
-        }
-        if !hidden {
-            out.push(Row::File {
-                path: file.clone(),
-                name: parts[parts.len() - 1].to_string(),
-                depth: parts.len() - 1,
-            });
-        }
-    }
-    out
 }
 
 fn segment(verts: &mut Vec<Vertex>, indices: &mut Vec<u32>, a: Vec3, b: Vec3, r: f32) {
@@ -474,16 +394,29 @@ fn prepare(reg: &mut MeshRegistry, path: &str) -> Prepared {
         return Prepared::default();
     }
     let slots = reg.resolve(path);
-    let (center, radius) = bounds(reg, &slots);
+    let pristine = reg.pristine(path).to_vec();
+    let mut textured = Vec::new();
+    for (s, p) in slots.iter().zip(&pristine) {
+        let indices = reg.data().get(s.mesh.index()).map(|d| d.1.clone());
+        let mesh = indices.map_or(s.mesh, |i| reg.add(p.verts.clone(), i));
+        reg.assign_mesh_texture(mesh, p.image);
+        textured.push(mesh);
+    }
+    let shown: Vec<RenderSlot> = slots
+        .iter()
+        .zip(&textured)
+        .map(|(s, m)| RenderSlot { mesh: *m, ..*s })
+        .collect();
+    let (center, radius) = bounds(reg, &shown);
     let mut plain = Vec::new();
     let mut wire = Vec::new();
     let mut normals = Vec::new();
-    let triangles = slots
+    let triangles = shown
         .iter()
         .filter_map(|s| reg.data().get(s.mesh.index()))
         .map(|(_, i)| i.len() / 3)
         .sum();
-    for s in &slots {
+    for s in &shown {
         let data = reg.data().get(s.mesh.index()).cloned();
         plain.push(data.map_or(s.mesh, |(v, i)| reg.add(v, i)));
         wire.push(wire_mesh(reg, s.mesh).unwrap_or(Mesh::CUBE));
@@ -493,7 +426,13 @@ fn prepare(reg: &mut MeshRegistry, path: &str) -> Prepared {
         );
     }
     let grid = grid_mesh(reg);
+    let mut names = reg.slot_names(path);
+    names.resize(slots.len(), String::new());
     Prepared {
+        base: pristine.iter().map(|p| p.material).collect(),
+        pivots: pristine.iter().map(|p| p.pivot).collect(),
+        names,
+        textured,
         slots,
         plain,
         wire,
@@ -508,7 +447,7 @@ fn prepare(reg: &mut MeshRegistry, path: &str) -> Prepared {
 
 pub fn select(world: &mut World, path: String) {
     let shaders = world
-        .resource_mut::<crate::render::d3::ShaderRegistry>()
+        .resource_mut::<tungstengine::render::d3::ShaderRegistry>()
         .ok()
         .map(|r| {
             (
@@ -523,6 +462,14 @@ pub fn select(world: &mut World, path: String) {
     let ready = world
         .resource::<ModelViewer>()
         .is_ok_and(|v| v.cache.contains_key(&path));
+    let saved = world
+        .resource_mut::<MeshRegistry>()
+        .ok()
+        .map(|reg| {
+            reg.load(&path);
+            reg.model_override(&path)
+        })
+        .unwrap_or_default();
     if !ready {
         let prepared = match world.resource_mut::<MeshRegistry>() {
             Ok(reg) => prepare(reg, &path),
@@ -543,7 +490,112 @@ pub fn select(world: &mut World, path: String) {
     v.frame(center, radius);
     v.clip = 0;
     v.animator = skeleton.map(Animator::new);
-    v.selected = Some(path);
+    v.selected = Some(path.clone());
+    v.part = None;
+    v.status = None;
+    v.draft = saved.clone();
+    v.saved = saved;
+    sync_textures(world, &path);
+}
+
+fn sync_textures(world: &mut World, path: &str) {
+    let Ok(v) = world.resource::<ModelViewer>() else {
+        return;
+    };
+    let Some(p) = v.cache.get(path) else {
+        return;
+    };
+    let wanted: Vec<(Mesh, Option<String>)> = p
+        .textured
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (*m, v.draft.part(i).and_then(|o| o.texture.clone())))
+        .collect();
+    let Ok(reg) = world.resource_mut::<MeshRegistry>() else {
+        return;
+    };
+    for (i, (mesh, texture)) in wanted.into_iter().enumerate() {
+        let image = reg.part_texture(path, i, texture.as_deref());
+        reg.assign_mesh_texture(mesh, image);
+    }
+}
+
+impl ModelViewer {
+    pub fn dirty(&self) -> bool {
+        self.draft.pruned() != self.saved.pruned()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_sidecar(path: &str, ov: &ModelOverride) -> std::io::Result<()> {
+    let file = sidecar_path(path);
+    if ov.is_empty() {
+        return match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    std::fs::write(file, ov.to_toml())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_sidecar(_path: &str, _ov: &ModelOverride) -> std::io::Result<()> {
+    Err(std::io::Error::other("read-only"))
+}
+
+pub fn save(world: &mut World) {
+    let Some((path, ov)) = world
+        .resource::<ModelViewer>()
+        .ok()
+        .and_then(|v| {
+            let path = v.selected.clone()?;
+            let names = v.cache.get(&path)?.names.clone();
+            Some((path, v.draft.pruned().named(&names)))
+        })
+    else {
+        return;
+    };
+    let result = write_sidecar(&path, &ov);
+    if let Ok(reg) = world.resource_mut::<MeshRegistry>() {
+        reg.apply_override(&path, ov.clone());
+        reg.mark_override_saved(&path);
+    }
+    refresh_renderers(world, std::slice::from_ref(&path));
+    if let Ok(v) = world.resource_mut::<ModelViewer>() {
+        match result {
+            Ok(()) => {
+                v.status = Some(format!("saved to {}", sidecar_path(&path)));
+                v.draft = ov.clone();
+                v.saved = ov;
+            }
+            Err(e) => {
+                log::error!("save {}: {e}", sidecar_path(&path));
+                v.status = Some(format!("save failed: {e}"));
+            }
+        }
+    }
+}
+
+pub fn revert(world: &mut World) {
+    let Some(path) = world.resource_mut::<ModelViewer>().ok().and_then(|v| {
+        v.draft = v.saved.clone();
+        v.status = None;
+        v.selected.clone()
+    }) else {
+        return;
+    };
+    sync_textures(world, &path);
+}
+
+fn material_item(mesh: Mesh, model: Mat4, m: Material) -> RenderItem {
+    RenderItem {
+        faces: m.faces,
+        metallic: m.metallic,
+        roughness: m.roughness,
+        blend: m.blend,
+        emissive: m.emissive,
+        ..item(mesh, model, m.color, m.shader, DepthLayer::Normal)
+    }
 }
 
 fn item(mesh: Mesh, model: Mat4, color: Color, shader: Shader, layer: DepthLayer) -> RenderItem {
@@ -560,6 +612,7 @@ fn item(mesh: Mesh, model: Mat4, color: Color, shader: Shader, layer: DepthLayer
         params: [0.0; 16],
         layer,
         blend: Blend::Opaque,
+        emissive: [0.0; 3],
         cast_shadows: false,
         outline_occlude: true,
     }
@@ -633,12 +686,16 @@ pub fn scene(world: &World) -> Option<Scene> {
         }
         let animator = v.animator.as_ref().filter(|_| v.animate);
         for (i, s) in p.slots.iter().enumerate() {
-            let model = animator.map_or(Mat4::IDENTITY, |a| a.delta(s.bone));
-            let base = s.material.color;
-            let mesh = if v.textured { s.mesh } else { p.plain[i] };
-            let color = if v.colors { base } else { component_color(i) };
-            items.push(item(mesh, model, color, Shader::LIT, DepthLayer::Normal));
-            if v.wireframe {
+            let part = v.draft.part(i).cloned().unwrap_or_default();
+            let offset = part.matrix(p.pivots[i]);
+            let model = animator.map_or(Mat4::IDENTITY, |a| a.delta(s.bone)) * offset;
+            let mut material = part.material(p.base[i]);
+            let mesh = if v.textured { p.textured[i] } else { p.plain[i] };
+            if !v.colors {
+                material = Material::LIT.color(component_color(i)).faces(Faces::Both);
+            }
+            items.push(material_item(mesh, model, material));
+            if v.wireframe || v.part == Some(i) {
                 items.push(item(
                     p.wire[i],
                     model,
@@ -795,7 +852,7 @@ fn axis_gizmo(ui: &mut UI, view: Rect, rot: Quat) {
             tip.0 - w * 0.5,
             tip.1 - GIZMO_TEXT * 0.55,
             label,
-            PANEL,
+            ui.theme.panel_bg,
             GIZMO_TEXT,
             Z + 0.4,
         );
@@ -809,18 +866,17 @@ pub fn draw(world: &mut World, ui: &mut UI) -> bool {
     if !v.open {
         return false;
     }
-    let list = rows(v);
     let selected = v.selected.clone();
     let panel = Rect::new(0.0, 0.0, PANEL_W, ui.height).with_z(Z);
     ui.block_pointer(panel);
-    ui.fill(panel, PANEL);
+    ui.fill(panel, ui.theme.panel_bg);
 
-    let mut picked: Option<Row> = None;
+    let mut picked: Option<PathBuf> = None;
     if let Ok(v) = world.resource_mut::<ModelViewer>() {
         let search = Rect::new(PAD, PAD, PANEL_W - PAD * 2.0, SEARCH_H).with_z(Z + 0.1);
         ui.add(
             TextInput::new(search, "model-viewer-search", &mut v.search)
-                .placeholder("buscar modelo"),
+                .placeholder("search models"),
         );
         let body = Rect::new(
             PAD,
@@ -829,74 +885,36 @@ pub fn draw(world: &mut World, ui: &mut UI) -> bool {
             ui.height - SEARCH_H - PAD * 3.0,
         )
         .with_z(Z + 0.1);
-        let mut content = v.scroll;
-        ui.add(ScrollView::new(
-            body,
-            "model-viewer-list",
-            &mut content,
-            |ui, (ox, oy)| {
-                let mut y = oy;
-                for (i, row) in list.into_iter().enumerate() {
-                    let r = Rect::new(ox, y, body.w, ROW_H).with_z(Z + 0.2);
-                    let resp = ui.interact_id(r, ("model-row", i));
-                    let (depth, name, is_file) = match &row {
-                        Row::Folder { name, depth, .. } => (*depth, name.as_str(), false),
-                        Row::File { name, depth, .. } => (*depth, name.as_str(), true),
-                    };
-                    let current =
-                        matches!(&row, Row::File { path, .. } if Some(path) == selected.as_ref());
-                    if current {
-                        ui.fill(r, ROW_PICKED);
-                    } else if resp.hovered {
-                        ui.fill(r, ROW_HOVER);
-                    }
-                    let x = ox + 6.0 + depth as f32 * INDENT;
-                    let icon = Rect::new(x, y + (ROW_H - ICON) * 0.5, ICON, ICON).with_z(Z + 0.3);
-                    match &row {
-                        Row::Folder { open, .. } => {
-                            ui.fill(icon, FOLDER);
-                            if !open {
-                                ui.fill(icon.with_padding(-2.0).inner().with_z(Z + 0.31), PANEL);
-                            }
-                        }
-                        Row::File { .. } => ui.fill(icon.with_padding(-2.0).inner(), FILE),
-                    }
-                    let color = if is_file { LABEL } else { FOLDER };
-                    ui.label(
-                        x + ICON + 8.0,
-                        y + (ROW_H - TEXT) * 0.5,
-                        name,
-                        color,
-                        TEXT,
-                        Z + 0.3,
-                    );
-                    if resp.clicked() {
-                        picked = Some(row);
-                    }
-                    y += ROW_H;
-                }
-                (ox + body.w, y)
-            },
-        ));
-        v.scroll = content;
+        let root = PathBuf::from(&v.root);
+        let current = selected.as_ref().map(PathBuf::from);
+        picked = ui.add(
+            DirTree::new(body, "model-viewer-list", &root, &v.files, &mut v.tree)
+                .selected(current.as_deref())
+                .search(&v.search),
+        );
     }
 
-    let view = Rect::new(PANEL_W, BAR_H, ui.width - PANEL_W, ui.height - BAR_H);
+    let view = Rect::new(
+        PANEL_W,
+        BAR_H,
+        ui.width - PANEL_W - EDIT_W,
+        ui.height - BAR_H,
+    );
+    let mut action = editor(world, ui);
     let bar = Rect::new(PANEL_W, 0.0, ui.width - PANEL_W, BAR_H).with_z(Z);
     ui.block_pointer(bar);
-    ui.fill(bar, PANEL.with_alpha(0.85));
-    let mut close = false;
+    ui.fill(bar, ui.theme.panel_bg.with_alpha(0.85));
     if let Ok(v) = world.resource_mut::<ModelViewer>() {
         let mut x = PANEL_W + PAD;
         let y = (BAR_H - 24.0) * 0.5;
         let has_bones = v.animator.is_some();
         for (value, label) in [
-            (&mut v.colors, "cores"),
-            (&mut v.textured, "textura"),
+            (&mut v.colors, "colors"),
+            (&mut v.textured, "texture"),
             (&mut v.wireframe, "wireframe"),
-            (&mut v.normals, "normais"),
-            (&mut v.bones, "ossos"),
-            (&mut v.animate, "animar"),
+            (&mut v.normals, "normals"),
+            (&mut v.bones, "bones"),
+            (&mut v.animate, "animate"),
         ] {
             let r = ui.add(Checkbox::new(value, label).at(x, y).z(Z + 0.1));
             x += r.rect.w + PAD;
@@ -911,12 +929,11 @@ pub fn draw(world: &mut World, ui: &mut UI) -> bool {
                     v.clip = (v.clip + 1) % clips.len();
                     a.play(&clips[v.clip]);
                 }
+                x += w + PAD;
             }
         }
-        let r = Rect::new(ui.width - PAD - 90.0, y - 2.0, 90.0, 28.0).with_z(Z + 0.1);
-        close = button(ui, r, "fechar", true, "model-viewer-close");
-        let reset = Rect::new(r.x - PAD - RESET_W, y - 2.0, RESET_W, 28.0).with_z(Z + 0.1);
-        if button(ui, reset, "resetar câmera", true, "model-viewer-reset") {
+        let reset = Rect::new(x, y - 2.0, RESET_W, 28.0).with_z(Z + 0.1);
+        if button(ui, reset, "reset camera", true, "model-viewer-reset") {
             v.reset_camera();
         }
         axis_gizmo(
@@ -930,57 +947,399 @@ pub fn draw(world: &mut World, ui: &mut UI) -> bool {
             .and_then(|p| v.cache.get(p))
             .map(|p| p.triangles);
         if let Some(t) = tris {
-            let text = format!("{t} triângulos");
+            let text = format!("{t} triangles");
             let w = ui.text_width(TEXT, &text);
             ui.label(
                 view.x + view.w - w - PAD,
                 view.y + view.h - TEXT - PAD,
                 &text,
-                MUTED,
+                ui.theme.disabled_fg,
                 TEXT,
                 Z,
             );
         }
         if v.selected.is_none() {
-            let hint = "escolha um modelo na lista";
+            let hint = "pick a model from the list";
             let w = ui.text_width(TEXT, hint);
             ui.label(
                 view.x + (view.w - w) * 0.5,
                 view.y + view.h * 0.5,
                 hint,
-                MUTED,
+                ui.theme.disabled_fg,
                 TEXT,
                 Z,
             );
         }
     }
-    if close {
-        if let Ok(v) = world.resource_mut::<ModelViewer>() {
-            v.open = false;
-        }
-        return true;
-    }
     match picked {
-        Some(Row::Folder { path, open, .. }) => {
-            if let Ok(v) = world.resource_mut::<ModelViewer>() {
-                if open {
-                    v.closed.insert(path);
-                } else {
-                    v.closed.remove(&path);
-                }
-            }
-        }
-        Some(Row::File { path, .. }) => select(world, path),
+        Some(path) => select(world, path.to_string_lossy().into_owned()),
         None => orbit(world, ui, view),
     }
+    match action.take() {
+        Some(EditAction::Save) => save(world),
+        Some(EditAction::Revert) => revert(world),
+        Some(EditAction::Texture) => {
+            if let Some(path) = world
+                .resource::<ModelViewer>()
+                .ok()
+                .and_then(|v| v.selected.clone())
+            {
+                sync_textures(world, &path);
+            }
+        }
+        None => {}
+    }
     true
+}
+
+enum EditAction {
+    Save,
+    Revert,
+    Texture,
+}
+
+fn cycle(options: &[&str], current: &str) -> String {
+    let at = options.iter().position(|o| *o == current).unwrap_or(0);
+    options[(at + 1) % options.len()].to_string()
+}
+
+fn texture_label(texture: Option<&str>) -> String {
+    texture
+        .and_then(|t| Path::new(t).file_stem().and_then(|s| s.to_str()))
+        .map_or("original".to_string(), str::to_string)
+}
+
+fn next_texture(textures: &[String], current: Option<&str>) -> Option<String> {
+    let at = current.and_then(|c| textures.iter().position(|t| t == c));
+    match at {
+        None => textures.first().cloned(),
+        Some(i) => textures.get(i + 1).cloned(),
+    }
+}
+
+fn axis_sliders(
+    ui: &mut UI,
+    at: (f32, f32, f32),
+    values: &mut [f32; 3],
+    range: (f32, f32),
+    id: &str,
+) -> bool {
+    let (x, mut y, w) = at;
+    let mut changed = false;
+    for (k, axis) in ["x", "y", "z"].iter().enumerate() {
+        let readout = format!("{:.2}", values[k]);
+        let r = Rect::new(x, y, w, FIELD_H).with_z(Z + 0.3);
+        let resp = ui.add(
+            Slider::new(&mut values[k], r, (id, k))
+                .range(range.0, range.1)
+                .label(axis)
+                .readout(&readout),
+        );
+        changed |= resp.changed;
+        y += FIELD_H + 4.0;
+    }
+    changed
+}
+
+fn heading(ui: &mut UI, x: f32, y: f32, text: &str) {
+    ui.label(x, y, text, ui.theme.disabled_fg, TEXT - 2.0, Z + 0.3);
+}
+
+fn part_editor(
+    ui: &mut UI,
+    at: (f32, f32, f32),
+    part: &mut PartOverride,
+    base: Material,
+    pickers: (&mut (f32, f32, f32), &mut (f32, f32, f32)),
+    textures: &[String],
+    radius: f32,
+) -> (f32, bool) {
+    let (x, mut y, w) = at;
+    let (hsv, glow_hsv) = pickers;
+    let mut texture_changed = false;
+    let m = part.material(base);
+    heading(ui, x, y, "color");
+    y += TEXT + 4.0;
+    let picker = Rect::new(x, y, w, PICKER_H).with_z(Z + 0.3);
+    if ui.add(ColorPicker::new(hsv, picker, "model-part-color")) {
+        let c = Color::hsv(hsv.0, hsv.1, hsv.2);
+        part.color = Some([c.r, c.g, c.b, m.color.a]);
+    }
+    y += PICKER_H + 8.0;
+    let mut alpha = m.color.a;
+    let readout = format!("{alpha:.2}");
+    let r = Rect::new(x, y, w, FIELD_H).with_z(Z + 0.3);
+    if ui
+        .add(
+            Slider::new(&mut alpha, r, "model-part-alpha")
+                .label("alpha")
+                .readout(&readout),
+        )
+        .changed
+    {
+        part.color = Some([m.color.r, m.color.g, m.color.b, alpha]);
+    }
+    y += FIELD_H + 10.0;
+
+    heading(ui, x, y, "emission");
+    y += TEXT + 4.0;
+    let picker = Rect::new(x, y, w, PICKER_H).with_z(Z + 0.3);
+    if ui.add(ColorPicker::new(glow_hsv, picker, "model-part-emissive")) {
+        let c = Color::hsv(glow_hsv.0, glow_hsv.1, glow_hsv.2);
+        part.emissive = Some([c.r, c.g, c.b]);
+        part.emissive_strength.get_or_insert(1.0);
+    }
+    y += PICKER_H + 8.0;
+    let mut strength = part.emissive_strength.unwrap_or(0.0);
+    let readout = format!("{strength:.2}");
+    let r = Rect::new(x, y, w, FIELD_H).with_z(Z + 0.3);
+    if ui
+        .add(
+            Slider::new(&mut strength, r, "model-part-emissive-strength")
+                .range(0.0, EMISSIVE_MAX)
+                .label("strength")
+                .readout(&readout),
+        )
+        .changed
+    {
+        part.emissive_strength = Some(strength);
+        part.emissive.get_or_insert([1.0; 3]);
+    }
+    y += FIELD_H + 10.0;
+
+    heading(ui, x, y, "material");
+    y += TEXT + 4.0;
+    let third = (w - 8.0) / 3.0;
+    let fields = [
+        (shader_name(m.shader), &SHADERS[..], 0),
+        (blend_name(m.blend), &BLENDS[..], 1),
+        (faces_name(m.faces), &FACES[..], 2),
+    ];
+    for (k, (current, options, which)) in fields.into_iter().enumerate() {
+        let r = Rect::new(x + k as f32 * (third + 4.0), y, third, 28.0).with_z(Z + 0.3);
+        if button(ui, r, current, true, &format!("model-part-enum-{which}")) {
+            let next = Some(cycle(options, current));
+            match which {
+                0 => part.shader = next,
+                1 => part.blend = next,
+                _ => part.faces = next,
+            }
+        }
+    }
+    y += 34.0;
+    for (value, label, id) in [
+        (&mut part.metallic, "metallic", "model-part-metallic"),
+        (&mut part.roughness, "roughness", "model-part-roughness"),
+    ] {
+        let mut v = value.unwrap_or(if id.ends_with("metallic") {
+            m.metallic
+        } else {
+            m.roughness
+        });
+        let readout = format!("{v:.2}");
+        let r = Rect::new(x, y, w, FIELD_H).with_z(Z + 0.3);
+        if ui
+            .add(Slider::new(&mut v, r, id).label(label).readout(&readout))
+            .changed
+        {
+            *value = Some(v);
+        }
+        y += FIELD_H + 4.0;
+    }
+    y += 6.0;
+    let label = format!("texture: {}", texture_label(part.texture.as_deref()));
+    let r = Rect::new(x, y, w, 28.0).with_z(Z + 0.3);
+    if button(ui, r, &label, !textures.is_empty(), "model-part-texture") {
+        part.texture = next_texture(textures, part.texture.as_deref());
+        texture_changed = true;
+    }
+    y += 38.0;
+
+    let reach = radius.max(0.1) * POS_RANGE;
+    let mut pos = part.position.unwrap_or([0.0; 3]);
+    heading(ui, x, y, "position");
+    y += TEXT + 4.0;
+    if axis_sliders(ui, (x, y, w), &mut pos, (-reach, reach), "model-part-pos") {
+        part.position = Some(pos);
+    }
+    y += (FIELD_H + 4.0) * 3.0 + 6.0;
+    let mut rot = part.rotation.unwrap_or([0.0; 3]);
+    heading(ui, x, y, "rotation");
+    y += TEXT + 4.0;
+    if axis_sliders(ui, (x, y, w), &mut rot, (-180.0, 180.0), "model-part-rot") {
+        part.rotation = Some(rot);
+    }
+    y += (FIELD_H + 4.0) * 3.0 + 6.0;
+    let mut scale = part.scale.unwrap_or([1.0; 3]);
+    heading(ui, x, y, "scale");
+    y += TEXT + 4.0;
+    if axis_sliders(
+        ui,
+        (x, y, w),
+        &mut scale,
+        (SCALE_MIN, SCALE_MAX),
+        "model-part-scale",
+    ) {
+        part.scale = Some(scale);
+    }
+    y += (FIELD_H + 4.0) * 3.0 + 6.0;
+    let r = Rect::new(x, y, w, 28.0).with_z(Z + 0.3);
+    if button(ui, r, "clear part", !part.is_empty(), "model-part-clear") {
+        let had_texture = part.texture.is_some();
+        *part = PartOverride {
+            slot: part.slot,
+            name: part.name.clone(),
+            ..Default::default()
+        };
+        texture_changed |= had_texture;
+        *hsv = base.color.to_hsv();
+        *glow_hsv = (0.0, 0.0, 1.0);
+    }
+    y += 38.0;
+    (y, texture_changed)
+}
+
+fn editor(world: &mut World, ui: &mut UI) -> Option<EditAction> {
+    let v = world.resource_mut::<ModelViewer>().ok()?;
+    let path = v.selected.clone()?;
+    let panel = Rect::new(ui.width - EDIT_W, BAR_H, EDIT_W, ui.height - BAR_H).with_z(Z);
+    ui.block_pointer(panel);
+    ui.fill(panel, ui.theme.panel_bg);
+    let p = v.cache.get(&path)?;
+    let names = p.names.clone();
+    let base = p.base.clone();
+    let radius = p.radius;
+    let body = Rect::new(
+        panel.x + PAD,
+        panel.y + PAD,
+        EDIT_W - PAD * 2.0,
+        panel.h - FOOT_H - PAD,
+    )
+    .with_z(Z + 0.1);
+    let mut action = None;
+    let mut content = v.edit_scroll;
+    let mut picked_part = None;
+    {
+        let ModelViewer {
+            draft,
+            part: current,
+            hsv,
+            glow_hsv,
+            textures,
+            ..
+        } = &mut *v;
+        ui.add(ScrollView::new(
+            body,
+            "model-editor",
+            &mut content,
+            |ui, (ox, oy)| {
+                let mut y = oy;
+                heading(ui, ox, y, "parts");
+                y += TEXT + 6.0;
+                for (i, name) in names.iter().enumerate() {
+                    let r = Rect::new(ox, y, body.w, ROW_H).with_z(Z + 0.2);
+                    let resp = ui.interact_id(r, ("model-part-row", i));
+                    if *current == Some(i) {
+                        ui.fill(r, ui.theme.selected.with_alpha(0.35));
+                    } else if resp.hovered {
+                        ui.fill(r, ui.theme.button_hover);
+                    }
+                    let m = draft
+                        .part(i)
+                        .map_or(base[i], |o| o.material(base[i]));
+                    let sw = Rect::new(ox + 6.0, y + (ROW_H - SWATCH) * 0.5, SWATCH, SWATCH)
+                        .with_z(Z + 0.3);
+                    ui.fill(sw, m.color.with_alpha(1.0));
+                    let edited = draft.part(i).is_some_and(|o| !o.is_empty());
+                    let label = if name.is_empty() {
+                        format!("part {i}")
+                    } else {
+                        name.clone()
+                    };
+                    let label = if edited { format!("{label} *") } else { label };
+                    ui.label(
+                        ox + SWATCH + 14.0,
+                        y + (ROW_H - TEXT) * 0.5,
+                        &label,
+                        ui.theme.label,
+                        TEXT,
+                        Z + 0.3,
+                    );
+                    if resp.clicked() {
+                        picked_part = Some(i);
+                    }
+                    y += ROW_H;
+                }
+                y += 10.0;
+                if let Some(i) = current.filter(|i| *i < names.len()) {
+                    let part = draft.part_mut(i, &names[i]);
+                    let (end, texture) =
+                        part_editor(
+                        ui,
+                        (ox, y, body.w),
+                        part,
+                        base[i],
+                        (hsv, glow_hsv),
+                        textures,
+                        radius,
+                    );
+                    if texture {
+                        action = Some(EditAction::Texture);
+                    }
+                    y = end;
+                }
+                (ox + body.w, y)
+            },
+        ));
+    }
+    v.edit_scroll = content;
+    if let Some(i) = picked_part {
+        if v.part == Some(i) {
+            v.part = None;
+        } else {
+            v.part = Some(i);
+            let m = v.draft.part(i).map_or(base[i], |o| o.material(base[i]));
+            v.hsv = m.color.to_hsv();
+            let glow = v
+                .draft
+                .part(i)
+                .and_then(|o| o.emissive)
+                .unwrap_or([1.0; 3]);
+            v.glow_hsv = Color::new(glow[0], glow[1], glow[2], 1.0).to_hsv();
+        }
+    }
+
+    let foot = panel.y + panel.h - FOOT_H;
+    let dirty = v.dirty();
+    let (status, color) = match (&v.status, dirty) {
+        (_, true) => ("unsaved changes".to_string(), ui.theme.value),
+        (Some(s), false) => (s.clone(), ui.theme.label),
+        (None, false) => (
+            if v.saved.is_empty() {
+                "no changes".to_string()
+            } else {
+                sidecar_path(&path)
+            },
+            ui.theme.disabled_fg,
+        ),
+    };
+    ui.label(panel.x + PAD, foot + 6.0, &status, color, TEXT - 2.0, Z + 0.2);
+    let half = (EDIT_W - PAD * 3.0) * 0.5;
+    let r = Rect::new(panel.x + PAD, foot + 32.0, half, 30.0).with_z(Z + 0.2);
+    if button(ui, r, "save", dirty, "model-editor-save") {
+        action = Some(EditAction::Save);
+    }
+    let r = Rect::new(panel.x + PAD * 2.0 + half, foot + 32.0, half, 30.0).with_z(Z + 0.2);
+    if button(ui, r, "revert", dirty, "model-editor-revert") {
+        action = Some(EditAction::Revert);
+    }
+    action
 }
 
 #[cfg(test)]
 mod shader_tests {
     use super::*;
-    use crate::render::d3::ShaderRegistry;
-    use wgpu::naga;
+    use tungstengine::render::d3::ShaderRegistry;
 
     fn stage_compiles(name: &str, src: &str, stage: naga::ShaderStage, define: &str) {
         let mut opts = naga::front::glsl::Options::from(stage);
@@ -1029,25 +1388,5 @@ mod shader_tests {
             .filter(|t| (0..3).any(|k| t.iter().all(|v| v.color[k] == 1.0)))
             .count();
         assert_eq!(hidden, verts.len() / 3);
-    }
-}
-
-#[cfg(test)]
-mod fold_tests {
-    use super::*;
-
-    #[test]
-    fn folders_list_before_files_and_only_the_first_level_starts_open() {
-        let mut v = ModelViewer::new("assets");
-        let mut files = vec![
-            "assets/station/gate.glb".to_string(),
-            "assets/station/props/b.glb".to_string(),
-            "assets/items/a.glb".to_string(),
-        ];
-        files.sort_by_key(|f| tree_key(f));
-        assert_eq!(files[1], "assets/station/props/b.glb");
-        v.files = files;
-        let nested = v.nested_folders();
-        assert_eq!(nested, vec!["station/props".to_string()]);
     }
 }

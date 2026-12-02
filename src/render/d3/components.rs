@@ -96,6 +96,7 @@ pub struct Material {
     pub params: [f32; 16],
     pub layer: DepthLayer,
     pub blend: Blend,
+    pub emissive: [f32; 3],
 }
 
 impl Material {
@@ -110,6 +111,7 @@ impl Material {
         params: [0.0; 16],
         layer: DepthLayer::Normal,
         blend: Blend::Opaque,
+        emissive: [0.0; 3],
     };
     pub const UNLIT: Material = Material {
         color: Color::WHITE,
@@ -122,6 +124,7 @@ impl Material {
         params: [0.0; 16],
         layer: DepthLayer::Normal,
         blend: Blend::Opaque,
+        emissive: [0.0; 3],
     };
 
     pub fn color(mut self, color: Color) -> Self {
@@ -165,6 +168,9 @@ impl Default for Camera {
 
 #[derive(Component)]
 pub struct MainCam;
+
+#[derive(Component, Clone, Copy)]
+pub struct Hidden;
 
 #[derive(Clone, Copy)]
 pub struct RenderSlot {

@@ -183,6 +183,7 @@ impl MaterialDef {
             params,
             layer: base.layer,
             blend: base.blend,
+            emissive: base.emissive,
         }
     }
 }

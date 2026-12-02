@@ -1,10 +1,10 @@
-use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
 
 use tungstengine::color::Color;
 use tungstengine::ui::prelude::*;
+use tungstengine::ui::{DirTree, DirTreeState, dir_rows};
 
 use super::menu::{flat_button, list_item};
 use super::state::DocKind;
@@ -30,10 +30,24 @@ fn component_rows(groups: &[(String, Vec<String>)]) -> Vec<ComponentRow> {
         .collect()
 }
 
+pub struct Browse {
+    pub files: Vec<PathBuf>,
+    pub tree: DirTreeState,
+}
+
+impl Browse {
+    pub fn new(files: Vec<PathBuf>) -> Self {
+        Browse {
+            files,
+            tree: DirTreeState::default(),
+        }
+    }
+}
+
 pub enum Modal {
-    Open(DocKind, Vec<PathBuf>),
+    Open(DocKind, Browse),
     SaveAs(DocKind, String),
-    AddObject(Vec<(Uuid, String)>),
+    AddObject(Browse, Vec<(PathBuf, Uuid)>),
     AddComponent {
         groups: Vec<(String, Vec<String>)>,
         scroll: f32,
@@ -49,16 +63,42 @@ pub enum Outcome {
 }
 
 pub fn list(kind: DocKind) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = fs::read_dir(kind.dir())
-        .map(|rd| {
-            rd.flatten()
-                .map(|e| e.path())
+    let mut files: Vec<PathBuf> = tungstengine::assets::read_dir_all(kind.dir())
+        .map(|all| {
+            all.into_iter()
                 .filter(|p| p.extension().and_then(|e| e.to_str()) == Some(kind.ext()))
                 .collect()
         })
         .unwrap_or_default();
     files.sort();
     files
+}
+
+fn browse_len(kind: DocKind, b: &Browse, empty: bool) -> usize {
+    dir_rows(Path::new(kind.dir()), &b.files, &b.tree, "").len() + usize::from(empty)
+}
+
+fn browse(
+    ui: &mut UI,
+    panel: Rect,
+    body_y: f32,
+    kind: DocKind,
+    b: &mut Browse,
+    empty: bool,
+) -> Option<Option<PathBuf>> {
+    let mut y = body_y;
+    if empty {
+        let r = Rect::new(panel.x + 8.0, y, W - 16.0, ROW_H - 2.0).with_z(Z);
+        if ui.add(Button::new(r, "Empty").id("browse-empty").text_left()).clicked() {
+            return Some(None);
+        }
+        y += ROW_H;
+    }
+    let rows = browse_len(kind, b, false).clamp(1, MAX_ROWS);
+    let list = Rect::new(panel.x + 8.0, y, W - 16.0, rows as f32 * ROW_H).with_z(Z);
+    let root = Path::new(kind.dir());
+    ui.add(DirTree::new(list, ("browse", kind.title()), root, &b.files, &mut b.tree))
+        .map(Some)
 }
 
 pub fn frame(
@@ -78,13 +118,13 @@ pub fn frame(
     let (kind, title) = match modal {
         Modal::Open(k, _) => (*k, format!("Open {}", k.title().to_lowercase())),
         Modal::SaveAs(k, _) => (*k, format!("Save {} as", k.title().to_lowercase())),
-        Modal::AddObject(_) => (DocKind::Prefab, "Add object".to_string()),
+        Modal::AddObject(..) => (DocKind::Prefab, "Add object".to_string()),
         Modal::AddComponent { .. } => (DocKind::Prefab, "Add component".to_string()),
     };
     let rows = match modal {
-        Modal::Open(_, files) => files.len().clamp(1, 14) as f32,
+        Modal::Open(_, b) => browse_len(kind, b, false).clamp(1, MAX_ROWS) as f32,
         Modal::SaveAs(..) => 1.0,
-        Modal::AddObject(objs) => (objs.len() + 1).min(14) as f32,
+        Modal::AddObject(b, _) => browse_len(DocKind::Prefab, b, true).clamp(1, MAX_ROWS) as f32,
         Modal::AddComponent { groups, .. } => {
             component_rows(groups).len().clamp(1, MAX_ROWS) as f32
         }
@@ -111,8 +151,8 @@ pub fn frame(
     let footer = Rect::new(panel.x + W - 96.0, panel.y + h - 34.0, 84.0, 26.0).with_z(Z);
     let mut out = None;
     match modal {
-        Modal::Open(_, files) => {
-            if files.is_empty() {
+        Modal::Open(_, b) => {
+            if b.files.is_empty() {
                 ui.add(
                     Text::new(panel.x + 16.0, body_y + 6.0, "no files")
                         .font_size(14.0)
@@ -120,37 +160,14 @@ pub fn frame(
                         .z(Z),
                 );
             }
-            for (i, f) in files.iter().take(14).enumerate() {
-                let r = Rect::new(
-                    panel.x + 8.0,
-                    body_y + i as f32 * ROW_H,
-                    W - 16.0,
-                    ROW_H - 2.0,
-                )
-                .with_z(Z);
-                let name = f
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                if list_item(ui, r, ("open-file", i), &name, false) {
-                    out = Some(Outcome::Open(kind, f.clone()));
-                }
+            if let Some(p) = browse(ui, panel, body_y, kind, b, false) {
+                out = p.map(|p| Outcome::Open(kind, p));
             }
         }
-        Modal::AddObject(objs) => {
-            let entries = std::iter::once((None, "Empty".to_string()))
-                .chain(objs.iter().map(|(id, n)| (Some(*id), n.clone())));
-            for (i, (id, name)) in entries.take(14).enumerate() {
-                let r = Rect::new(
-                    panel.x + 8.0,
-                    body_y + i as f32 * ROW_H,
-                    W - 16.0,
-                    ROW_H - 2.0,
-                )
-                .with_z(Z);
-                if list_item(ui, r, ("add-object", i), &name, false) {
-                    out = Some(Outcome::Add(id));
-                }
+        Modal::AddObject(b, ids) => {
+            if let Some(p) = browse(ui, panel, body_y, DocKind::Prefab, b, true) {
+                let id = p.and_then(|p| ids.iter().find(|(q, _)| *q == p).map(|(_, id)| *id));
+                out = Some(Outcome::Add(id));
             }
         }
         Modal::AddComponent { groups, scroll } => {

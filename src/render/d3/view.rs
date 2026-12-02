@@ -12,6 +12,7 @@ use crate::ecs::Baked;
 use crate::texture::Texture2D;
 
 use super::components::{Camera, Faces, Material, Mesh, RenderSlot, Shader};
+use super::model_override::{ModelOverride, pivot_of, sidecar_path, transform_vertices};
 
 const MAX_HIERARCHY_DEPTH: usize = 1024;
 
@@ -117,6 +118,7 @@ pub struct RenderItem {
     pub params: [f32; 16],
     pub layer: DepthLayer,
     pub blend: crate::render::d3::Blend,
+    pub emissive: [f32; 3],
     pub cast_shadows: bool,
     pub outline_occlude: bool,
 }
@@ -534,7 +536,20 @@ pub struct MeshRegistry {
     tex_paths: HashMap<String, usize>,
     dirty: Vec<usize>,
     bounds: Vec<(Vec3, f32)>,
+    pristine: HashMap<String, Vec<PristineSlot>>,
+    overrides: HashMap<String, (ModelOverride, Option<std::time::SystemTime>)>,
+    override_clock: f32,
 }
+
+#[derive(Clone)]
+pub struct PristineSlot {
+    pub material: Material,
+    pub verts: Vec<Vertex>,
+    pub image: Option<usize>,
+    pub pivot: Vec3,
+}
+
+const OVERRIDE_POLL: f32 = 0.5;
 
 fn sphere_of(verts: &[Vertex]) -> (Vec3, f32) {
     if verts.is_empty() {
@@ -689,8 +704,27 @@ impl MeshRegistry {
             });
             names.push(prim.name);
         }
+        let pristine = slots
+            .iter()
+            .map(|s| {
+                let verts = self.data[s.mesh.index()].0.clone();
+                PristineSlot {
+                    material: s.material,
+                    pivot: pivot_of(&verts),
+                    verts,
+                    image: self.mesh_tex[s.mesh.index()],
+                }
+            })
+            .collect();
+        self.pristine.insert(path.to_string(), pristine);
         self.models.insert(path.to_string(), slots);
         self.names.insert(path.to_string(), names);
+        let ov = ModelOverride::load(path).unwrap_or_default();
+        let mtime = crate::assets::modified(sidecar_path(path));
+        self.apply_override(path, ov);
+        if let Some(entry) = self.overrides.get_mut(path) {
+            entry.1 = mtime;
+        }
         if let Some(skeleton) = model.skeleton {
             log::debug!(
                 "  skeleton: {} joints, clips: {}",
@@ -705,6 +739,92 @@ impl MeshRegistry {
             self.skeletons.insert(path.to_string(), Arc::new(skeleton));
         }
         Some(())
+    }
+
+    pub fn pristine(&self, path: &str) -> &[PristineSlot] {
+        self.pristine.get(path).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn model_override(&self, path: &str) -> ModelOverride {
+        self.overrides
+            .get(path)
+            .map(|(ov, _)| ov.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn assign_mesh_texture(&mut self, mesh: Mesh, image: Option<usize>) {
+        if let Some(slot) = self.mesh_tex.get_mut(mesh.index()) {
+            *slot = image;
+        }
+    }
+
+    pub fn part_texture(&mut self, path: &str, slot: usize, texture: Option<&str>) -> Option<usize> {
+        match texture {
+            Some(t) => self.load_texture(t),
+            None => self.pristine(path).get(slot).and_then(|p| p.image),
+        }
+    }
+
+    pub fn apply_override(&mut self, path: &str, ov: ModelOverride) {
+        let Some(pristine) = self.pristine.get(path).cloned() else {
+            return;
+        };
+        let meshes: Vec<Mesh> = self
+            .models
+            .get(path)
+            .map(|slots| slots.iter().map(|s| s.mesh).collect())
+            .unwrap_or_default();
+        let names = self.names.get(path).cloned().unwrap_or_default();
+        let ov = ov.resolve(path, &names);
+        for (i, (mesh, base)) in meshes.iter().zip(&pristine).enumerate() {
+            let part = ov.part(i).cloned().unwrap_or_default();
+            let material = part.material(base.material);
+            if let Some(slot) = self.models.get_mut(path).and_then(|s| s.get_mut(i)) {
+                slot.material = material;
+            }
+            let verts = if part.has_transform() {
+                transform_vertices(&base.verts, part.matrix(base.pivot))
+            } else {
+                base.verts.clone()
+            };
+            self.update_vertices(*mesh, verts);
+            let image = self.part_texture(path, i, part.texture.as_deref());
+            self.assign_mesh_texture(*mesh, image);
+        }
+        let mtime = self.overrides.get(path).and_then(|(_, m)| *m);
+        self.overrides.insert(path.to_string(), (ov, mtime));
+    }
+
+    pub fn poll_overrides(&mut self, dt: f32) -> Vec<String> {
+        self.override_clock += dt;
+        if self.override_clock < OVERRIDE_POLL {
+            return Vec::new();
+        }
+        self.override_clock = 0.0;
+        let changed: Vec<(String, Option<std::time::SystemTime>)> = self
+            .overrides
+            .iter()
+            .filter_map(|(path, (_, last))| {
+                let now = crate::assets::modified(sidecar_path(path));
+                (now != *last).then(|| (path.clone(), now))
+            })
+            .collect();
+        for (path, mtime) in &changed {
+            log::debug!("hot-reload model override {path}");
+            let ov = ModelOverride::load(path).unwrap_or_default();
+            self.apply_override(path, ov);
+            if let Some(entry) = self.overrides.get_mut(path) {
+                entry.1 = *mtime;
+            }
+        }
+        changed.into_iter().map(|(p, _)| p).collect()
+    }
+
+    pub fn mark_override_saved(&mut self, path: &str) {
+        let mtime = crate::assets::modified(sidecar_path(path));
+        if let Some(entry) = self.overrides.get_mut(path) {
+            entry.1 = mtime;
+        }
     }
 
     pub fn skeleton(&self, path: &str) -> Option<Arc<Skeleton>> {
@@ -1028,6 +1148,7 @@ pub fn load_glb(path: &str) -> Option<LoadedModel> {
                 params: [0.0; 16],
                 layer: DepthLayer::Normal,
                 blend: crate::render::d3::Blend::Opaque,
+                emissive: [0.0; 3],
             };
             let name = mat.name().unwrap_or_default().to_string();
             prims.push(LoadedPrimitive {
@@ -1129,10 +1250,43 @@ mod tests {
     }
 }
 
+#[derive(Resource, Default)]
+pub struct SceneOverride(pub Option<Scene>);
+
 #[derive(Resource, Clone, Copy)]
 pub struct OverlayHook {
     pub scene: fn(&World) -> Option<Scene>,
     pub intro: fn(&World) -> f32,
+}
+
+pub fn refresh_renderers(world: &mut World, models: &[String]) {
+    let Ok(reg) = world.resource::<MeshRegistry>() else {
+        return;
+    };
+    let materials: HashMap<u32, Material> = models
+        .iter()
+        .flat_map(|m| reg.models.get(m).into_iter().flatten())
+        .map(|s| (s.mesh.0, s.material))
+        .collect();
+    if materials.is_empty() {
+        return;
+    }
+    for (_, r) in world.query_mut::<(&mut super::components::Renderer,)>() {
+        for slot in &mut r.slots {
+            if let Some(m) = materials.get(&slot.mesh.0) {
+                slot.material = *m;
+            }
+        }
+    }
+}
+
+pub fn reload_model_overrides(world: &mut World) -> SysResult {
+    let dt = world.resource::<Time>()?.dt;
+    let changed = world.resource_mut::<MeshRegistry>()?.poll_overrides(dt);
+    if !changed.is_empty() {
+        refresh_renderers(world, &changed);
+    }
+    Ok(())
 }
 
 pub fn load_models(reg: &mut MeshRegistry, dir: &std::path::Path) {

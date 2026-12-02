@@ -9,7 +9,8 @@ use tungstengine::ecs::prelude::*;
 use tungstengine::scene::{self, GameObjDef, SceneHeader};
 
 use super::node::{self, NodeRef};
-use super::state::{DocKind, EditorState, PREFABS_DIR, Placed, default_grid, file_name, file_stem};
+use super::format::{apply_pose, format_scene};
+use super::state::{DocKind, EditorState, Placed, default_grid, file_name, file_stem, PREFABS_DIR};
 use super::viewport::{apply_transform, spawn_marker};
 
 fn set_status(world: &mut World, msg: String) {
@@ -98,8 +99,56 @@ fn saved_def(p: &Placed) -> GameObjDef {
     d
 }
 
+fn scene_def(p: &Placed) -> GameObjDef {
+    let mut d = p.def.clone();
+    if def_xf(&d) != (p.pos, p.rot, p.scale) {
+        apply_pose(&mut d, p.pos, p.rot, p.scale);
+    }
+    node::prune_overrides(&mut d);
+    d
+}
+
+pub fn scene_text(
+    raw: &toml::Table,
+    header: &scene::SceneHeader,
+    order: &[uuid::Uuid],
+    objects: Vec<GameObjDef>,
+) -> String {
+    let mut objects = objects;
+    let rank = |d: &GameObjDef| order.iter().position(|id| *id == d.id).unwrap_or(usize::MAX);
+    objects.sort_by_key(rank);
+    let mut table = raw.clone();
+    let lighting = header
+        .lighting
+        .as_ref()
+        .and_then(|l| toml::Value::try_from(l).ok());
+    let raw_lighting = raw
+        .get("lighting")
+        .cloned()
+        .and_then(|v| v.try_into::<tungstengine::scene::d3::def::LightingDef>().ok())
+        .and_then(|l| toml::Value::try_from(l).ok());
+    if lighting != raw_lighting {
+        match lighting {
+            Some(v) => table.insert("lighting".into(), v),
+            None => table.remove("lighting"),
+        };
+    }
+    match &header.post {
+        Some(p) => table.insert("post".into(), toml::Value::String(p.clone())),
+        None => table.remove("post"),
+    };
+    format_scene(&scene::SceneFile {
+        header: table,
+        objects,
+    })
+}
+
 pub fn open_scene(world: &mut World, path: &Path) {
-    let objects = scene::read_scene(path);
+    let file = scene::read_scene_file(path);
+    let order: Vec<Uuid> = file.objects.iter().map(|o| o.id).collect();
+    let raw_header = file.header.clone();
+    let grid_id = file.objects.iter().find(|o| o.walk_grid().is_some()).map(|o| o.id);
+    let objects = file.objects;
     let header = scene::read_scene_header(path);
     clear(world);
 
@@ -133,10 +182,14 @@ pub fn open_scene(world: &mut World, path: &Path) {
     }
 
     if let Ok(s) = world.resource_mut::<EditorState>() {
+        s.history.clear();
         s.status = format!("{}: {} object(s)", file_name(Some(path)), placed.len());
         s.doc = DocKind::Scene;
         s.path = Some(path.to_path_buf());
         s.header = header;
+        s.raw_header = raw_header;
+        s.order = order;
+        s.grid_id = grid_id;
         s.grid = grid;
         s.markers = markers;
         s.placed = placed;
@@ -150,6 +203,9 @@ pub fn new_scene(world: &mut World) {
         s.doc = DocKind::Scene;
         s.path = None;
         s.header = SceneHeader::default();
+        s.raw_header = toml::Table::new();
+        s.order.clear();
+        s.grid_id = None;
         s.grid = default_grid();
         s.status = "new scene".into();
     }
@@ -159,19 +215,24 @@ pub fn save_scene(world: &mut World, path: PathBuf) {
     let Ok(s) = world.resource::<EditorState>() else {
         return;
     };
-    let objects: Vec<GameObjDef> = s
+    let mut objects: Vec<GameObjDef> = s
         .placed
         .iter()
-        .map(saved_def)
+        .map(scene_def)
         .chain(s.reserved.iter().cloned())
-        .chain(std::iter::once(scene::walk_grid(&s.grid)))
         .collect();
-    let msg = match scene::save_scene_with(&path, &s.header, &objects) {
-        Ok(_) => format!(
-            "saved to {} ({} obj)",
-            file_name(Some(&path)),
-            objects.len()
-        ),
+    let blocked = (0..s.grid.rows).any(|z| (0..s.grid.cols).any(|x| s.grid.is_blocked_cell(x, z)));
+    if s.grid_id.is_some() || blocked {
+        let mut grid = scene::walk_grid(&s.grid);
+        if let Some(id) = s.grid_id {
+            grid.id = id;
+        }
+        objects.push(grid);
+    }
+    let count = objects.len();
+    let text = scene_text(&s.raw_header, &s.header, &s.order, objects);
+    let msg = match crate::write_atomic(&path, &text) {
+        Ok(_) => format!("saved to {} ({count} obj)", file_name(Some(&path))),
         Err(e) => format!("error: {e}"),
     };
     if let Ok(s) = world.resource_mut::<EditorState>() {
@@ -305,5 +366,126 @@ pub fn delete_selected(world: &mut World) {
     if let Ok(s) = world.resource_mut::<EditorState>() {
         s.placed.remove(n.root);
         node::select(s, None);
+    }
+}
+
+const UNDO_MAX: usize = 100;
+const SNAP: f32 = 0.25;
+
+pub fn snapshot(world: &World) -> Option<Vec<GameObjDef>> {
+    let s = world.resource::<EditorState>().ok()?;
+    (s.doc == DocKind::Scene).then(|| s.placed.iter().map(placed_def).collect())
+}
+
+pub fn remember(world: &mut World, snap: Vec<GameObjDef>) {
+    if let Ok(s) = world.resource_mut::<EditorState>() {
+        s.history.push(snap);
+        if s.history.len() > UNDO_MAX {
+            s.history.remove(0);
+        }
+    }
+}
+
+pub fn undo(world: &mut World) {
+    let Some((defs, ents)) = world.resource_mut::<EditorState>().ok().and_then(|s| {
+        let defs = s.history.pop()?;
+        let ents: Vec<Entity> = s.placed.iter().map(|p| p.entity).collect();
+        Some((defs, ents))
+    }) else {
+        return set_status(world, "nothing to undo".into());
+    };
+    for e in ents {
+        world.despawn(e);
+    }
+    let placed: Vec<Placed> = defs
+        .into_iter()
+        .map(|d| spawn_placed(world, &d).unwrap_or_else(|| empty_placed(world, d)))
+        .collect();
+    if let Ok(s) = world.resource_mut::<EditorState>() {
+        s.placed = placed;
+        node::select(s, None);
+        s.status = "undo".into();
+    }
+}
+
+pub fn duplicate(world: &mut World) {
+    let Some(def) = world.resource::<EditorState>().ok().and_then(|s| {
+        let n = node::selected(s)?;
+        (s.doc == DocKind::Scene && n.path.is_empty())
+            .then(|| s.placed.get(n.root).map(placed_def))
+            .flatten()
+    }) else {
+        return;
+    };
+    let mut def = def;
+    def.id = Uuid::new_v4();
+    let p = spawn_placed(world, &def).unwrap_or_else(|| empty_placed(world, def));
+    if let Ok(s) = world.resource_mut::<EditorState>() {
+        s.placed.push(p);
+        let root = s.placed.len() - 1;
+        node::select(s, Some(NodeRef::root(root)));
+    }
+}
+
+pub fn snapped(v: Vec3) -> Vec3 {
+    Vec3::new(
+        (v.x / SNAP).round() * SNAP,
+        v.y,
+        (v.z / SNAP).round() * SNAP,
+    )
+}
+
+pub fn snap_selected(world: &mut World) {
+    let Some((e, pos, rot, scale)) = world.resource_mut::<EditorState>().ok().and_then(|s| {
+        let n = node::selected(s)?;
+        if !s.snap || !n.path.is_empty() {
+            return None;
+        }
+        let p = s.placed.get_mut(n.root)?;
+        p.pos = snapped(p.pos);
+        Some((p.entity, p.pos, p.rot, p.scale))
+    }) else {
+        return;
+    };
+    apply_transform(world, e, pos, rot, scale);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEXT: &str = "[[object]]
+id = \"34a75bc7-f0ef-50a6-8917-41586eb57284\"
+from = \"25f3868d-b903-5273-b8a8-cea9e3cb2aad\"
+
+[[object.component]]
+type = \"transform\"
+position = [0.0000, 0.0080, 19.8000]
+rotation = [0.0, 0.0, 0.0]
+
+[[object]]
+id = \"a04d4649-5d6b-5073-98d5-7b6831e8718c\"
+from = \"6654eb2e-635f-52e5-a3a3-9b04765d210b\"
+
+[[object.component]]
+type = \"transform\"
+position = [-5.0000, 0.0000, 8.0100]
+rotation = [0.0, 92.1, -90.0]
+";
+
+    #[test]
+    fn saving_keeps_file_order_and_header() {
+        let mut raw: toml::Table = toml::from_str(TEXT).unwrap();
+        let objects: Vec<GameObjDef> = raw.remove("object").unwrap().try_into().unwrap();
+        let order: Vec<Uuid> = objects.iter().map(|o| o.id).collect();
+        let shuffled = vec![objects[1].clone(), objects[0].clone()];
+        let text = scene_text(&raw, &scene::SceneHeader::default(), &order, shuffled);
+        assert_eq!(text, TEXT);
+    }
+
+    #[test]
+    fn snapping_rounds_horizontal_only() {
+        let v = snapped(Vec3::new(0.13, 0.37, -0.4));
+        assert_eq!(v, Vec3::new(0.25, 0.37, -0.5));
     }
 }

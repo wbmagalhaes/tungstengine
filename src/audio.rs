@@ -1662,6 +1662,40 @@ pub mod prelude {
     };
 }
 
+pub const SAMPLE_RATE: u32 = RATE;
+
+pub(crate) fn tone_samples(freq: f32, gain: f32) -> Vec<f32> {
+    SoftTone::new(freq, gain).collect()
+}
+
+pub(crate) fn plop_samples(pitch: f32, gain: f32) -> Vec<f32> {
+    Plop::new(pitch, gain).collect()
+}
+
+pub(crate) fn thump_samples(pitch: f32, body: f32, scuff: f32, seed: u32) -> Vec<f32> {
+    Thump::new(pitch, body, scuff, seed).collect()
+}
+
+pub(crate) fn noise_samples(shape: NoiseShape, gain: f32) -> Vec<f32> {
+    NoiseBurst::new(shape, gain).collect()
+}
+
+pub(crate) fn buzz_samples(freq: f32, length: f32, gain: f32) -> Vec<f32> {
+    Buzz::new(freq, length, gain).collect()
+}
+
+pub(crate) fn motor_samples(base: f32, count: usize) -> Vec<f32> {
+    Motor::new(base).take(count).collect()
+}
+
+pub(crate) fn static_samples(count: usize) -> Vec<f32> {
+    Static::new().take(count).collect()
+}
+
+pub(crate) fn swarm_samples(count: usize) -> Vec<f32> {
+    Swarm::new().take(count).collect()
+}
+
 #[cfg(test)]
 mod sound_tests {
     use super::*;

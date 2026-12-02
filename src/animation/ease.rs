@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::color::Color;
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Ease {
     Linear,
@@ -39,6 +39,38 @@ fn out_bounce(t: f32) -> f32 {
 }
 
 impl Ease {
+    pub const ALL: [Ease; 12] = [
+        Ease::Linear,
+        Ease::InQuad,
+        Ease::OutQuad,
+        Ease::InOutQuad,
+        Ease::OutCubic,
+        Ease::InOutCubic,
+        Ease::OutBack,
+        Ease::OutElastic,
+        Ease::OutBounce,
+        Ease::InCirc,
+        Ease::OutCirc,
+        Ease::InOutSine,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Ease::Linear => "linear",
+            Ease::InQuad => "in_quad",
+            Ease::OutQuad => "out_quad",
+            Ease::InOutQuad => "in_out_quad",
+            Ease::OutCubic => "out_cubic",
+            Ease::InOutCubic => "in_out_cubic",
+            Ease::OutBack => "out_back",
+            Ease::OutElastic => "out_elastic",
+            Ease::OutBounce => "out_bounce",
+            Ease::InCirc => "in_circ",
+            Ease::OutCirc => "out_circ",
+            Ease::InOutSine => "in_out_sine",
+        }
+    }
+
     pub fn apply(self, t: f32) -> f32 {
         let t = t.clamp(0.0, 1.0);
         match self {

@@ -32,7 +32,7 @@ fn file_mtime(path: &Path) -> Option<SystemTime> {
 
 fn dir_mtime(dir: &Path) -> Option<SystemTime> {
     let mut latest = file_mtime(dir);
-    if let Ok(entries) = crate::assets::read_dir(dir) {
+    if let Ok(entries) = crate::assets::read_dir_all(dir) {
         for path in entries {
             if let Some(m) = crate::assets::modified(&path) {
                 latest = Some(latest.map_or(m, |l| l.max(m)));

@@ -2,6 +2,7 @@ mod camera;
 mod dialog;
 mod document;
 mod files;
+mod format;
 mod gizmo;
 mod grid;
 mod inspector;
@@ -28,9 +29,13 @@ use tungstengine::ui::prelude::*;
 use files::{Modal, Outcome};
 use gizmo::Tool;
 use menu::{Cmd, FileOp};
-use state::{DocKind, EditorState, FrameInput, PREFABS_DIR, file_name, file_stem};
+use state::{DocKind, EditorState, FrameInput, file_name, file_stem};
 
+pub use document::scene_text;
+pub use format::{apply_pose, format_scene};
 pub use inspector::{Form, InspectorFn, edit_value};
+
+pub use state::PREFABS_DIR;
 
 #[derive(Clone, Copy)]
 pub struct SelectionRing {
@@ -49,19 +54,30 @@ pub struct EditorConfig {
     pub inspectors: &'static [(&'static str, InspectorFn)],
     pub linked_defaults: &'static [(&'static str, &'static str, &'static str)],
     pub selection_rings: Option<SelectionRings>,
+    pub setup: Option<fn(&mut World)>,
+    pub modules: &'static [crate::EditorModule],
+    pub misplaced: Option<MisplacedFn>,
 }
+
+pub type MisplacedFn = fn(&tungstengine::scene::GameObjDef, glam::Vec3) -> bool;
 
 #[derive(Resource, Clone, Copy)]
 pub struct EditorHooks {
     pub selection_rings: Option<SelectionRings>,
+    pub misplaced: Option<MisplacedFn>,
 }
 
 pub fn run(config: EditorConfig) -> Result<(), winit::error::EventLoopError> {
     let mut world = World::new();
+    let modules = config.modules;
     setup(&mut world, config);
     let mut shell = crate::EditorShell::default();
     shell.add("Scene", frame_ui);
+    for m in modules {
+        shell.add(m.name, m.frame);
+    }
     world.insert_resource(shell);
+    world.insert_resource(tungstengine::render::d3::SceneOverride::default());
     tungstengine::runtime::d3::App::new(world, crate::shell::frame).run()
 }
 
@@ -69,6 +85,7 @@ pub fn setup(world: &mut World, config: EditorConfig) {
     inspector::set_custom(config.inspectors, config.linked_defaults);
     world.insert_resource(EditorHooks {
         selection_rings: config.selection_rings,
+        misplaced: config.misplaced,
     });
     let mut spawn_reg = scene::SpawnRegistry::default();
     scene::register_builtin(&mut spawn_reg);
@@ -85,6 +102,9 @@ pub fn setup(world: &mut World, config: EditorConfig) {
         "assets/textures",
     )));
     world.insert_resource(scene::load_materials(Path::new("assets/materials")));
+    if let Some(game) = config.setup {
+        game(world);
+    }
 
     let registry = scene::load_prefabs(Path::new(PREFABS_DIR));
     let gameobjs = registry.list();
@@ -156,7 +176,10 @@ fn save(world: &mut World, kind: DocKind, path: PathBuf, save_as: bool) {
 fn file_op(world: &mut World, kind: DocKind, op: FileOp) {
     let open = is_open(world, kind);
     match op {
-        FileOp::Open => set_modal(world, Modal::Open(kind, files::list(kind))),
+        FileOp::Open => set_modal(
+            world,
+            Modal::Open(kind, files::Browse::new(files::list(kind))),
+        ),
         FileOp::New => match kind {
             DocKind::Scene => document::new_scene(world),
             DocKind::Prefab => document::new_prefab(world),
@@ -185,13 +208,41 @@ fn run_cmd(world: &mut World, cmd: Cmd) {
         Cmd::SaveCurrent => file_op(world, current_kind(world), FileOp::Save),
         Cmd::SaveCurrentAs => file_op(world, current_kind(world), FileOp::SaveAs),
         Cmd::AddObject => {
-            let objs = world
-                .resource::<EditorState>()
-                .map(|s| s.gameobjs.clone())
+            let paths = files::list(DocKind::Prefab);
+            let ids: Vec<(PathBuf, uuid::Uuid)> = world
+                .resource::<scene::Prefabs>()
+                .map(|r| {
+                    paths
+                        .iter()
+                        .filter_map(|p| {
+                            let key = p.file_stem()?.to_str()?;
+                            r.id_of(key).map(|id| (p.clone(), id))
+                        })
+                        .collect()
+                })
                 .unwrap_or_default();
-            set_modal(world, Modal::AddObject(objs));
+            let shown = ids.iter().map(|(p, _)| p.clone()).collect();
+            set_modal(world, Modal::AddObject(files::Browse::new(shown), ids));
         }
-        Cmd::Delete => document::delete_selected(world),
+        Cmd::Delete => {
+            if let Some(snap) = document::snapshot(world) {
+                document::remember(world, snap);
+            }
+            document::delete_selected(world)
+        }
+        Cmd::Undo => document::undo(world),
+        Cmd::Duplicate => {
+            if let Some(snap) = document::snapshot(world) {
+                document::remember(world, snap);
+            }
+            document::duplicate(world)
+        }
+        Cmd::ToggleSnap => {
+            if let Ok(s) = world.resource_mut::<EditorState>() {
+                s.snap = !s.snap;
+                s.status = format!("snap {}", if s.snap { "on" } else { "off" });
+            }
+        }
         Cmd::Focus => {
             let target = world
                 .resource::<EditorState>()
@@ -235,7 +286,12 @@ fn apply_outcome(world: &mut World, outcome: Outcome) {
             Err(e) => set_status(world, format!("error: {e}")),
         },
         Outcome::SaveAs(kind, p) => save(world, kind, p, true),
-        Outcome::Add(id) => document::add_object(world, id),
+        Outcome::Add(id) => {
+            if let Some(snap) = document::snapshot(world) {
+                document::remember(world, snap);
+            }
+            document::add_object(world, id)
+        }
         Outcome::AddComponent(tag) => inspector::add_component(world, &tag),
         Outcome::Cancel => {}
     }
@@ -252,6 +308,10 @@ fn shortcuts(world: &World, dialog_mode: bool) -> Option<Cmd> {
             Some(Cmd::SaveCurrent)
         } else if i.key_pressed(KeyCode::KeyO) {
             Some(Cmd::File(current_kind(world), FileOp::Open))
+        } else if i.key_pressed(KeyCode::KeyZ) {
+            Some(Cmd::Undo)
+        } else if i.key_pressed(KeyCode::KeyD) {
+            Some(Cmd::Duplicate)
         } else {
             None
         };
@@ -269,6 +329,7 @@ fn shortcuts(world: &World, dialog_mode: bool) -> Option<Cmd> {
         (KeyCode::KeyY, Cmd::Axis(1)),
         (KeyCode::KeyZ, Cmd::Axis(2)),
         (KeyCode::KeyP, Cmd::TogglePaint),
+        (KeyCode::KeyG, Cmd::ToggleSnap),
     ]
     .into_iter()
     .find(|(k, _)| i.key_pressed(*k))
@@ -329,7 +390,22 @@ pub fn frame_ui(world: &mut World, ui: &mut UI) {
             show_dialog(world, false);
         }
     } else {
+        let busy = |w: &World| {
+            w.resource::<EditorState>()
+                .is_ok_and(|s| s.gizmo.is_some() || s.modal_op.is_some())
+        };
+        let before = busy(world);
+        let snap = (!before && (inp.pressed || key_cmd.is_some_and(|c| matches!(c, Cmd::Axis(_)))))
+            .then(|| document::snapshot(world))
+            .flatten();
         cmd = viewport::frame(world, ui, &inp);
+        let after = busy(world);
+        if !before && after && let Some(snap) = snap {
+            document::remember(world, snap);
+        }
+        if before && !after {
+            document::snap_selected(world);
+        }
     }
 
     let title = doc_title(world);
@@ -364,4 +440,54 @@ pub fn frame_ui(world: &mut World, ui: &mut UI) {
     if let Some(c) = menu_cmd.or(cmd).or(key_cmd) {
         run_cmd(world, c);
     }
+}
+
+fn placed_label(world: &World, p: &state::Placed) -> String {
+    if let Some(n) = &p.def.name {
+        return n.clone();
+    }
+    let prefabs = world.resource::<scene::Prefabs>().ok();
+    p.def
+        .from
+        .and_then(|id| prefabs.and_then(|r| r.get(&id)))
+        .map(|d| d.key.clone())
+        .unwrap_or_else(|| p.def.id.to_string())
+}
+
+pub fn scene_objects(world: &World) -> Vec<(uuid::Uuid, String)> {
+    let Ok(s) = world.resource::<EditorState>() else {
+        return Vec::new();
+    };
+    if s.doc != DocKind::Scene {
+        return Vec::new();
+    }
+    s.placed
+        .iter()
+        .map(|p| (p.def.id, placed_label(world, p)))
+        .collect()
+}
+
+pub fn scene_object(world: &World, id: uuid::Uuid) -> Option<scene::GameObjDef> {
+    let s = world.resource::<EditorState>().ok()?;
+    s.placed
+        .iter()
+        .find(|p| p.def.id == id)
+        .map(document::placed_def)
+}
+
+pub fn navigate(world: &mut World, ui: &UI, view: Rect) {
+    let over_ui = !view.contains(ui.cursor);
+    camera::frame(
+        world,
+        camera::CamInput {
+            over_ui,
+            enabled: true,
+        },
+    );
+}
+
+pub fn pick_object(world: &World) -> Option<uuid::Uuid> {
+    let s = world.resource::<EditorState>().ok()?;
+    let ray = world.resource::<CursorRay>().copied().ok()?;
+    pick::pick(world, &s.placed, &ray).map(|(i, _)| s.placed[i].def.id)
 }

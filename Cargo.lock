@@ -3234,6 +3234,7 @@ version = "0.1.0"
 dependencies = [
  "glam",
  "log",
+ "naga",
  "serde",
  "toml",
  "tungstengine",

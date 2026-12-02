@@ -158,6 +158,7 @@ struct Instance {
     shader: u32,
     mr: [f32; 2],
     uvt: [f32; 4],
+    emissive: [f32; 3],
 }
 
 #[repr(C)]
@@ -1473,7 +1474,7 @@ impl Gfx {
 
         let mesh_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 8 => Float32x4, 9 => Float32x2];
         let inst_attrs = wgpu::vertex_attr_array![
-            2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Uint32, 10 => Float32x2, 11 => Float32x4
+            2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Uint32, 10 => Float32x2, 11 => Float32x4, 12 => Float32x3
         ];
         let make = |cull: Option<wgpu::Face>, depth_write: bool, layer: usize, additive: bool| {
             let add = wgpu::BlendComponent {
@@ -1845,6 +1846,7 @@ impl Gfx {
                         item.uv_offset[0],
                         item.uv_offset[1],
                     ],
+                    emissive: item.emissive,
                 });
         }
 
@@ -2295,6 +2297,7 @@ impl Gfx {
                         item.uv_offset[0],
                         item.uv_offset[1],
                     ],
+                    emissive: item.emissive,
                 });
         }
         let outline_draws: Vec<(usize, usize, wgpu::Buffer, u32)> = outline_groups

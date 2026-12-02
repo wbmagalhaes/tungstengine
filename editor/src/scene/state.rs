@@ -95,6 +95,9 @@ pub struct EditorState {
     pub doc: DocKind,
     pub path: Option<PathBuf>,
     pub header: SceneHeader,
+    pub raw_header: toml::Table,
+    pub order: Vec<Uuid>,
+    pub grid_id: Option<Uuid>,
     pub placed: Vec<Placed>,
     pub reserved: Vec<GameObjDef>,
     pub selected: Option<usize>,
@@ -119,6 +122,10 @@ pub struct EditorState {
     pub expanded: HashSet<Vec<usize>>,
     pub menu: MenuState,
     pub modal: Option<Modal>,
+    pub history: Vec<Vec<GameObjDef>>,
+    pub snap: bool,
+    pub hidden: HashSet<(Uuid, Vec<usize>)>,
+    pub tree_follow: Option<Vec<usize>>,
 }
 
 pub fn default_grid() -> WalkGrid {
@@ -132,6 +139,9 @@ impl EditorState {
             doc: DocKind::Scene,
             path: None,
             header: SceneHeader::default(),
+            raw_header: toml::Table::new(),
+            order: Vec::new(),
+            grid_id: None,
             placed: Vec::new(),
             reserved: Vec::new(),
             selected: None,
@@ -156,6 +166,10 @@ impl EditorState {
             expanded: HashSet::new(),
             menu: MenuState::default(),
             modal: None,
+            history: Vec::new(),
+            snap: false,
+            hidden: HashSet::new(),
+            tree_follow: None,
         }
     }
 }

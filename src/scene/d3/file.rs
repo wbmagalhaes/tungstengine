@@ -27,7 +27,7 @@ impl Materials {
 
 pub fn load_materials(dir: &Path) -> Materials {
     let mut map = HashMap::new();
-    if let Ok(entries) = crate::assets::read_dir(dir) {
+    if let Ok(entries) = crate::assets::read_dir_all(dir) {
         for path in entries {
             if path.extension().and_then(|e| e.to_str()) != Some("toml") {
                 continue;
@@ -58,7 +58,7 @@ struct PostProfileFile {
 
 pub fn load_post_profiles(dir: &Path) -> PostProfiles {
     let mut map = HashMap::new();
-    if let Ok(entries) = crate::assets::read_dir(dir) {
+    if let Ok(entries) = crate::assets::read_dir_all(dir) {
         for path in entries {
             if path.extension().and_then(|e| e.to_str()) != Some("toml") {
                 continue;

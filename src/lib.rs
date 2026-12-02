@@ -34,12 +34,11 @@ pub mod save;
 #[cfg(feature = "scene")]
 pub mod scene;
 pub mod settings;
+pub mod sfx;
 pub mod sprites;
 pub mod storage;
 pub mod texture;
 pub mod tilemap;
-#[cfg(feature = "3d")]
-pub mod tools;
 pub mod ui;
 
 #[cfg(target_arch = "wasm32")]

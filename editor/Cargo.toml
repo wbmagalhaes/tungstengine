@@ -16,3 +16,6 @@ serde = { version = "1", features = ["derive"], optional = true }
 toml = { version = "0.8", optional = true }
 uuid = { version = "1.23.3", features = ["v4", "serde"], optional = true }
 winit = { version = "0.30.13", optional = true }
+
+[dev-dependencies]
+naga = { version = "29", features = ["glsl-in"] }

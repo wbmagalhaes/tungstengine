@@ -1,5 +1,9 @@
 #[cfg(feature = "scene")]
+pub mod anim;
+#[cfg(feature = "scene")]
 pub mod scene;
+#[cfg(feature = "scene")]
+pub mod tools;
 pub mod shell;
 
 pub use shell::{EditorModule, EditorShell};

@@ -1,5 +1,6 @@
 #[cfg(feature = "3d")]
 mod cutscene;
+mod curve;
 #[cfg(feature = "3d")]
 mod dolly;
 mod ease;
@@ -8,13 +9,16 @@ mod frames;
 mod skeletal;
 #[cfg(feature = "3d")]
 mod tween;
+mod tunable;
 
 #[cfg(feature = "3d")]
 pub use cutscene::{Beat, Cutscene, Move, cutscene_update};
 #[cfg(feature = "3d")]
 pub use dolly::{Bezier, Dolly, Shot, dolly_update};
+pub use curve::{Curve, Key, MAX_KEYS};
 pub use ease::{Ease, Lerp, Tween};
 pub use frames::frame_at;
+pub use tunable::{Binding, PREVIEW_KEY, Param, Tunable, Tunables, tunables_hot_reload};
 #[cfg(feature = "3d")]
 pub use skeletal::{Animator, Clip, Joint, JointAnim, Skeleton, animator_update};
 #[cfg(feature = "3d")]
@@ -26,5 +30,5 @@ pub mod prelude {
         Animation, Animator, Beat, Bezier, Cutscene, Dolly, Move, OnFinish, Shot, Skeleton,
         animate, animator_update, cutscene_update, dolly_update,
     };
-    pub use super::{Ease, Lerp, Tween, frame_at};
+    pub use super::{Curve, Ease, Lerp, Tween, Tunable, Tunables, frame_at};
 }

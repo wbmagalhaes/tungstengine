@@ -263,7 +263,7 @@ fn modal(world: &mut World, ui: &mut UI, inp: &FrameInput, op: Op) {
         "{} {} | LMB/Enter: confirm | Esc/RMB: cancel",
         op.tool.label(),
         if axes.is_empty() {
-            "livre".into()
+            "free".into()
         } else {
             axes
         }

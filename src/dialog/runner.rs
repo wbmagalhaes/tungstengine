@@ -65,7 +65,7 @@ impl YarnRunner {
     pub fn from_dir(dir: &Path) -> Option<Self> {
         let mut compiler = YarnCompiler::new();
         let mut any = false;
-        for path in crate::assets::read_dir(dir).ok()? {
+        for path in crate::assets::read_dir_all(dir).ok()? {
             if path.extension().and_then(|e| e.to_str()) == Some("yarn") {
                 let Ok(source) = crate::assets::read_to_string(&path) else {
                     log::error!("yarn `{}`: failed to read", path.display());

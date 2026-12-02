@@ -1,6 +1,6 @@
 use glam::{EulerRot, Quat, Vec3};
 
-use crate::animation::Ease;
+use crate::animation::{Curve, Ease};
 use crate::ecs::prelude::*;
 use crate::render::d3::Camera;
 
@@ -38,7 +38,7 @@ pub struct Shot {
     pub fov: (f32, f32),
     pub roll: (f32, f32),
     pub duration: f32,
-    pub ease: Ease,
+    pub curve: Curve,
 }
 
 impl Shot {
@@ -49,7 +49,7 @@ impl Shot {
             fov: (std::f32::consts::FRAC_PI_4, std::f32::consts::FRAC_PI_4),
             roll: (0.0, 0.0),
             duration,
-            ease: Ease::InOutQuad,
+            curve: Curve::Ease(Ease::InOutQuad),
         }
     }
 
@@ -64,12 +64,17 @@ impl Shot {
     }
 
     pub fn ease(mut self, ease: Ease) -> Self {
-        self.ease = ease;
+        self.curve = Curve::Ease(ease);
+        self
+    }
+
+    pub fn curve(mut self, curve: Curve) -> Self {
+        self.curve = curve;
         self
     }
 
     pub fn pose(&self, t: f32) -> (Vec3, Quat, f32) {
-        let k = self.ease.apply(t.clamp(0.0, 1.0));
+        let k = self.curve.eval(t.clamp(0.0, 1.0));
         let at = self.path.at(k);
         let target = self.look.at(k);
         let dir = (target - at).try_normalize().unwrap_or(Vec3::NEG_Z);
@@ -143,15 +148,32 @@ impl Dolly {
     }
 
     pub fn darkness(&self) -> f32 {
-        let Some(shot) = self.current() else {
-            return 0.0;
-        };
+        self.cut_phase()
+            .map_or(0.0, |p| (1.0 - (p - 0.5).abs() * 2.0).clamp(0.0, 1.0))
+    }
+
+    pub fn cut_phase(&self) -> Option<f32> {
+        let shot = self.current()?;
         if self.fade <= 0.0 {
-            return 0.0;
+            return None;
         }
         let into = self.time / self.fade;
         let out = (shot.duration - self.time) / self.fade;
-        (1.0 - into.min(out)).clamp(0.0, 1.0)
+        if out < 1.0 && out <= into {
+            Some(0.5 * (1.0 - out.max(0.0)))
+        } else if into < 1.0 {
+            Some(0.5 + 0.5 * into.max(0.0))
+        } else {
+            None
+        }
+    }
+
+    pub fn cut(&mut self) {
+        let fade = self.fade;
+        if let Some(shot) = self.current() {
+            self.time = (shot.duration - fade * 1.5).max(0.0);
+        }
+        self.paused = false;
     }
 
     pub fn pose(&self) -> Option<(Vec3, Quat, f32)> {
@@ -219,5 +241,22 @@ mod tests {
         d.time = 0.0;
         d.advance(5.0);
         assert!(d.finished());
+    }
+
+    #[test]
+    fn cut_phase_crosses_the_cut_at_half() {
+        let s = Shot::new(Bezier::still(Vec3::ZERO), Bezier::still(Vec3::NEG_Z), 2.0);
+        let mut d = Dolly::new(vec![s, s]).fade(0.5);
+        d.advance(1.0);
+        assert_eq!(d.cut_phase(), None);
+        d.advance(0.75);
+        assert!((d.cut_phase().unwrap() - 0.25).abs() < 1e-4);
+        assert!((d.darkness() - 0.5).abs() < 1e-4);
+        d.advance(0.5);
+        assert!((d.cut_phase().unwrap() - 0.75).abs() < 1e-4);
+        d.cut();
+        assert!(d.cut_phase().is_none());
+        d.advance(0.5);
+        assert!(d.cut_phase().is_some());
     }
 }

@@ -845,6 +845,20 @@ impl UI {
         state.offset
     }
 
+    pub fn scroll_offset(&self, id: impl std::hash::Hash) -> (f32, f32) {
+        self.scroll_views
+            .get(&key_hash(id))
+            .map(|s| s.offset)
+            .unwrap_or_default()
+    }
+
+    pub fn set_scroll_offset(&mut self, id: impl std::hash::Hash, offset: (f32, f32)) {
+        let key = key_hash(id);
+        let mut state = self.scroll_views.get(&key).copied().unwrap_or_default();
+        state.offset = offset;
+        self.scroll_views.insert(key, state);
+    }
+
     pub fn time(&self) -> f32 {
         self.time
     }
