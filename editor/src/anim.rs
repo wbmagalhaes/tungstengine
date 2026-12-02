@@ -32,7 +32,7 @@ const CANVAS_H: f32 = 230.0;
 const PRESET_COLS: usize = 3;
 const PICKER_H: f32 = 170.0;
 const SEARCH_ID: u64 = 7301;
-const Z: f32 = -1.0;
+const Z: f32 = 20.0;
 const FRAME_STEP: f32 = 1.0 / 60.0;
 const COARSE_STEP: f32 = 0.1;
 const SPEED_MIN: f32 = 0.25;
@@ -1124,7 +1124,7 @@ pub fn frame(world: &mut World, ui: &mut UI) {
                     }
                     let keys = curve.key_list();
                     let removable = selected.is_some_and(|i| i > 0 && i + 1 < keys.len());
-                    let [b1, b2, b3] = n.split(ROW, [1.0, 1.0, 1.0]);
+                    let [b1, b2, b3] = n.next(ROW).split_h::<3>(GAP);
                     for (r, label, id, on, op) in [
                         (b1, "Remove point", "anim-remove", removable, Edit::RemovePoint),
                         (b2, "Smooth point", "anim-smooth", selected.is_some(), Edit::SmoothPoint),
@@ -1149,7 +1149,7 @@ pub fn frame(world: &mut World, ui: &mut UI) {
                         .readout(&shown)
                         .render(n.ui());
                 }
-                let [b2, b3, b4] = n.split(ROW, [1.0, 1.0, 1.0]);
+                let [b2, b3, b4] = n.next(ROW).split_h::<3>(GAP);
                 for (r, label, id, on, op) in [
                     (b2, "Save", "anim-save", !is_saved, Edit::Save),
                     (b3, "Revert", "anim-revert", !is_saved, Edit::Revert),

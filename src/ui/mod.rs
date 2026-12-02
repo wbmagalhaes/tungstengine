@@ -46,5 +46,6 @@ pub use widget::{
 };
 pub use widget::{
     ContextMenu, ContextState, CurveEdit, CurveEditor, Dialog, DialogEvent, DirRow, DirTree,
-    DirTreeState, FileLabel, MenuItem, Toasts, Waveform, dir_rows, peak_db, fit_label, scan as scan_dir,
+    DirTreeState, FileLabel, MenuItem, Toasts, Waveform, dir_rows, fit_label, peak_db,
+    scan as scan_dir,
 };

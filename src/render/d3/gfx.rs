@@ -204,7 +204,7 @@ const FACE_MODES: usize = 3;
 const DEPTH_LAYERS: usize = 5;
 const OVERLAY_LAYER: usize = 4;
 const DEPTH_BIAS_CONSTANT: i32 = 64;
-const DEPTH_BIAS_SLOPE: f32 = 8.0;
+pub const DEPTH_BIAS_SLOPE: f32 = 8.0;
 
 impl ShaderProgram {
     fn pipeline(

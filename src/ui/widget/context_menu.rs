@@ -16,7 +16,7 @@ const POP: f32 = 0.96;
 const DEFAULT_Z: f32 = 200.0;
 const ROW_HOVER: Transition = Transition::new(0.05, Ease::OutQuad).exit(0.14, Ease::OutCubic);
 
-#[derive(Default)]
+#[derive(Default, Clone, Debug)]
 pub struct ContextState {
     pub open: bool,
     at: (f32, f32),

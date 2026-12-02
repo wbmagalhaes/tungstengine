@@ -8,8 +8,8 @@ use crate::animation::{Animation, Ease, OnFinish};
 use crate::color::Color;
 use crate::nav::WalkGrid;
 use crate::render::d3::{
-    Camera, Faces, Lighting, Material, MeshRegistry, Outline, ParamSpec, RenderSlot, Shader,
-    ShaderRegistry,
+    Camera, DepthLayer, Faces, Lighting, Material, MeshRegistry, Outline, ParamSpec, RenderSlot,
+    Shader, ShaderRegistry,
 };
 
 use super::super::def::*;
@@ -102,6 +102,8 @@ pub struct RendererDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub faces: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub params: Option<BTreeMap<String, ParamSpec>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub materials: Vec<MaterialDef>,
@@ -119,6 +121,8 @@ pub struct MaterialDef {
     pub shader: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub faces: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metallic: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -147,6 +151,7 @@ impl MaterialDef {
             color: self.color.clone().or(base.color),
             shader: self.shader.clone().or(base.shader),
             faces: self.faces.clone().or(base.faces),
+            layer: self.layer.clone().or(base.layer),
             metallic: self.metallic.or(base.metallic),
             roughness: self.roughness.or(base.roughness),
             uv_offset: self.uv_offset.or(base.uv_offset),
@@ -181,7 +186,11 @@ impl MaterialDef {
             uv_offset: def.uv_offset.unwrap_or(base.uv_offset),
             uv_scale: def.uv_scale.unwrap_or(base.uv_scale),
             params,
-            layer: base.layer,
+            layer: def
+                .layer
+                .as_deref()
+                .and_then(DepthLayer::from_name)
+                .unwrap_or(base.layer),
             blend: base.blend,
             emissive: base.emissive,
         }
@@ -205,6 +214,7 @@ impl RendererDef {
             color: None,
             shader: None,
             faces: None,
+            layer: None,
             params: None,
             materials: Vec::new(),
         }
@@ -222,6 +232,7 @@ impl RendererDef {
             color: self.color.clone(),
             shader: self.shader.clone(),
             faces: self.faces.clone(),
+            layer: self.layer.clone(),
             metallic: None,
             roughness: None,
             uv_offset: None,

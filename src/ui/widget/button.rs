@@ -135,7 +135,12 @@ impl Widget for Button<'_> {
         let (radius, size, edge) = (look.border_radius, look.border_size, look.border_color);
 
         let first_draw = ui.draws.len();
-        let rect = self.rect.with_z(style.z);
+        let z = match self.style.z {
+            Some(z) => z,
+            None if self.rect.z != 0.0 => self.rect.z,
+            None => style.z,
+        };
+        let rect = self.rect.with_z(z);
         let outer = Rect::new(
             rect.x - size,
             rect.y - size,
@@ -273,6 +278,23 @@ mod tests {
                 ..Default::default()
             },
         );
+    }
+
+    #[test]
+    fn button_over_a_panel_draws_and_clicks_at_its_rect_z() {
+        let mut ui = UI::new();
+        let panel = Rect::new(0.0, 0.0, 400.0, 300.0).with_z(20.0);
+        let r = Rect::new(10.0, 10.0, 100.0, 40.0).with_z(20.1);
+        let mut clicked = false;
+        for released in [false, true, true] {
+            frame(&mut ui, (20.0, 20.0), false, released);
+            ui.fill(panel, crate::color::Color::BLACK);
+            ui.block_pointer(panel);
+            let start = ui.draws.len();
+            clicked = ui.add(Button::new(r, "ok").id("over")).clicked();
+            assert!(ui.draws[start..].iter().all(|d| d.z >= panel.z));
+        }
+        assert!(clicked);
     }
 
     #[test]

@@ -1,10 +1,12 @@
 use crate::animation::{Curve, Key, MAX_KEYS};
 use crate::ui::immediate::UI;
 use crate::ui::rect::Rect;
-use crate::ui::widget::Widget;
+use crate::ui::widget::{ContextMenu, ContextState, MenuItem, Widget};
 
 const POINT: f32 = 5.0;
-const HIT: f32 = 9.0;
+const HIT: f32 = 8.0;
+const CLICK_SLOP: f32 = 4.0;
+const MENU: [&str; 4] = ["Delete", "Smooth", "Linear", "Flat"];
 const HANDLE_PX: f32 = 42.0;
 const SEGMENTS: usize = 96;
 const RULER: f32 = 18.0;
@@ -22,6 +24,57 @@ pub struct CurveEdit {
     pub selected: Option<usize>,
     grab: Option<Grab>,
     frozen: Option<(f32, f32)>,
+    press: Option<(f32, f32)>,
+    menu: ContextState,
+    menu_key: Option<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum PointOp {
+    Delete,
+    Smooth,
+    Linear,
+    Flat,
+}
+
+pub fn edit_point(curve: &mut Curve, i: usize, op: PointOp) -> bool {
+    let mut keys = curve.key_list();
+    let n = keys.len();
+    if i >= n {
+        return false;
+    }
+    let prev = (i > 0).then(|| keys[i - 1]);
+    let next = (i + 1 < n).then(|| keys[i + 1]);
+    let k = keys[i];
+    let toward = |a: Key, b: Key| (b.v - a.v) / (b.t - a.t).max(1e-4);
+    match op {
+        PointOp::Delete => {
+            if prev.is_none() || next.is_none() {
+                return false;
+            }
+            keys.remove(i);
+        }
+        PointOp::Smooth => {
+            let slope = match (prev, next) {
+                (Some(p), Some(q)) => toward(p, q),
+                (None, Some(q)) => toward(k, q),
+                (Some(p), None) => toward(p, k),
+                (None, None) => 0.0,
+            };
+            keys[i].tin = slope;
+            keys[i].tout = slope;
+        }
+        PointOp::Linear => {
+            keys[i].tin = prev.map_or(0.0, |p| toward(p, k));
+            keys[i].tout = next.map_or(0.0, |q| toward(k, q));
+        }
+        PointOp::Flat => {
+            keys[i].tin = 0.0;
+            keys[i].tout = 0.0;
+        }
+    }
+    *curve = Curve::keys(&keys);
+    true
 }
 
 impl CurveEdit {
@@ -238,6 +291,11 @@ fn draw(
                 }
             }
         }
+        if selected == Some(i) {
+            let ring = POINT * 1.8;
+            let rr = Rect::new(at.0 - ring, at.1 - ring, ring * 2.0, ring * 2.0);
+            ui.fill_bordered(rr.with_z(z + 0.055), th.selected.with_alpha(0.25), ring, 1.5, th.selected);
+        }
         let color = if selected == Some(i) {
             th.selected
         } else {
@@ -271,32 +329,47 @@ impl Widget for CurveEditor<'_> {
         let canvas = Canvas { rect: area, lo, hi };
         let cursor = ui.cursor;
         let before = *curve;
-        if ui.pointer_down() && ruler.contains(cursor) {
+        let menu_was_open = state.menu.open;
+        if menu_was_open {
+            let items = MENU.map(MenuItem::new);
+            let picked = ui.add(ContextMenu::new(&mut state.menu, &items, ("curve-menu", rect.x as i32, rect.y as i32)));
+            if let (Some(p), Some(i)) = (picked, state.menu_key) {
+                let op = [PointOp::Delete, PointOp::Smooth, PointOp::Linear, PointOp::Flat][p];
+                if edit_point(curve, i, op) && op == PointOp::Delete {
+                    state.selected = None;
+                }
+            }
+            if !state.menu.open {
+                state.menu_key = None;
+            }
+        }
+        let busy = menu_was_open;
+        if !busy && ui.pointer_edge() && ruler.contains(cursor) {
             state.grab = Some(Grab::Head);
-        } else if ui.pointer_down() && area.contains(cursor) {
-            if matches!(curve, Curve::Ease(_)) {
-                *curve = curve.baked();
-            }
-            let mut keys = curve.key_list();
+        } else if !busy && ui.pointer_edge() && area.contains(cursor) {
+            let keys = curve.key_list();
             state.grab = pick(&canvas, &keys, state.selected, cursor);
-            if state.grab.is_none() && keys.len() < MAX_KEYS {
-                let (t, v) = canvas.value_at(cursor);
-                let t = t.clamp(0.01, 0.99);
-                let slope =
-                    (curve.eval((t + 1e-3).min(1.0)) - curve.eval((t - 1e-3).max(0.0))) / 2e-3;
-                keys.push(Key::smooth(t, v, slope));
-                *curve = Curve::keys(&keys);
-                keys = curve.key_list();
-                state.grab = keys
-                    .iter()
-                    .position(|k| (k.t - t).abs() < 1e-6)
-                    .map(Grab::Key);
+            match state.grab {
+                Some(Grab::Key(i) | Grab::In(i) | Grab::Out(i)) => {
+                    if matches!(curve, Curve::Ease(_)) {
+                        *curve = curve.baked();
+                    }
+                    state.selected = Some(i);
+                    state.frozen = Some((lo, hi));
+                }
+                _ => state.press = Some(cursor),
             }
-            state.selected = match state.grab {
-                Some(Grab::Key(i) | Grab::In(i) | Grab::Out(i)) => Some(i),
-                _ => state.selected,
-            };
-            state.frozen = Some((lo, hi));
+        }
+        if !busy && ui.pointer_right() && area.contains(cursor) {
+            let keys = curve.key_list();
+            if let Some(Grab::Key(i)) = pick(&canvas, &keys, None, cursor) {
+                if matches!(curve, Curve::Ease(_)) {
+                    *curve = curve.baked();
+                }
+                state.selected = Some(i);
+                state.menu_key = Some(i);
+                state.menu.open_at(cursor);
+            }
         }
         if let Some(g) = state.grab {
             if !ui.pressed {
@@ -313,6 +386,43 @@ impl Widget for CurveEditor<'_> {
                     *curve = Curve::keys(&keys);
                 }
             }
+        }
+        if let Some(p) = state.press {
+            let moved = (cursor.0 - p.0).hypot(cursor.1 - p.1) > CLICK_SLOP;
+            if moved {
+                state.press = None;
+            } else if ui.clicked {
+                state.press = None;
+                if matches!(curve, Curve::Ease(_)) {
+                    *curve = curve.baked();
+                }
+                let mut keys = curve.key_list();
+                if keys.len() < MAX_KEYS {
+                    let (t, v) = canvas.value_at(p);
+                    let t = t.clamp(0.01, 0.99);
+                    let slope =
+                        (curve.eval((t + 1e-3).min(1.0)) - curve.eval((t - 1e-3).max(0.0))) / 2e-3;
+                    keys.push(Key::smooth(t, v, slope));
+                    *curve = Curve::keys(&keys);
+                    state.selected = curve
+                        .key_list()
+                        .iter()
+                        .position(|k| (k.t - t).abs() < 1e-6);
+                }
+            } else if !ui.pressed {
+                state.press = None;
+            }
+        }
+        let typing = ui.has_focus();
+        let edit = ui.edit_input();
+        let edit = &edit;
+        if !typing
+            && state.grab.is_none()
+            && (edit.delete || edit.backspace)
+            && let Some(i) = state.selected
+            && edit_point(curve, i, PointOp::Delete)
+        {
+            state.selected = None;
         }
         ui.block_pointer(rect);
         draw(ui, &canvas, ruler, curve, state.selected, *head);
@@ -366,62 +476,97 @@ mod tests {
         ui.finish();
     }
 
+    fn three_keys() -> Curve {
+        Curve::keys(&[
+            Key::smooth(0.0, 0.0, 1.0),
+            Key::smooth(0.5, 0.5, 1.0),
+            Key::smooth(1.0, 1.0, 1.0),
+        ])
+    }
+
+    fn pixel_of(curve: &Curve, state: &CurveEdit, i: usize) -> (f32, f32) {
+        let (lo, hi) = state.frozen.unwrap_or_else(|| range_of(curve));
+        let canvas = Canvas {
+            rect: Rect::new(0.0, 0.0, 400.0, 200.0),
+            lo,
+            hi,
+        };
+        let k = curve.key_list()[i];
+        canvas.to_px(k.t, k.v)
+    }
+
     #[test]
-    fn clicking_turns_a_preset_into_points_and_the_ruler_scrubs() {
+    fn dragging_a_point_follows_the_cursor_exactly() {
+        let mut curve = three_keys();
+        let mut state = CurveEdit::default();
+        let mut head = 0.0;
+        let mut ui = UI::new();
+        let start = pixel_of(&curve, &state, 1);
+        frame(&mut ui, &mut curve, &mut state, &mut head, start, true, true);
+        let goal = (300.0, 30.0);
+        for step in 1..=8 {
+            let k = step as f32 / 8.0;
+            let at = (start.0 + (goal.0 - start.0) * k, start.1 + (goal.1 - start.1) * k);
+            frame(&mut ui, &mut curve, &mut state, &mut head, at, false, true);
+            let p = pixel_of(&curve, &state, 1);
+            assert!((p.0 - at.0).abs() < 0.01 && (p.1 - at.1).abs() < 0.01, "{p:?} {at:?}");
+        }
+        let pointer = crate::input::Pointer {
+            pos: goal,
+            released: true,
+            ..Default::default()
+        };
+        ui.begin(800.0, 600.0, 0.016, pointer);
+        ui.add(CurveEditor::new(Rect::new(0.0, 0.0, 400.0, 218.0), &mut curve, &mut state, &mut head));
+        assert_eq!(curve.key_list().len(), 3);
+    }
+
+    fn click(ui: &mut UI, curve: &mut Curve, state: &mut CurveEdit, head: &mut f32, at: (f32, f32)) {
+        frame(ui, curve, state, head, at, true, true);
+        let pointer = crate::input::Pointer {
+            pos: at,
+            released: true,
+            ..Default::default()
+        };
+        ui.begin(800.0, 600.0, 0.016, pointer);
+        ui.add(CurveEditor::new(Rect::new(0.0, 0.0, 400.0, 218.0), curve, state, head));
+        ui.finish();
+    }
+
+    #[test]
+    fn clicking_empty_canvas_adds_exactly_one_point_and_delete_removes_it() {
+        let mut curve = three_keys();
+        let mut state = CurveEdit::default();
+        let mut head = 0.0;
+        let mut ui = UI::new();
+        click(&mut ui, &mut curve, &mut state, &mut head, (100.0, 20.0));
+        assert_eq!(curve.key_list().len(), 4);
+        let added = state.selected.expect("new point selected");
+        assert!(added > 0 && added < 3);
+        ui.begin(800.0, 600.0, 0.016, crate::input::Pointer::default());
+        ui.set_edit(crate::ui::EditInput {
+            delete: true,
+            ..Default::default()
+        });
+        ui.add(CurveEditor::new(Rect::new(0.0, 0.0, 400.0, 218.0), &mut curve, &mut state, &mut head));
+        assert_eq!(curve.key_list().len(), 3);
+        assert!(!edit_point(&mut curve, 0, PointOp::Delete));
+        assert_eq!(curve.key_list().len(), 3);
+    }
+
+    #[test]
+    fn dragging_on_empty_canvas_adds_nothing_and_the_ruler_scrubs() {
         let mut curve = Curve::default();
         let mut state = CurveEdit::default();
         let mut head = 0.0;
-        let mid = (200.0, 100.0);
-        frame(
-            &mut UI::new(),
-            &mut curve,
-            &mut state,
-            &mut head,
-            mid,
-            false,
-            false,
-        );
         let mut ui = UI::new();
-        frame(&mut ui, &mut curve, &mut state, &mut head, mid, true, true);
-        frame(
-            &mut ui,
-            &mut curve,
-            &mut state,
-            &mut head,
-            (200.0, 40.0),
-            false,
-            true,
-        );
-        frame(
-            &mut ui,
-            &mut curve,
-            &mut state,
-            &mut head,
-            (200.0, 40.0),
-            false,
-            false,
-        );
-        assert!(matches!(curve, Curve::Keys { .. }));
-        assert!(curve.eval(0.5) > 0.6, "{}", curve.eval(0.5));
-        frame(
-            &mut ui,
-            &mut curve,
-            &mut state,
-            &mut head,
-            (300.0, 210.0),
-            true,
-            true,
-        );
+        frame(&mut ui, &mut curve, &mut state, &mut head, (200.0, 100.0), true, true);
+        frame(&mut ui, &mut curve, &mut state, &mut head, (200.0, 40.0), false, true);
+        frame(&mut ui, &mut curve, &mut state, &mut head, (200.0, 40.0), false, false);
+        assert!(matches!(curve, Curve::Ease(_)));
+        frame(&mut ui, &mut curve, &mut state, &mut head, (300.0, 210.0), true, true);
         assert!(state.scrubbing());
-        frame(
-            &mut ui,
-            &mut curve,
-            &mut state,
-            &mut head,
-            (100.0, 210.0),
-            false,
-            true,
-        );
+        frame(&mut ui, &mut curve, &mut state, &mut head, (100.0, 210.0), false, true);
         assert!((head - 0.25).abs() < 0.01, "{head}");
     }
 }

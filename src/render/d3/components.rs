@@ -82,6 +82,20 @@ impl DepthLayer {
     pub fn index(self) -> usize {
         self as usize
     }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            DepthLayer::Behind => "behind",
+            DepthLayer::Normal => "normal",
+            DepthLayer::Front => "front",
+            DepthLayer::Top => "top",
+            DepthLayer::Overlay => "overlay",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<DepthLayer> {
+        DepthLayer::ALL.into_iter().find(|l| l.name() == name)
+    }
 }
 
 #[derive(Clone, Copy)]

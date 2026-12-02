@@ -132,6 +132,8 @@ pub struct UI {
     scope: u64,
     repeated_labels: std::collections::HashSet<u64>,
     pub record_texts: bool,
+    pub record_hits: bool,
+    pub hits: Vec<(u64, Rect)>,
     pub particles: Particles,
     pub draws: Vec<DrawRect>,
     pub texts: Vec<TextRec>,
@@ -141,6 +143,7 @@ pub struct UI {
     pub clicked: bool,
     pub pressed: bool,
     down: bool,
+    right: bool,
     wheel: f32,
     scroll_views: IdMap<ScrollState>,
     repeats: IdMap<(f32, f32)>,
@@ -274,6 +277,7 @@ impl UI {
     pub fn begin(&mut self, w: f32, h: f32, dt: f32, cursor: Pointer) {
         self.draws.clear();
         self.texts.clear();
+        self.hits.clear();
         self.width = w;
         self.height = h;
         self.dt = dt;
@@ -294,6 +298,7 @@ impl UI {
         self.clicked = cursor.released;
         self.pressed = cursor.held;
         self.down = cursor.pressed;
+        self.right = cursor.right;
         self.wheel = cursor.wheel;
         self.particles.advance(dt);
         self.draw_particles();
@@ -2066,6 +2071,9 @@ impl UI {
     }
 
     fn interact_with(&mut self, rect: Rect, id: u64, curve: Transition) -> Response {
+        if self.record_hits {
+            self.hits.push((id, rect));
+        }
         let hover = self.pointer_over(rect);
         let (entered, exited) = self.hover_edges(id, hover);
         let t = self.transition((id, "hover"), if hover { 1.0 } else { 0.0 }, curve);
@@ -2142,6 +2150,10 @@ impl UI {
 
     pub fn pointer_edge(&self) -> bool {
         self.down
+    }
+
+    pub fn pointer_right(&self) -> bool {
+        self.right
     }
 
     pub fn pointer_down(&self) -> bool {
