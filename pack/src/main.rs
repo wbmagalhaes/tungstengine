@@ -9,6 +9,8 @@ struct Manifest {
     assets: String,
     #[serde(default)]
     bundle: Vec<Bundle>,
+    #[serde(default)]
+    exclude: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -129,6 +131,7 @@ fn run(game: &Path, out: &Path) -> Result<(), String> {
     let mut files = Vec::new();
     walk(game, &game.join(&manifest.assets), &mut files)
         .map_err(|e| format!("{}: {e}", manifest.assets))?;
+    files.retain(|f| !manifest.exclude.iter().any(|p| matches(p, f)));
     files.sort();
 
     let mut groups: Vec<Vec<String>> = vec![Vec::new(); manifest.bundle.len()];
