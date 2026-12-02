@@ -256,6 +256,17 @@ impl World {
         self.free.push(e.id);
     }
 
+    pub fn entities(&self) -> Vec<Entity> {
+        let free: std::collections::HashSet<u32> = self.free.iter().copied().collect();
+        (0..self.generations.len() as u32)
+            .filter(|id| !free.contains(id))
+            .map(|id| Entity {
+                id,
+                generation: self.generations[id as usize],
+            })
+            .collect()
+    }
+
     pub fn is_alive(&self, e: Entity) -> bool {
         (e.id as usize) < self.generations.len() && self.generations[e.id as usize] == e.generation
     }

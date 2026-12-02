@@ -108,6 +108,7 @@ pub enum LineIcon {
     Stop,
     StepBack,
     StepForward,
+    PlayOnce,
     Loop,
 }
 
@@ -1398,6 +1399,22 @@ impl UI {
                     color,
                     z,
                 );
+            }
+            LineIcon::PlayOnce => {
+                let top = y - h;
+                let tip = y - h * 0.15;
+                self.quad_z(
+                    [
+                        (x - h * 0.6, top),
+                        (x + h * 0.8, (top + tip + h * 0.85) * 0.5),
+                        (x - h * 0.6, tip + h * 0.85),
+                        (x - h * 0.6, tip + h * 0.85),
+                    ],
+                    color,
+                    z,
+                );
+                let bar = Rect::new(x - h * 0.8, y + h * 0.75, size * 0.8, width).with_z(z);
+                self.fill(bar, color);
             }
             LineIcon::Pause => {
                 let bar = size * 0.3;

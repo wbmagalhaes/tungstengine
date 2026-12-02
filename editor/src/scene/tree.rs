@@ -294,7 +294,14 @@ pub fn sync_hidden(world: &mut World) {
             })
         })
         .collect();
-    let mut hide = Vec::new();
+    let mut hide: Vec<Entity> = if s.backdrop_hidden {
+        world
+            .query::<(&super::Backdrop,)>()
+            .map(|(e, _)| e)
+            .collect()
+    } else {
+        Vec::new()
+    };
     for n in &nodes {
         if let Some(e) = node::entity(world, n) {
             hide.extend(subtree(world, e));

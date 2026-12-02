@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use tungstengine::animation::{Bezier, Curve, Ease, Shot, Tunable, Tunables};
+use tungstengine::animation::{Bezier, Curve, Ease, Shot, Tunable, Tunables, Wrap};
 use tungstengine::color::Color;
 use tungstengine::ecs::Children;
 use tungstengine::ecs::prelude::*;
@@ -14,7 +14,7 @@ use tungstengine::render::d3::{
 };
 use tungstengine::scene::{self, GameObjDef};
 use tungstengine::ui::prelude::*;
-use tungstengine::ui::{Icon, IconButton, LineIcon};
+use tungstengine::ui::{Icon, IconButton, LineIcon, NumberEdit, NumberField};
 
 use tungstengine::ui::{
     CurveEdit, CurveEditor, DirTree, DirTreeState, ScrollView, Slider, Tabs, TextInput, fit_label,
@@ -35,11 +35,13 @@ const SEARCH_ID: u64 = 7301;
 const Z: f32 = 20.0;
 const FRAME_STEP: f32 = 1.0 / 60.0;
 const COARSE_STEP: f32 = 0.1;
-const SPEED_MIN: f32 = 0.25;
+const SPEED_MIN: f32 = 0.1;
 const SPEED_MAX: f32 = 2.0;
-const SPEED_STEP: f32 = 0.25;
+const SPEED_STEP: f32 = 0.05;
 const ICON_W: f32 = 36.0;
 const SPEED_W: f32 = 220.0;
+const DURATION_W: f32 = 80.0;
+const WRAP_W: f32 = 180.0;
 const STAGE: Vec3 = Vec3::new(0.0, -1000.0, 0.0);
 const ORBIT_SENS: f32 = 0.008;
 const START_YAW: f32 = 0.6;
@@ -303,6 +305,7 @@ pub struct AnimEditor {
     edit: CurveEdit,
     time: f32,
     playing: bool,
+    once: bool,
     looping: bool,
     speed: f32,
     status: Option<String>,
@@ -311,6 +314,7 @@ pub struct AnimEditor {
     list: DirTreeState,
     picker: DirTreeState,
     side_scroll: (f32, f32),
+    duration_edit: NumberEdit,
     stage: Option<(String, Option<Stage>)>,
     yaw: f32,
     pitch: f32,
@@ -326,6 +330,7 @@ impl Default for AnimEditor {
             edit: CurveEdit::default(),
             time: 0.0,
             playing: true,
+            once: false,
             looping: true,
             speed: 1.0,
             status: None,
@@ -334,6 +339,7 @@ impl Default for AnimEditor {
             list: DirTreeState::default(),
             picker: DirTreeState::default(),
             side_scroll: (0.0, 0.0),
+            duration_edit: NumberEdit::default(),
             stage: None,
             yaw: START_YAW,
             pitch: START_PITCH,
@@ -779,25 +785,44 @@ enum Edit {
     Stop,
     Step(f32),
     Loop,
+    PlayOnce,
+    Wrap(Wrap),
+    WholeCurve,
     Speed(f32),
+    Duration(f32),
     Save,
     Revert,
     Default,
     Picking,
 }
 
-#[allow(clippy::too_many_arguments)]
+struct Transport {
+    playing: bool,
+    looping: bool,
+    time: f32,
+    seconds: f32,
+    range: (f32, f32),
+    editable: bool,
+    frame_step: f32,
+}
+
 fn transport(
     ui: &mut UI,
     a: &Areas,
-    playing: bool,
-    looping: bool,
+    t: Transport,
     speed: &mut f32,
-    time: f32,
-    seconds: f32,
-    frame_step: f32,
+    duration_edit: &mut NumberEdit,
     edits: &mut Vec<Edit>,
 ) {
+    let Transport {
+        playing,
+        looping,
+        time,
+        seconds,
+        range,
+        editable,
+        frame_step,
+    } = t;
     let r = a.transport;
     let play = if playing {
         LineIcon::Pause
@@ -812,6 +837,7 @@ fn transport(
             Edit::Step(-frame_step),
         ),
         (play, "anim-play", Edit::Play),
+        (LineIcon::PlayOnce, "anim-play-once", Edit::PlayOnce),
         (
             LineIcon::StepForward,
             "anim-step-fwd",
@@ -826,17 +852,27 @@ fn transport(
         }
         x += ICON_W + GAP;
     }
-    let readout = format!("{:.2} s / {:.2} s", time * seconds, seconds);
     let font = ui.theme.font_size;
     let label = ui.theme.label;
-    ui.label(
-        x + GAP,
-        r.y + (r.h - font) / 2.0,
-        &readout,
-        label,
-        font,
-        Z + 0.1,
-    );
+    let ty = r.y + (r.h - font) / 2.0;
+    let now = format!("{:.2} s /", time * seconds);
+    ui.label(x + GAP, ty, &now, label, font, Z + 0.1);
+    let fx = x + GAP * 2.0 + ui.text_width(font, &now);
+    if editable {
+        let field = Rect::new(fx, r.y, DURATION_W, r.h).with_z(Z + 0.1);
+        let mut value = seconds;
+        if ui.add(
+            NumberField::new(field, "anim-duration", &mut value, duration_edit)
+                .range(range.0, range.1)
+                .per_px(0.01),
+        ) {
+            edits.push(Edit::Duration(value));
+        }
+        ui.label(fx + DURATION_W + GAP, ty, "s", label, font, Z + 0.1);
+    } else {
+        let text = format!("{seconds:.2} s");
+        ui.label(fx, ty, &text, label, font, Z + 0.1);
+    }
     let mut right = r.x + r.w - SPEED_W;
     let speed_rect = Rect::new(right, r.y, SPEED_W, r.h).with_z(Z + 0.1);
     let mut value = *speed;
@@ -877,7 +913,7 @@ fn apply_point_edit(curve: &mut Curve, edit: &mut CurveEdit, op: &Edit) {
     match (op, edit.selected) {
         (Edit::RemovePoint, Some(i)) if i > 0 && i + 1 < keys.len() => {
             keys.remove(i);
-            *curve = Curve::keys(&keys);
+            *curve = curve.with_keys(&keys);
             edit.reset();
         }
         (Edit::SmoothPoint, Some(i)) => {
@@ -886,7 +922,7 @@ fn apply_point_edit(curve: &mut Curve, edit: &mut CurveEdit, op: &Edit) {
                 k.tin = s;
                 k.tout = s;
             }
-            *curve = Curve::keys(&keys);
+            *curve = curve.with_keys(&keys);
         }
         (Edit::Bake, _) => *curve = curve.baked(),
         _ => {}
@@ -944,6 +980,8 @@ pub fn frame(world: &mut World, ui: &mut UI) {
     let Some(original) = tunables.find(&name).cloned() else {
         return;
     };
+    let linked_seconds = tunables.seconds(&name);
+    let linked_range = tunables.duration_range(&name);
     let is_saved = tunables.is_saved(&name);
     let is_default = tunables.is_default(&name);
     let mut entry = original.clone();
@@ -951,12 +989,14 @@ pub fn frame(world: &mut World, ui: &mut UI) {
     let mut edit = ed.edit.clone();
     let mut time = ed.time;
     let mut playing = ed.playing;
+    let mut once = ed.once;
     let mut picking = ed.picking;
     let mut search = ed.search.clone();
     let mut status = ed.status.clone();
     let mut list = ed.list.clone();
     let mut picker = ed.picker.clone();
     let mut side_scroll = ed.side_scroll;
+    let mut duration_edit = ed.duration_edit.clone();
     let targets_list = all_targets(world);
     let target = entry
         .preview_target()
@@ -983,17 +1023,35 @@ pub fn frame(world: &mut World, ui: &mut UI) {
         edits.push(Edit::Pick(n.clone()));
     }
 
-    let seconds = entry.preview_seconds();
+    let linked = entry.duration.as_ref().is_some_and(|d| d.tunable.is_some());
+    let (seconds, seconds_range) = if linked {
+        (
+            linked_seconds.unwrap_or(1.0),
+            linked_range.unwrap_or((0.05, 60.0)),
+        )
+    } else {
+        let range = entry
+            .duration
+            .as_ref()
+            .and_then(|d| {
+                let p = entry.params.iter().find(|(k, _)| *k == d.key)?.1;
+                let (a, b) = (d.seconds(p.min), d.seconds(p.max));
+                Some((a.min(b), a.max(b)))
+            })
+            .unwrap_or((0.05, 60.0));
+        (entry.preview_seconds(), range)
+    };
     let mut looping = ed.looping;
     let mut speed = ed.speed;
     if playing && !edit.scrubbing() {
         time += ui.dt() * speed / seconds;
         if time >= 1.0 {
-            if looping {
+            if looping && !once {
                 time %= 1.0;
             } else {
                 time = 1.0;
                 playing = false;
+                once = false;
             }
         }
     }
@@ -1003,6 +1061,9 @@ pub fn frame(world: &mut World, ui: &mut UI) {
     {
         let coarse = input.key_held(KeyCode::ShiftLeft) || input.key_held(KeyCode::ShiftRight);
         let step = if coarse { COARSE_STEP } else { frame_step };
+        if input.key_pressed(KeyCode::Enter) || input.key_pressed(KeyCode::NumpadEnter) {
+            edits.push(Edit::PlayOnce);
+        }
         if input.key_pressed(KeyCode::Space) {
             edits.push(Edit::Play);
         }
@@ -1017,14 +1078,52 @@ pub fn frame(world: &mut World, ui: &mut UI) {
         }
     }
     transport(
-        ui, &a, playing, looping, &mut speed, time, seconds, frame_step, &mut edits,
+        ui,
+        &a,
+        Transport {
+            playing,
+            looping,
+            time,
+            seconds,
+            range: seconds_range,
+            editable: entry.duration.is_some(),
+            frame_step,
+        },
+        &mut speed,
+        &mut duration_edit,
+        &mut edits,
     );
 
     if !entry.curves.is_empty() {
         let keys: Vec<&str> = entry.curves.iter().map(|(k, _)| k.as_str()).collect();
-        let w = (a.curve_tabs.w / keys.len() as f32).min(160.0);
+        let tabs_rect = Rect::new(
+            a.curve_tabs.x,
+            a.curve_tabs.y,
+            a.curve_tabs.w - WRAP_W - GAP,
+            a.curve_tabs.h,
+        )
+        .with_z(a.curve_tabs.z);
+        let w = (tabs_rect.w / keys.len() as f32).min(160.0);
+        let wraps: Vec<&str> = Wrap::ALL.iter().map(|w| w.name()).collect();
+        let wrap_now = entry.curves[curve_ix].1.wrap();
+        let wrap_rect = Rect::new(
+            a.curve_tabs.x + a.curve_tabs.w - WRAP_W,
+            a.curve_tabs.y,
+            WRAP_W,
+            a.curve_tabs.h,
+        )
+        .with_z(a.curve_tabs.z);
         if let Some(i) = ui.add(
-            Tabs::new(a.curve_tabs, &keys)
+            Tabs::new(wrap_rect, &wraps)
+                .selected(Wrap::ALL.iter().position(|w| *w == wrap_now).unwrap_or(0))
+                .width(WRAP_W / wraps.len() as f32)
+                .id(("anim-wrap", &name)),
+        ) && Wrap::ALL[i] != wrap_now
+        {
+            edits.push(Edit::Wrap(Wrap::ALL[i]));
+        }
+        if let Some(i) = ui.add(
+            Tabs::new(tabs_rect, &keys)
                 .selected(curve_ix)
                 .width(w)
                 .id(("anim-curves", &name)),
@@ -1033,7 +1132,7 @@ pub fn frame(world: &mut World, ui: &mut UI) {
             edits.push(Edit::CurveTab(i));
         }
         let mut curve = entry.curves[curve_ix].1;
-        ui.add(CurveEditor::new(a.canvas, &mut curve, &mut edit, &mut time));
+        ui.add(CurveEditor::new(a.canvas, &mut curve, &mut edit, &mut time).seconds(seconds));
         entry.curves[curve_ix].1 = curve;
     }
 
@@ -1085,6 +1184,7 @@ pub fn frame(world: &mut World, ui: &mut UI) {
     let title = entry.label.clone();
     let key = entry.name.clone();
     let selected = edit.selected;
+    let spans = edit.spans.clone();
     let status_text = status.clone();
     ui.add(ScrollView::new(
         a.side,
@@ -1102,14 +1202,33 @@ pub fn frame(world: &mut World, ui: &mut UI) {
                     n.text(&format!("missing: {p}"));
                 }
                 if let Some(curve) = current {
-                    n.text("Presets");
+                    let target = if spans.is_empty() {
+                        "Presets: whole curve".to_string()
+                    } else {
+                        format!("Presets: {} selected span(s)", spans.len())
+                    };
+                    let [label_rect, whole_rect] = n.next(ROW).split_h::<2>(GAP);
+                    let font = n.ui().theme.font_size;
+                    let fg = n.ui().theme.label;
+                    n.ui().label(label_rect.x, label_rect.y + (ROW - font) / 2.0, &target, fg, font, Z + 0.2);
+                    if n
+                        .ui()
+                        .add(
+                            Button::new(whole_rect.with_z(Z + 0.2), "Whole curve")
+                                .id("anim-whole")
+                                .enabled(!spans.is_empty()),
+                        )
+                        .clicked()
+                    {
+                        edits.push(Edit::WholeCurve);
+                    }
                     for chunk in Ease::ALL.chunks(PRESET_COLS) {
                         let r = n.next(ROW);
                         let w = (r.w - GAP * (PRESET_COLS - 1) as f32) / PRESET_COLS as f32;
                         for (i, ease) in chunk.iter().enumerate() {
                             let rr = Rect::new(r.x + i as f32 * (w + GAP), r.y, w, r.h)
                                 .with_z(Z + 0.2);
-                            let on = curve == Curve::Ease(*ease);
+                            let on = spans.is_empty() && curve == Curve::Ease(*ease);
                             if n.ui()
                                 .add(
                                     Button::new(rr, ease.name())
@@ -1139,7 +1258,11 @@ pub fn frame(world: &mut World, ui: &mut UI) {
                     }
                     n.text("Click the graph to add a point. Drag points and handles. Drag the ruler under the graph to scrub.");
                 }
+                let duration_key = entry.duration_key().map(str::to_string);
                 for (k, p) in entry.params.iter_mut() {
+                    if duration_key.as_deref() == Some(k.as_str()) {
+                        continue;
+                    }
                     let r = n.next(SLIDER).with_z(Z + 0.2);
                     let shown = format!("{:.3}", p.value);
                     let (min, max) = (p.min, p.max);
@@ -1174,6 +1297,7 @@ pub fn frame(world: &mut World, ui: &mut UI) {
 
     let mut picked = Some(name.clone());
     let (mut save, mut revert, mut reset) = (false, false, false);
+    let mut set_linked = None;
     for e in edits {
         match e {
             Edit::Pick(n) => {
@@ -1193,9 +1317,26 @@ pub fn frame(world: &mut World, ui: &mut UI) {
             Edit::Picking => picking = !picking,
             Edit::Ease(ease) => {
                 if let Some(c) = entry.curves.get_mut(curve_ix) {
-                    c.1 = Curve::Ease(ease);
+                    if edit.spans.is_empty() {
+                        c.1 = c.1.with_ease(ease);
+                        edit.reset();
+                    } else {
+                        for (from, to) in edit.spans.clone() {
+                            c.1 = c.1.with_ease_span(from, to, ease);
+                        }
+                        edit.selected = None;
+                    }
+                }
+            }
+            Edit::Wrap(w) => {
+                if let Some(c) = entry.curves.get_mut(curve_ix) {
+                    c.1 = c.1.with_wrap(w);
                 }
                 edit.reset();
+            }
+            Edit::WholeCurve => {
+                edit.spans.clear();
+                edit.selected = None;
             }
             Edit::RemovePoint | Edit::SmoothPoint | Edit::Bake => {
                 if let Some(c) = entry.curves.get_mut(curve_ix) {
@@ -1207,9 +1348,16 @@ pub fn frame(world: &mut World, ui: &mut UI) {
                     time = 0.0;
                 }
                 playing = !playing;
+                once = false;
+            }
+            Edit::PlayOnce => {
+                time = 0.0;
+                playing = true;
+                once = true;
             }
             Edit::Stop => {
                 playing = false;
+                once = false;
                 time = 0.0;
             }
             Edit::Step(dt) => {
@@ -1218,6 +1366,15 @@ pub fn frame(world: &mut World, ui: &mut UI) {
             }
             Edit::Loop => looping = !looping,
             Edit::Speed(v) => speed = v,
+            Edit::Duration(v) => match entry.duration.clone() {
+                Some(d) if d.tunable.is_none() => {
+                    if let Some((_, p)) = entry.params.iter_mut().find(|(k, _)| *k == d.key) {
+                        p.value = d.value_for(v).clamp(p.min, p.max);
+                    }
+                }
+                Some(_) => set_linked = Some(v),
+                None => {}
+            },
             Edit::Save => save = true,
             Edit::Revert => revert = true,
             Edit::Default => reset = true,
@@ -1268,6 +1425,9 @@ pub fn frame(world: &mut World, ui: &mut UI) {
             tunables.reset(&name);
             edit.reset();
         }
+        if let Some(v) = set_linked {
+            tunables.set_seconds(&name, v);
+        }
         if save {
             status = Some(match tunables.save(&name) {
                 Ok(path) => format!("saved to {}", path.display()),
@@ -1281,6 +1441,7 @@ pub fn frame(world: &mut World, ui: &mut UI) {
         ed.edit = edit;
         ed.time = time;
         ed.playing = playing;
+        ed.once = once;
         ed.looping = looping;
         ed.speed = speed;
         ed.picking = picking;
@@ -1289,6 +1450,7 @@ pub fn frame(world: &mut World, ui: &mut UI) {
         ed.list = list;
         ed.picker = picker;
         ed.side_scroll = side_scroll;
+        ed.duration_edit = duration_edit;
     }
 }
 

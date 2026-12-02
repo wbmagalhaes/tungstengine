@@ -18,6 +18,36 @@ pub struct Param {
 pub const PREVIEW_KEY: &str = "preview";
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct DurationRef {
+    pub tunable: Option<String>,
+    pub key: String,
+    pub scale: f32,
+    pub inverse: bool,
+}
+
+impl DurationRef {
+    pub fn seconds(&self, value: f32) -> f32 {
+        if self.inverse {
+            self.scale / value.max(1e-4)
+        } else {
+            value * self.scale
+        }
+    }
+
+    pub fn value_for(&self, seconds: f32) -> f32 {
+        if self.inverse {
+            self.scale / seconds.max(1e-4)
+        } else {
+            seconds / self.scale.max(1e-6)
+        }
+    }
+
+    pub fn owner<'a>(&'a self, own: &'a str) -> &'a str {
+        self.tunable.as_deref().unwrap_or(own)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Binding {
     pub channel: String,
     pub curve: String,
@@ -61,7 +91,7 @@ pub struct Tunable {
     pub note: Option<String>,
     pub curves: Vec<(String, Curve)>,
     pub params: Vec<(String, Param)>,
-    pub duration: Option<String>,
+    pub duration: Option<DurationRef>,
     pub actions: Vec<String>,
     pub bindings: Vec<Binding>,
     pub preview: Option<String>,
@@ -102,9 +132,45 @@ impl Tunable {
         self
     }
 
-    pub fn duration(mut self, key: &str, min: f32, max: f32) -> Self {
-        self.duration = Some(key.to_string());
+    pub fn duration(self, key: &str, min: f32, max: f32) -> Self {
+        self.duration_scaled(key, min, max, 1.0)
+    }
+
+    pub fn duration_scaled(mut self, key: &str, min: f32, max: f32, scale: f32) -> Self {
+        self.duration = Some(DurationRef {
+            tunable: None,
+            key: key.to_string(),
+            scale,
+            inverse: false,
+        });
         self.param(key, min, max)
+    }
+
+    pub fn duration_rate(mut self, key: &str, min: f32, max: f32) -> Self {
+        self.duration = Some(DurationRef {
+            tunable: None,
+            key: key.to_string(),
+            scale: 1.0,
+            inverse: true,
+        });
+        self.param(key, min, max)
+    }
+
+    pub fn duration_from(mut self, tunable: &str, key: &str, scale: f32) -> Self {
+        self.duration = Some(DurationRef {
+            tunable: Some(tunable.to_string()),
+            key: key.to_string(),
+            scale,
+            inverse: false,
+        });
+        self
+    }
+
+    pub fn duration_key(&self) -> Option<&str> {
+        self.duration
+            .as_ref()
+            .filter(|d| d.tunable.is_none())
+            .map(|d| d.key.as_str())
     }
 
     pub fn action(mut self, label: &str) -> Self {
@@ -161,8 +227,9 @@ impl Tunable {
 
     pub fn preview_seconds(&self) -> f32 {
         self.duration
-            .as_deref()
-            .and_then(|k| self.get(k))
+            .as_ref()
+            .filter(|d| d.tunable.is_none())
+            .and_then(|d| self.get(&d.key).map(|v| d.seconds(v)))
             .unwrap_or(1.0)
             .max(0.05)
     }
@@ -332,6 +399,34 @@ impl Tunables {
 
     pub fn param(&self, name: &str, key: &str) -> Option<f32> {
         self.find(name).and_then(|t| t.get(key))
+    }
+
+    pub fn seconds(&self, name: &str) -> Option<f32> {
+        let d = self.find(name)?.duration.clone()?;
+        let v = self.param(d.owner(name), &d.key)?;
+        Some(d.seconds(v).max(0.05))
+    }
+
+    pub fn duration_range(&self, name: &str) -> Option<(f32, f32)> {
+        let d = self.find(name)?.duration.clone()?;
+        let p = self
+            .find(d.owner(name))?
+            .params
+            .iter()
+            .find(|(k, _)| *k == d.key)?
+            .1;
+        let (a, b) = (d.seconds(p.min), d.seconds(p.max));
+        Some((a.min(b), a.max(b)))
+    }
+
+    pub fn set_seconds(&mut self, name: &str, seconds: f32) -> Option<String> {
+        let d = self.find(name)?.duration.clone()?;
+        let owner = d.owner(name).to_string();
+        let value = d.value_for(seconds);
+        let t = self.find_mut(&owner)?;
+        let (_, p) = t.params.iter_mut().find(|(k, _)| *k == d.key)?;
+        p.value = value.clamp(p.min, p.max);
+        Some(owner)
     }
 
     pub fn curve(&self, name: &str, key: &str) -> Option<Curve> {

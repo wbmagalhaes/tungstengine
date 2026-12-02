@@ -11,7 +11,7 @@ mod tunable;
 #[cfg(feature = "3d")]
 mod tween;
 
-pub use curve::{Curve, Key, MAX_KEYS};
+pub use curve::{Curve, Key, MAX_KEYS, Wrap};
 #[cfg(feature = "3d")]
 pub use cutscene::{Beat, Cutscene, Move, cutscene_update};
 #[cfg(feature = "3d")]
@@ -20,7 +20,7 @@ pub use ease::{Ease, Lerp, Tween};
 pub use frames::frame_at;
 #[cfg(feature = "3d")]
 pub use skeletal::{Animator, Clip, Joint, JointAnim, Skeleton, animator_update};
-pub use tunable::{Binding, PREVIEW_KEY, Param, Tunable, Tunables, tunables_hot_reload};
+pub use tunable::{Binding, DurationRef, PREVIEW_KEY, Param, Tunable, Tunables, tunables_hot_reload};
 #[cfg(feature = "3d")]
 pub use tween::{Animation, OnFinish, animate};
 

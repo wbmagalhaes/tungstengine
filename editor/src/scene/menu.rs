@@ -35,6 +35,7 @@ pub enum Cmd {
     Undo,
     Duplicate,
     ToggleSnap,
+    ToggleBackdrop,
     Mode(usize),
 }
 
@@ -104,6 +105,7 @@ const SCENE_MENUS: &[(&str, &[Entry])] = &[
             Entry::Item(item(Cmd::Tool(Tool::Rotate), "Rotate", "R")),
             Entry::Item(item(Cmd::TogglePaint, "Paint walk grid", "P")),
             Entry::Item(item(Cmd::ToggleSnap, "Snap to grid", "G")),
+            Entry::Item(item(Cmd::ToggleBackdrop, "Show backdrop", "")),
             Entry::Item(item(Cmd::Duplicate, "Duplicate", "Ctrl+D")),
             Entry::Item(item(Cmd::Undo, "Undo", "Ctrl+Z")),
         ],

@@ -57,6 +57,20 @@ pub struct EditorConfig {
     pub setup: Option<fn(&mut World)>,
     pub modules: &'static [crate::EditorModule],
     pub misplaced: Option<MisplacedFn>,
+    pub backdrop: Option<fn(&mut World)>,
+}
+
+#[derive(Component, Clone, Copy)]
+pub struct Backdrop;
+
+pub fn spawn_backdrop(world: &mut World, build: fn(&mut World)) {
+    let before: std::collections::HashSet<Entity> = world.entities().into_iter().collect();
+    build(world);
+    for e in world.entities() {
+        if !before.contains(&e) {
+            world.insert(e, Backdrop);
+        }
+    }
 }
 
 pub type MisplacedFn = fn(&tungstengine::scene::GameObjDef, glam::Vec3) -> bool;
@@ -119,6 +133,9 @@ pub fn setup(world: &mut World, config: EditorConfig) {
         document::open_scene(world, start);
     } else {
         document::new_scene(world);
+    }
+    if let Some(build) = config.backdrop {
+        spawn_backdrop(world, build);
     }
 }
 
@@ -238,6 +255,11 @@ fn run_cmd(world: &mut World, cmd: Cmd) {
                 document::remember(world, snap);
             }
             document::duplicate(world)
+        }
+        Cmd::ToggleBackdrop => {
+            if let Ok(s) = world.resource_mut::<EditorState>() {
+                s.backdrop_hidden = !s.backdrop_hidden;
+            }
         }
         Cmd::ToggleSnap => {
             if let Ok(s) = world.resource_mut::<EditorState>() {
@@ -416,14 +438,15 @@ pub fn frame_ui(world: &mut World, ui: &mut UI) {
     }
 
     let title = doc_title(world);
-    let (tool, paint_mode) = world
+    let (tool, paint_mode, backdrop_shown) = world
         .resource::<EditorState>()
-        .map(|s| (s.tool, s.paint_mode))
+        .map(|s| (s.tool, s.paint_mode, !s.backdrop_hidden))
         .unwrap_or_default();
     let checked = |c: Cmd| match c {
         Cmd::Mode(i) => i == active_mode,
         Cmd::Tool(t) => !paint_mode && tool == t,
         Cmd::TogglePaint => paint_mode,
+        Cmd::ToggleBackdrop => backdrop_shown,
         _ => false,
     };
     let mut menu_state = menu_state;

@@ -127,6 +127,7 @@ pub struct EditorState {
     pub hidden: HashSet<(Uuid, Vec<usize>)>,
     pub tree_follow: Option<Vec<usize>>,
     pub tree_search: String,
+    pub backdrop_hidden: bool,
     pub tree_drag: tungstengine::ui::DragDrop<(usize, usize)>,
 }
 
@@ -173,6 +174,7 @@ impl EditorState {
             hidden: HashSet::new(),
             tree_follow: None,
             tree_search: String::new(),
+            backdrop_hidden: false,
             tree_drag: tungstengine::ui::DragDrop::new(tungstengine::ui::DRAG_THRESHOLD, false),
         }
     }

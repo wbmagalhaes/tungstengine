@@ -1,4 +1,4 @@
-use crate::animation::{Curve, Key, MAX_KEYS};
+use crate::animation::{Curve, Key, MAX_KEYS, Wrap};
 use crate::ui::immediate::UI;
 use crate::ui::rect::Rect;
 use crate::ui::widget::{ContextMenu, ContextState, MenuItem, Widget};
@@ -10,6 +10,7 @@ const MENU: [&str; 4] = ["Delete", "Smooth", "Linear", "Flat"];
 const HANDLE_PX: f32 = 42.0;
 const SEGMENTS: usize = 96;
 const RULER: f32 = 18.0;
+const RULER_FONT: f32 = 11.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Grab {
@@ -22,6 +23,7 @@ enum Grab {
 #[derive(Clone, Default, Debug)]
 pub struct CurveEdit {
     pub selected: Option<usize>,
+    pub spans: Vec<(f32, f32)>,
     grab: Option<Grab>,
     frozen: Option<(f32, f32)>,
     press: Option<(f32, f32)>,
@@ -73,7 +75,7 @@ pub fn edit_point(curve: &mut Curve, i: usize, op: PointOp) -> bool {
             keys[i].tout = 0.0;
         }
     }
-    *curve = Curve::keys(&keys);
+    *curve = curve.with_keys(&keys);
     true
 }
 
@@ -92,9 +94,15 @@ pub struct CurveEditor<'a> {
     curve: &'a mut Curve,
     state: &'a mut CurveEdit,
     head: &'a mut f32,
+    seconds: Option<f32>,
 }
 
 impl<'a> CurveEditor<'a> {
+    pub fn seconds(mut self, seconds: f32) -> Self {
+        self.seconds = Some(seconds);
+        self
+    }
+
     pub fn new(
         rect: Rect,
         curve: &'a mut Curve,
@@ -106,6 +114,7 @@ impl<'a> CurveEditor<'a> {
             curve,
             state,
             head,
+            seconds: None,
         }
     }
 }
@@ -114,26 +123,27 @@ struct Canvas {
     rect: Rect,
     lo: f32,
     hi: f32,
+    span: f32,
 }
 
 impl Canvas {
     fn to_px(&self, t: f32, v: f32) -> (f32, f32) {
         let y = (v - self.lo) / (self.hi - self.lo).max(1e-4);
         (
-            self.rect.x + t * self.rect.w,
+            self.rect.x + t * self.span * self.rect.w,
             self.rect.y + self.rect.h * (1.0 - y),
         )
     }
 
     fn value_at(&self, (x, y): (f32, f32)) -> (f32, f32) {
-        let t = (x - self.rect.x) / self.rect.w;
+        let t = (x - self.rect.x) / (self.rect.w * self.span);
         let k = 1.0 - (y - self.rect.y) / self.rect.h;
         (t, self.lo + k * (self.hi - self.lo))
     }
 
     fn handle(&self, key: Key, out: bool) -> (f32, f32) {
         let slope = if out { key.tout } else { key.tin };
-        let sx = self.rect.w;
+        let sx = self.rect.w * self.span;
         let sy = self.rect.h / (self.hi - self.lo).max(1e-4);
         let (dx, dy) = (sx, -slope * sy);
         let len = (dx * dx + dy * dy).sqrt().max(1e-4);
@@ -182,6 +192,21 @@ fn pick(canvas: &Canvas, keys: &[Key], selected: Option<usize>, at: (f32, f32)) 
         .map(Grab::Key)
 }
 
+fn span_at(canvas: &Canvas, curve: &Curve, at: (f32, f32)) -> Option<(f32, f32)> {
+    let (t, _) = canvas.value_at(at);
+    if !(0.0..=1.0).contains(&t) {
+        return None;
+    }
+    let on = canvas.to_px(t, curve.shape(t));
+    if (on.1 - at.1).abs() > HIT {
+        return None;
+    }
+    let keys = curve.baked().key_list();
+    keys.windows(2)
+        .find(|w| t >= w[0].t && t <= w[1].t)
+        .map(|w| (w[0].t, w[1].t))
+}
+
 fn drag(canvas: &Canvas, keys: &mut [Key], grab: Grab, at: (f32, f32)) {
     let (t, v) = canvas.value_at(at);
     let n = keys.len();
@@ -220,7 +245,9 @@ fn draw(
     ruler: Rect,
     curve: &Curve,
     selected: Option<usize>,
+    spans: &[(f32, f32)],
     head: f32,
+    seconds: Option<f32>,
 ) {
     let th = ui.theme;
     let r = canvas.rect;
@@ -242,6 +269,21 @@ fn draw(
             1.0,
             z + 0.02,
         );
+        if let Some(total) = seconds
+            && i % 2 == 0
+        {
+            let text = format!("{:.2}s", total * i as f32 / 10.0);
+            let w = ui.text_width(RULER_FONT, &text);
+            let tx = (x + 3.0).min(r.x + r.w - w - 2.0);
+            ui.label(
+                tx,
+                ruler.y + 2.0,
+                &text,
+                th.disabled_fg,
+                RULER_FONT,
+                z + 0.03,
+            );
+        }
     }
     let step = if canvas.hi - canvas.lo > 3.0 {
         1.0
@@ -266,12 +308,31 @@ fn draw(
         }
         v += step;
     }
-    let mut last = canvas.to_px(0.0, curve.eval(0.0));
+    let mut last = canvas.to_px(0.0, curve.shape(0.0));
     for i in 1..=SEGMENTS {
         let t = i as f32 / SEGMENTS as f32;
-        let p = canvas.to_px(t, curve.eval(t));
-        ui.line_z(last, p, th.value, 2.0, z + 0.04);
+        let p = canvas.to_px(t, curve.shape(t));
+        let t0 = (i - 1) as f32 / SEGMENTS as f32;
+        let on = spans.iter().any(|(a, b)| t0 >= *a - 1e-5 && t <= *b + 1e-5);
+        let (color, width) = if on {
+            (th.accent, 4.0)
+        } else {
+            (th.value, 2.0)
+        };
+        ui.line_z(last, p, color, width, z + 0.04);
         last = p;
+    }
+    if curve.wrap() == Wrap::PingPong {
+        let mirror = |t: f32| {
+            let (x, y) = canvas.to_px(t, curve.shape(t));
+            (r.x + r.w - (x - r.x), y)
+        };
+        let mut last = mirror(1.0);
+        for i in (0..SEGMENTS).rev() {
+            let p = mirror(i as f32 / SEGMENTS as f32);
+            ui.line_z(last, p, th.value.with_alpha(0.35), 2.0, z + 0.04);
+            last = p;
+        }
     }
     let keys = curve.key_list();
     for (i, k) in keys.iter().enumerate() {
@@ -314,7 +375,7 @@ fn draw(
     ui.line_z((x, r.y), (x, ruler.y + ruler.h), th.danger, 1.0, z + 0.05);
     let knob = Rect::new(x - 5.0, ruler.y + 2.0, 10.0, ruler.h - 4.0);
     ui.fill(knob.with_z(z + 0.06), th.danger);
-    let dot = canvas.to_px(head, curve.eval(head));
+    let dot = (x, canvas.to_px(0.0, curve.eval(head)).1);
     let dr = Rect::new(dot.0 - 4.0, dot.1 - 4.0, 8.0, 8.0);
     ui.fill(dr.with_z(z + 0.07), th.danger);
 }
@@ -328,11 +389,17 @@ impl Widget for CurveEditor<'_> {
             curve,
             state,
             head,
+            seconds,
         } = self;
         let ruler = Rect::new(rect.x, rect.y + rect.h - RULER, rect.w, RULER).with_z(rect.z);
         let area = Rect::new(rect.x, rect.y, rect.w, (rect.h - RULER).max(1.0)).with_z(rect.z);
         let (lo, hi) = state.frozen.unwrap_or_else(|| range_of(curve));
-        let canvas = Canvas { rect: area, lo, hi };
+        let canvas = Canvas {
+            rect: area,
+            lo,
+            hi,
+            span: curve.wrap().span(),
+        };
         let cursor = ui.cursor;
         let before = *curve;
         let menu_was_open = state.menu.open;
@@ -370,9 +437,29 @@ impl Widget for CurveEditor<'_> {
                         *curve = curve.baked();
                     }
                     state.selected = Some(i);
+                    state.spans.clear();
                     state.frozen = Some((lo, hi));
                 }
-                _ => state.press = Some(cursor),
+                _ => match span_at(&canvas, curve, cursor) {
+                    Some(span) => {
+                        let shift = ui.edit_input().shift;
+                        if !shift {
+                            state.spans.clear();
+                        }
+                        match state.spans.iter().position(|s| *s == span) {
+                            Some(i) if shift => {
+                                state.spans.remove(i);
+                            }
+                            Some(_) => {}
+                            None => state.spans.push(span),
+                        }
+                        state.selected = None;
+                    }
+                    None => {
+                        state.spans.clear();
+                        state.press = Some(cursor);
+                    }
+                },
             }
         }
         if !busy && ui.pointer_right() && area.contains(cursor) {
@@ -398,7 +485,7 @@ impl Widget for CurveEditor<'_> {
                     && i < keys.len()
                 {
                     drag(&canvas, &mut keys, g, cursor);
-                    *curve = Curve::keys(&keys);
+                    *curve = curve.with_keys(&keys);
                 }
             }
         }
@@ -418,7 +505,7 @@ impl Widget for CurveEditor<'_> {
                     let slope =
                         (curve.eval((t + 1e-3).min(1.0)) - curve.eval((t - 1e-3).max(0.0))) / 2e-3;
                     keys.push(Key::smooth(t, v, slope));
-                    *curve = Curve::keys(&keys);
+                    *curve = curve.with_keys(&keys);
                     state.selected = curve.key_list().iter().position(|k| (k.t - t).abs() < 1e-6);
                 }
             } else if !ui.pressed {
@@ -437,7 +524,16 @@ impl Widget for CurveEditor<'_> {
             state.selected = None;
         }
         ui.block_pointer(rect);
-        draw(ui, &canvas, ruler, curve, state.selected, *head);
+        draw(
+            ui,
+            &canvas,
+            ruler,
+            curve,
+            state.selected,
+            &state.spans,
+            *head,
+            seconds,
+        );
         *curve != before
     }
 }
@@ -452,6 +548,7 @@ mod tests {
             rect: Rect::new(0.0, 0.0, 100.0, 100.0),
             lo: 0.0,
             hi: 1.0,
+            span: 1.0,
         };
         let mut keys = vec![Key::smooth(0.0, 0.0, 1.0), Key::smooth(1.0, 1.0, 1.0)];
         drag(&canvas, &mut keys, Grab::Out(0), canvas.to_px(0.5, 1.0));
@@ -502,6 +599,7 @@ mod tests {
             rect: Rect::new(0.0, 0.0, 400.0, 200.0),
             lo,
             hi,
+            span: curve.wrap().span(),
         };
         let k = curve.key_list()[i];
         canvas.to_px(k.t, k.v)

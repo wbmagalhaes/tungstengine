@@ -25,6 +25,7 @@ mod scroll_view;
 mod slider;
 mod slot;
 mod spinner;
+mod number_field;
 mod stepper;
 mod switch;
 mod tabs;
@@ -58,6 +59,7 @@ pub use rich_text::{Delivery, RichChar, RichText, parse_rich, typed_count, typin
 pub use scroll_view::{ScrollAxis, ScrollView};
 pub use slider::Slider;
 pub use slot::{Slot, slot_ghost, slot_pick};
+pub use number_field::{NumberEdit, NumberField};
 pub use stepper::Stepper;
 pub use switch::Switch;
 pub use tabs::Tabs;
