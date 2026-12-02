@@ -1,14 +1,17 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::audio::Volume;
 use crate::storage;
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct GameSettings {
     pub sfx: f32,
     pub bgm: f32,
     pub fullscreen: bool,
+    pub effects: BTreeMap<String, bool>,
 }
 
 impl Default for GameSettings {
@@ -17,6 +20,7 @@ impl Default for GameSettings {
             sfx: 1.0,
             bgm: 1.0,
             fullscreen: true,
+            effects: BTreeMap::new(),
         }
     }
 }
@@ -27,7 +31,13 @@ impl GameSettings {
             sfx: volume.sfx,
             bgm: volume.bgm,
             fullscreen,
+            effects: BTreeMap::new(),
         }
+    }
+
+    pub fn effects(mut self, effects: BTreeMap<String, bool>) -> Self {
+        self.effects = effects;
+        self
     }
 
     pub fn volume(&self) -> Volume {
@@ -70,6 +80,15 @@ mod tests {
     fn reads_integer_volumes_from_older_files() {
         let s = GameSettings::parse("sfx = 0\nbgm = 0\nfullscreen = false\n");
         assert_eq!((s.sfx, s.bgm, s.fullscreen), (0.0, 0.0, false));
+    }
+
+    #[test]
+    fn effects_round_trip_by_key() {
+        let mut on = BTreeMap::new();
+        on.insert("scanlines".to_string(), false);
+        let s = GameSettings::default().effects(on.clone());
+        let text = toml::to_string(&s).unwrap();
+        assert_eq!(GameSettings::parse(&text).effects, on);
     }
 
     #[test]
