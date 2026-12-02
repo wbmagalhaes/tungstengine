@@ -142,7 +142,7 @@ fn gather_scene(world: &World) -> Scene {
     let cells = world.resource::<crate::render::d3::VisibleCells>().ok();
     let mut items = Vec::new();
     for (e, g, r) in world.query::<(&GlobalTransform, &Renderer)>() {
-        if cells.is_some_and(|v| !v.shows(world.get::<crate::render::d3::Cell>(e))) {
+        if cells.is_some_and(|v| !v.shows(crate::render::d3::view::cell_of(world, e).as_ref())) {
             continue;
         }
         for_each_slot(world, e, g, r, |model, s| {

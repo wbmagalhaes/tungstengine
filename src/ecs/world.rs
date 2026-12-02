@@ -48,6 +48,9 @@ pub enum Stage {
     Late,
 }
 
+#[derive(crate::ecs::Resource, Default)]
+pub struct SystemTimes(pub std::collections::HashMap<usize, f64>);
+
 struct Scheduled {
     stage: Stage,
     condition: Option<Condition>,
@@ -167,7 +170,13 @@ impl World {
         let systems = std::mem::take(&mut self.systems);
         for entry in &systems {
             if entry.condition.as_ref().is_none_or(|c| c(self)) {
+                let timed = self.resource::<SystemTimes>().is_ok();
+                let start = timed.then(web_time::Instant::now);
                 let result = (entry.system)(self).map_err(|e| e.to_string());
+                if let (Some(start), Ok(t)) = (start, self.resource_mut::<SystemTimes>()) {
+                    *t.0.entry(entry.system as usize).or_insert(0.0) +=
+                        start.elapsed().as_secs_f64();
+                }
                 if let Some(message) = self.note_failure(entry.system as usize, result) {
                     log::error!("system error: {message}");
                 }

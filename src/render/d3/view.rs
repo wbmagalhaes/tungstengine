@@ -569,6 +569,16 @@ impl VisibleCells {
     }
 }
 
+pub fn cell_of(world: &World, mut e: Entity) -> Option<Cell> {
+    for _ in 0..8 {
+        if let Some(c) = world.get::<Cell>(e) {
+            return Some(*c);
+        }
+        e = world.get::<crate::ecs::Parent>(e)?.0;
+    }
+    None
+}
+
 impl SizeCull {
     pub fn keeps(&self, eye: Vec3, center: Vec3, radius: f32) -> bool {
         radius >= self.0 * eye.distance(center)
