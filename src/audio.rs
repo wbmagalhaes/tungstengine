@@ -140,6 +140,10 @@ impl Audio {
         self.sustain(Static::new())
     }
 
+    pub fn hiss(&self) -> Option<Drone> {
+        self.sustain(Hiss::new())
+    }
+
     pub fn drone(&self, base: f32) -> Option<Drone> {
         self.sustain(Motor::new(base))
     }
@@ -876,6 +880,66 @@ impl Iterator for Static {
 }
 
 impl Source for Static {
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> u16 {
+        1
+    }
+
+    fn sample_rate(&self) -> u32 {
+        RATE
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
+struct Hiss {
+    n: u64,
+    seed: u32,
+    low: f32,
+    floor: f32,
+}
+
+impl Hiss {
+    fn new() -> Self {
+        Hiss {
+            n: 0,
+            seed: 0x3E55_5A11,
+            low: 0.0,
+            floor: 0.0,
+        }
+    }
+
+    fn roll(&mut self) -> f32 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 17;
+        self.seed ^= self.seed << 5;
+        self.seed as f32 / u32::MAX as f32
+    }
+}
+
+const HISS_SMOOTH: f32 = 0.7;
+const HISS_FLOOR: f32 = 0.12;
+
+impl Iterator for Hiss {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        let t = self.n as f32 / RATE as f32;
+        self.n += 1;
+        let white = self.roll() * 2.0 - 1.0;
+        self.low += (white - self.low) * HISS_SMOOTH;
+        self.floor += (self.low - self.floor) * HISS_FLOOR;
+        let flutter = 0.85 + 0.15 * ((t * 7.3).sin() * 0.6 + (t * 13.1 + 1.0).sin() * 0.4);
+        Some((self.low - self.floor) * flutter)
+    }
+}
+
+impl Source for Hiss {
     fn current_frame_len(&self) -> Option<usize> {
         None
     }
@@ -1694,6 +1758,10 @@ pub(crate) fn static_samples(count: usize) -> Vec<f32> {
 
 pub(crate) fn swarm_samples(count: usize) -> Vec<f32> {
     Swarm::new().take(count).collect()
+}
+
+pub(crate) fn hiss_samples(count: usize) -> Vec<f32> {
+    Hiss::new().take(count).collect()
 }
 
 #[cfg(test)]

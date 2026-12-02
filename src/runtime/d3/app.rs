@@ -217,7 +217,7 @@ pub fn gather_scene(world: &World) -> Scene {
                     uv_offset: [0.0, 0.0],
                     uv_scale: [1.0, 1.0],
                     params: s.material.params,
-                    layer: crate::render::d3::DepthLayer::Normal,
+                    layer: s.material.layer,
                     blend: crate::render::d3::Blend::Opaque,
                     emissive: [0.0; 3],
                     cast_shadows: false,

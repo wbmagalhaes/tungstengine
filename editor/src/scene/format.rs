@@ -90,7 +90,7 @@ fn compact(obj: &GameObjDef, table: &str) -> Option<String> {
     let from = obj.from?;
     let t = transform_table(obj)?;
     if t.keys()
-        .any(|k| !matches!(k.as_str(), "type" | "position" | "rotation"))
+        .any(|k| !matches!(k.as_str(), "type" | "position" | "rotation" | "scale"))
     {
         return None;
     }
@@ -109,6 +109,15 @@ fn compact(obj: &GameObjDef, table: &str) -> Option<String> {
             fmt_rot(r[0]),
             fmt_rot(r[1]),
             fmt_rot(r[2])
+        ));
+    }
+    if t.contains_key("scale") {
+        let s = triple(t, "scale")?;
+        out.push_str(&format!(
+            "scale = [{}, {}, {}]\n",
+            fmt_pos(s[0]),
+            fmt_pos(s[1]),
+            fmt_pos(s[2])
         ));
     }
     Some(out)

@@ -76,6 +76,14 @@ pub struct SwarmSound {
     pub gain: f32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+pub struct HissSound {
+    pub gain: f32,
+    pub pitch: f32,
+    pub burst_gain: f32,
+    pub burst_pitch: f32,
+}
+
 impl BlipSound {
     pub fn play(&self, audio: &Audio, scale: f32) {
         audio.blip(self.freq, self.gain * scale);
@@ -186,6 +194,25 @@ impl SwarmSound {
     }
 }
 
+impl HissSound {
+    pub fn drone(&self, audio: &Audio) -> Option<Drone> {
+        audio.hiss()
+    }
+
+    pub fn set(&self, drone: &Drone, burst: f32, scale: f32) {
+        let (gain, pitch) = self.at(burst);
+        drone.set(gain * scale, pitch);
+    }
+
+    pub fn at(&self, burst: f32) -> (f32, f32) {
+        let b = burst.clamp(0.0, 1.0);
+        (
+            self.gain + (self.burst_gain - self.gain) * b,
+            self.pitch + (self.burst_pitch - self.pitch) * b,
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Sfx {
@@ -199,6 +226,7 @@ pub enum Sfx {
     Motor(MotorSound),
     Static(StaticSound),
     Swarm(SwarmSound),
+    Hiss(HissSound),
 }
 
 pub struct Param<'a> {
@@ -233,11 +261,15 @@ impl Sfx {
             Sfx::Motor(_) => "motor",
             Sfx::Static(_) => "static",
             Sfx::Swarm(_) => "swarm",
+            Sfx::Hiss(_) => "hiss",
         }
     }
 
     pub fn looping(&self) -> bool {
-        matches!(self, Sfx::Motor(_) | Sfx::Static(_) | Sfx::Swarm(_))
+        matches!(
+            self,
+            Sfx::Motor(_) | Sfx::Static(_) | Sfx::Swarm(_) | Sfx::Hiss(_)
+        )
     }
 
     pub fn params(&mut self) -> Vec<Param<'_>> {
@@ -287,6 +319,12 @@ impl Sfx {
             ],
             Sfx::Static(s) => vec![p("gain", &mut s.gain, 0.0, 0.5)],
             Sfx::Swarm(s) => vec![p("gain", &mut s.gain, 0.0, 0.5)],
+            Sfx::Hiss(s) => vec![
+                p("gain", &mut s.gain, 0.0, 0.5),
+                p("pitch", &mut s.pitch, 0.25, 2.0),
+                p("burst_gain", &mut s.burst_gain, 0.0, 1.0),
+                p("burst_pitch", &mut s.burst_pitch, 0.25, 2.0),
+            ],
         }
     }
 
@@ -310,6 +348,7 @@ impl Sfx {
             Sfx::Motor(s) => return s.drone(audio),
             Sfx::Static(s) => return s.drone(audio),
             Sfx::Swarm(s) => return s.drone(audio),
+            Sfx::Hiss(s) => return s.drone(audio),
         }
         None
     }
@@ -319,6 +358,7 @@ impl Sfx {
             Sfx::Motor(s) => s.set(drone, spin, scale),
             Sfx::Static(s) => s.set(drone, scale),
             Sfx::Swarm(s) => s.set(drone, scale),
+            Sfx::Hiss(s) => s.set(drone, spin, scale),
             _ => {}
         }
         drone.pan(pan);
@@ -355,6 +395,7 @@ impl Sfx {
             }
             Sfx::Static(s) => scaled(audio::static_samples(loop_len), s.gain),
             Sfx::Swarm(s) => scaled(audio::swarm_samples(loop_len), s.gain),
+            Sfx::Hiss(s) => scaled(audio::hiss_samples(loop_len), s.at(spin).0),
         }
     }
 }
@@ -410,6 +451,7 @@ kind!(ToneSound, Tone, "tone");
 kind!(MotorSound, Motor, "motor");
 kind!(StaticSound, Static, "static");
 kind!(SwarmSound, Swarm, "swarm");
+kind!(HissSound, Hiss, "hiss");
 
 impl Sfx {
     pub fn pitch_mut(&mut self) -> Option<&mut f32> {
@@ -421,7 +463,7 @@ impl Sfx {
             Sfx::Buzz(s) => Some(&mut s.freq),
             Sfx::Tone(s) => Some(&mut s.freq),
             Sfx::Motor(s) => Some(&mut s.base),
-            Sfx::Noise(_) | Sfx::Static(_) | Sfx::Swarm(_) => None,
+            Sfx::Noise(_) | Sfx::Static(_) | Sfx::Swarm(_) | Sfx::Hiss(_) => None,
         }
     }
 
@@ -437,6 +479,7 @@ impl Sfx {
             Sfx::Motor(s) => &mut s.gain,
             Sfx::Static(s) => &mut s.gain,
             Sfx::Swarm(s) => &mut s.gain,
+            Sfx::Hiss(s) => &mut s.gain,
         }
     }
 
@@ -1038,6 +1081,12 @@ mod tests {
             }),
             Sfx::Static(StaticSound { gain: 0.1 }),
             Sfx::Swarm(SwarmSound { gain: 0.1 }),
+            Sfx::Hiss(HissSound {
+                gain: 0.1,
+                pitch: 1.0,
+                burst_gain: 0.3,
+                burst_pitch: 1.2,
+            }),
         ];
         for sfx in all {
             let samples = sfx.samples(1.0);

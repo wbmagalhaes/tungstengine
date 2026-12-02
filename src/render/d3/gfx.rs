@@ -237,6 +237,15 @@ fn depth_bias(layer: usize) -> wgpu::DepthBiasState {
     }
 }
 
+fn mask_depth_bias(layer: usize) -> wgpu::DepthBiasState {
+    let own = depth_bias(layer);
+    wgpu::DepthBiasState {
+        constant: own.constant - DEPTH_BIAS_CONSTANT / 2,
+        slope_scale: own.slope_scale - DEPTH_BIAS_SLOPE / 2.0,
+        clamp: 0.0,
+    }
+}
+
 struct PostProgram {
     pipeline: wgpu::RenderPipeline,
     has_params: bool,
@@ -1700,7 +1709,7 @@ impl Gfx {
                 label: Some("scene-mask-fs"),
                 source: wgpu::ShaderSource::Wgsl(MASK_FRAGMENT_WGSL.into()),
             });
-        let mask: Vec<wgpu::RenderPipeline> = (0..DEPTH_LAYERS).map(|_| self
+        let mask: Vec<wgpu::RenderPipeline> = (0..DEPTH_LAYERS).map(|layer| self
             .gpu
             .device
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1729,7 +1738,7 @@ impl Gfx {
                     depth_write_enabled: Some(false),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
                     stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
+                    bias: mask_depth_bias(layer),
                 }),
                 multisample: wgpu::MultisampleState {
                     count: self.samples,
