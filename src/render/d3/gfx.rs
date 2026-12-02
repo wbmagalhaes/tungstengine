@@ -1700,7 +1700,7 @@ impl Gfx {
                 label: Some("scene-mask-fs"),
                 source: wgpu::ShaderSource::Wgsl(MASK_FRAGMENT_WGSL.into()),
             });
-        let mask: Vec<wgpu::RenderPipeline> = (0..DEPTH_LAYERS).map(|layer| self
+        let mask: Vec<wgpu::RenderPipeline> = (0..DEPTH_LAYERS).map(|_| self
             .gpu
             .device
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1729,7 +1729,7 @@ impl Gfx {
                     depth_write_enabled: Some(false),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
                     stencil: wgpu::StencilState::default(),
-                    bias: depth_bias(layer),
+                    bias: wgpu::DepthBiasState::default(),
                 }),
                 multisample: wgpu::MultisampleState {
                     count: self.samples,

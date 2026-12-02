@@ -201,6 +201,7 @@ pub fn gather_scene(world: &World) -> Scene {
             else {
                 continue;
             };
+            let cell = crate::render::d3::view::param_cell_of(world, n);
             for_each_slot(world, n, g, r, |model, s| {
                 if !r.outline || s.material.blend == crate::render::d3::Blend::Additive {
                     return;
@@ -215,13 +216,13 @@ pub fn gather_scene(world: &World) -> Scene {
                     roughness: 1.0,
                     uv_offset: [0.0, 0.0],
                     uv_scale: [1.0, 1.0],
-                    params: [0.0; 16],
+                    params: s.material.params,
                     layer: crate::render::d3::DepthLayer::Normal,
                     blend: crate::render::d3::Blend::Opaque,
                     emissive: [0.0; 3],
                     cast_shadows: false,
                     outline_occlude: true,
-                    cell: 0,
+                    cell,
                 });
             });
         }
