@@ -192,7 +192,7 @@ struct SceneDraw {
 struct ShaderProgram {
     pipelines: Vec<wgpu::RenderPipeline>,
     additive: Vec<wgpu::RenderPipeline>,
-    mask: wgpu::RenderPipeline,
+    mask: Vec<wgpu::RenderPipeline>,
     has_params: bool,
 }
 
@@ -1700,7 +1700,7 @@ impl Gfx {
                 label: Some("scene-mask-fs"),
                 source: wgpu::ShaderSource::Wgsl(MASK_FRAGMENT_WGSL.into()),
             });
-        let mask = self
+        let mask: Vec<wgpu::RenderPipeline> = (0..DEPTH_LAYERS).map(|layer| self
             .gpu
             .device
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1729,7 +1729,7 @@ impl Gfx {
                     depth_write_enabled: Some(false),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
                     stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
+                    bias: depth_bias(layer),
                 }),
                 multisample: wgpu::MultisampleState {
                     count: self.samples,
@@ -1747,7 +1747,7 @@ impl Gfx {
                 }),
                 multiview_mask: None,
                 cache: None,
-            });
+            })).collect();
         ShaderProgram {
             pipelines,
             additive,
@@ -2357,7 +2357,7 @@ impl Gfx {
         };
 
         let nprog = self.programs.len();
-        let mut outline_groups: FastMap<(usize, usize), Vec<Instance>> = FastMap::default();
+        let mut outline_groups: FastMap<(usize, usize, usize, [u32; MATERIAL_FLOATS]), Vec<Instance>> = FastMap::default();
         for item in &scene.outlines {
             let idx = item.mesh.index();
             if idx >= self.meshes.len() || nprog == 0 {
@@ -2365,7 +2365,12 @@ impl Gfx {
             }
             let prog = (item.shader.0 as usize).min(nprog - 1);
             outline_groups
-                .entry((prog, idx))
+                .entry((
+                    prog,
+                    idx,
+                    item.layer.index(),
+                    std::array::from_fn(|i| item.params[i].to_bits()),
+                ))
                 .or_default()
                 .push(Instance {
                     model: item.model.to_cols_array_2d(),
@@ -2382,12 +2387,15 @@ impl Gfx {
                     cell: item.cell,
                 });
         }
-        let outline_draws: Vec<(usize, usize, wgpu::Buffer, u32)> = outline_groups
+        let outline_draws: Vec<(usize, usize, usize, wgpu::BindGroup, wgpu::Buffer, u32)> = outline_groups
             .iter()
-            .map(|(&(prog, mesh), insts)| {
+            .map(|(&(prog, mesh, layer, bits), insts)| {
+                let params: [f32; MATERIAL_FLOATS] = bits.map(f32::from_bits);
                 (
                     prog,
                     mesh,
+                    layer,
+                    self.pooled_params(bytemuck::cast_slice(&params)),
                     self.pooled_instances(bytemuck::cast_slice(insts)),
                     insts.len() as u32,
                 )
@@ -2606,10 +2614,14 @@ impl Gfx {
                     multiview_mask: None,
                 });
                 pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                pass.set_bind_group(1, &self.default_material_bg, &[]);
-                for (prog, mesh_idx, inst, count) in &outline_draws {
+                for (prog, mesh_idx, layer, params, inst, count) in &outline_draws {
                     let mesh = &self.meshes[*mesh_idx];
-                    pass.set_pipeline(&self.programs[*prog].mask);
+                    pass.set_pipeline(&self.programs[*prog].mask[*layer]);
+                    if self.programs[*prog].has_params {
+                        pass.set_bind_group(1, params, &[]);
+                    } else {
+                        pass.set_bind_group(1, &self.default_material_bg, &[]);
+                    }
                     pass.set_bind_group(
                         2,
                         self.mesh_textures
