@@ -136,6 +136,10 @@ pub fn spawn_object(world: &mut World, obj: &GameObjDef) -> Option<Entity> {
     spawn_child(world, obj, None)
 }
 
+pub fn spawn_object_under(world: &mut World, obj: &GameObjDef, parent: Entity) -> Option<Entity> {
+    spawn_child(world, obj, Some(parent))
+}
+
 fn spawn_child(world: &mut World, obj: &GameObjDef, parent: Option<Entity>) -> Option<Entity> {
     let template = obj.from.and_then(|id| {
         world
