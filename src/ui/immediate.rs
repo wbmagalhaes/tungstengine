@@ -2088,7 +2088,7 @@ impl UI {
     }
 
     fn interact_with(&mut self, rect: Rect, id: u64, curve: Transition) -> Response {
-        if self.record_hits {
+        if self.record_hits && self.clip_stack.last().is_none_or(|c| c.overlaps(rect)) {
             self.hits.push((id, rect));
         }
         let hover = self.pointer_over(rect);

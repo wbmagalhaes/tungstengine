@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::ecs::prelude::*;
 
 pub const MATERIAL_FLOATS: usize = 16;
+pub const SKY_DEPTH: f32 = 10000.0;
 
 pub const UNLIT_GLSL: &str = r#"
 vec4 frag(Surface s) {
@@ -231,6 +232,7 @@ fn file_mtime(path: &str) -> Option<std::time::SystemTime> {
 fn compile(source: String) -> (String, String, Vec<ParamField>) {
     let affine = source.contains("#define AFFINE_UV");
     let no_depth = source.contains("#define NO_DEPTH_OUT");
+    let sky_depth = source.contains("#define SKY_DEPTH_OUT");
     let (vertex, fragment) = if source.contains("#version") {
         (source.clone(), source)
     } else {
@@ -278,6 +280,11 @@ fn compile(source: String) -> (String, String, Vec<ParamField>) {
         fragment.replace(
             "depth_out = vec4(length(v_world - u_cam), 0.0, 0.0, 1.0);",
             "depth_out = vec4(0.0);",
+        )
+    } else if sky_depth {
+        fragment.replace(
+            "depth_out = vec4(length(v_world - u_cam), 0.0, 0.0, 1.0);",
+            &format!("depth_out = vec4({SKY_DEPTH:.1}, 0.0, 0.0, 1.0);"),
         )
     } else {
         fragment
@@ -534,6 +541,19 @@ mod tests {
         assert!(!vertex.contains("noperspective"));
         assert!(fragment.contains("v_uv_affine.xy / v_uv_affine.z"));
         compiles(vertex, naga::ShaderStage::Vertex, "VERTEX");
+        compiles(fragment, naga::ShaderStage::Fragment, "FRAGMENT");
+    }
+
+    #[test]
+    fn sky_depth_out_writes_the_clear_depth() {
+        let mut reg = ShaderRegistry::new();
+        let handle = reg.intern(
+            "sky",
+            "#define SKY_DEPTH_OUT\nvec4 frag(Surface s) { return s.color; }".to_string(),
+        );
+        let fragment = reg.fragment_source(handle as usize);
+        assert!(fragment.contains(&format!("depth_out = vec4({SKY_DEPTH:.1}, 0.0, 0.0, 1.0);")));
+        assert!(!fragment.contains("depth_out = vec4(length(v_world - u_cam)"));
         compiles(fragment, naga::ShaderStage::Fragment, "FRAGMENT");
     }
 

@@ -535,6 +535,7 @@ pub struct MeshRegistry {
     images: Vec<Texture2D>,
     models: HashMap<String, Vec<RenderSlot>>,
     names: HashMap<String, Vec<String>>,
+    nodes: HashMap<String, Vec<String>>,
     skeletons: HashMap<String, Arc<Skeleton>>,
     tex_paths: HashMap<String, usize>,
     dirty: Vec<usize>,
@@ -769,6 +770,7 @@ impl MeshRegistry {
         self.images.extend(model.images);
         let mut slots = Vec::with_capacity(model.prims.len());
         let mut names = Vec::with_capacity(model.prims.len());
+        let mut nodes = Vec::with_capacity(model.prims.len());
         for prim in model.prims {
             log::debug!(
                 "  prim node='{}' material='{}' verts={} tex={:?}",
@@ -786,6 +788,7 @@ impl MeshRegistry {
                 bone: prim.bone,
             });
             names.push(prim.name);
+            nodes.push(prim.node);
         }
         let pristine = slots
             .iter()
@@ -802,6 +805,7 @@ impl MeshRegistry {
         self.pristine.insert(path.to_string(), pristine);
         self.models.insert(path.to_string(), slots);
         self.names.insert(path.to_string(), names);
+        self.nodes.insert(path.to_string(), nodes);
         let ov = ModelOverride::load(path).unwrap_or_default();
         let mtime = crate::assets::modified(sidecar_path(path));
         self.apply_override(path, ov);
@@ -975,6 +979,10 @@ impl MeshRegistry {
 
     pub fn slot_names(&self, name: &str) -> Vec<String> {
         self.names.get(name).cloned().unwrap_or_default()
+    }
+
+    pub fn slot_nodes(&self, name: &str) -> Vec<String> {
+        self.nodes.get(name).cloned().unwrap_or_default()
     }
 
     pub fn data(&self) -> &[(Vec<Vertex>, Vec<u32>)] {

@@ -14,7 +14,7 @@ pub use components::{
 };
 pub use gfx::GfxConfig;
 pub use post::{PostChain, PostPass, PostRegistry};
-pub use shader::{MATERIAL_FLOATS, ParamSpec, ShaderRegistry};
+pub use shader::{MATERIAL_FLOATS, ParamSpec, SKY_DEPTH, ShaderRegistry};
 pub use transition::{Transition, TransitionDef, TransitionMask, TransitionView};
 pub use view::{
     CELL_VEC4S, CameraView, Cell, CellParams, CursorRay, Lighting, MeshRegistry, OverlayHook, RenderItem, RenderStats,

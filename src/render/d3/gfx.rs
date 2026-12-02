@@ -10,7 +10,7 @@ use crate::render::ui::UiRenderer;
 use crate::ui::DrawRect;
 
 use super::post::{FULLSCREEN_VERTEX, PASSTHROUGH_FRAGMENT, PostRegistry};
-use super::shader::{MATERIAL_FLOATS, ShaderRegistry};
+use super::shader::{MATERIAL_FLOATS, SKY_DEPTH, ShaderRegistry};
 use super::transition::TransitionView;
 use super::view::{self, CameraView, Scene};
 use crate::texture::Texture2D;
@@ -2065,7 +2065,7 @@ impl Gfx {
                     depth_slice: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 10000.0,
+                            r: SKY_DEPTH as f64,
                             g: 0.0,
                             b: 0.0,
                             a: 1.0,
@@ -2529,7 +2529,7 @@ impl Gfx {
                         depth_slice: None,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(wgpu::Color {
-                                r: 10000.0,
+                                r: SKY_DEPTH as f64,
                                 g: 0.0,
                                 b: 0.0,
                                 a: 1.0,
