@@ -108,6 +108,7 @@ pub struct ModelViewer {
     search: String,
     scroll: (f32, f32),
     closed: BTreeSet<String>,
+    folded: bool,
     selected: Option<String>,
     yaw: f32,
     pitch: f32,
@@ -136,6 +137,7 @@ impl ModelViewer {
             search: String::new(),
             scroll: (0.0, 0.0),
             closed: BTreeSet::new(),
+            folded: false,
             selected: None,
             yaw: START_YAW,
             pitch: START_PITCH,
@@ -179,8 +181,25 @@ impl ModelViewer {
     pub fn rescan(&mut self) {
         let mut files = Vec::new();
         collect(Path::new(&self.root), &mut files);
-        files.sort();
+        files.sort_by_key(|f| tree_key(f));
         self.files = files;
+        if !self.folded {
+            self.folded = true;
+            let nested = self.nested_folders();
+            self.closed.extend(nested);
+        }
+    }
+
+    fn nested_folders(&self) -> Vec<String> {
+        self.files
+            .iter()
+            .flat_map(|f| {
+                let parts: Vec<&str> = self.relative(f).split('/').collect();
+                (1..parts.len().saturating_sub(1))
+                    .map(|d| parts[..=d].join("/"))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
     }
 
     fn relative<'a>(&self, path: &'a str) -> &'a str {
@@ -188,6 +207,16 @@ impl ModelViewer {
             .map(|p| p.trim_start_matches('/'))
             .unwrap_or(path)
     }
+}
+
+fn tree_key(path: &str) -> Vec<(bool, String)> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let last = parts.len().saturating_sub(1);
+    parts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (i == last, p.to_lowercase()))
+        .collect()
 }
 
 fn collect(dir: &Path, out: &mut Vec<String>) {
@@ -1000,5 +1029,25 @@ mod shader_tests {
             .filter(|t| (0..3).any(|k| t.iter().all(|v| v.color[k] == 1.0)))
             .count();
         assert_eq!(hidden, verts.len() / 3);
+    }
+}
+
+#[cfg(test)]
+mod fold_tests {
+    use super::*;
+
+    #[test]
+    fn folders_list_before_files_and_only_the_first_level_starts_open() {
+        let mut v = ModelViewer::new("assets");
+        let mut files = vec![
+            "assets/station/gate.glb".to_string(),
+            "assets/station/props/b.glb".to_string(),
+            "assets/items/a.glb".to_string(),
+        ];
+        files.sort_by_key(|f| tree_key(f));
+        assert_eq!(files[1], "assets/station/props/b.glb");
+        v.files = files;
+        let nested = v.nested_folders();
+        assert_eq!(nested, vec!["station/props".to_string()]);
     }
 }
