@@ -7,7 +7,7 @@ use glam::{Mat4, Quat, Vec3};
 use crate::animation::{Clip, Joint, JointAnim, Skeleton};
 use crate::color::Color;
 use crate::ecs::prelude::*;
-use crate::ecs::{Baked, FastMap};
+use crate::ecs::Baked;
 
 use crate::texture::Texture2D;
 
@@ -22,49 +22,50 @@ fn local_matrix(world: &World, e: Entity) -> Mat4 {
         .unwrap_or(Mat4::IDENTITY)
 }
 
-fn resolve_transform(world: &mut World, e: Entity, done: &mut FastMap<Entity, Mat4>) -> Mat4 {
-    let mut chain = vec![e];
-    let mut base = Mat4::IDENTITY;
-    while let Some(&top) = chain.last() {
-        if let Some(&known) = done.get(&top) {
-            chain.pop();
-            base = known;
-            break;
+fn place(
+    world: &mut World,
+    kids: &crate::ecs::FastMap<Entity, Vec<Entity>>,
+    e: Entity,
+    parent: Mat4,
+    depth: usize,
+) {
+    let baked = world.has::<Static>(e) && world.has::<Baked>(e);
+    let stored = world.get::<GlobalTransform>(e).map(|g| g.0);
+    let base = match (baked, stored) {
+        (true, Some(m)) => m,
+        _ => {
+            let m = parent * local_matrix(world, e);
+            match world.get_mut::<GlobalTransform>(e) {
+                Some(g) => g.0 = m,
+                None => world.insert(e, GlobalTransform(m)),
+            }
+            if world.has::<Static>(e) {
+                world.insert(e, Baked);
+            }
+            m
         }
-        match world.get::<Parent>(top).map(|p| p.0) {
-            Some(parent) if chain.len() < MAX_HIERARCHY_DEPTH => chain.push(parent),
-            _ => break,
+    };
+    if depth >= MAX_HIERARCHY_DEPTH {
+        return;
+    }
+    if let Some(list) = kids.get(&e) {
+        for &child in list {
+            place(world, kids, child, base, depth + 1);
         }
     }
-    for &node in chain.iter().rev() {
-        let baked = world.has::<Static>(node) && world.has::<Baked>(node);
-        let stored = world.get::<GlobalTransform>(node).map(|g| g.0);
-        base = match (baked, stored) {
-            (true, Some(m)) => m,
-            _ => base * local_matrix(world, node),
-        };
-        done.insert(node, base);
-        if !baked {
-            match world.get_mut::<GlobalTransform>(node) {
-                Some(g) => g.0 = base,
-                None => world.insert(node, GlobalTransform(base)),
-            }
-            if world.has::<Static>(node) {
-                world.insert(node, Baked);
-            }
-        }
-    }
-    base
 }
 
 pub fn propagate_transforms(world: &mut World) {
-    let ents: Vec<Entity> = world.query::<(&Transform,)>().map(|(e, _)| e).collect();
-    let mut done = FastMap::default();
-    done.reserve(ents.len());
-    for e in ents {
-        if !done.contains_key(&e) {
-            resolve_transform(world, e, &mut done);
+    let mut kids: crate::ecs::FastMap<Entity, Vec<Entity>> = crate::ecs::FastMap::default();
+    let mut roots = Vec::new();
+    for (e, _) in world.query::<(&Transform,)>() {
+        match world.get::<Parent>(e).map(|p| p.0) {
+            Some(p) if world.get::<Transform>(p).is_some() => kids.entry(p).or_default().push(e),
+            _ => roots.push(e),
         }
+    }
+    for e in roots {
+        place(world, &kids, e, Mat4::IDENTITY, 0);
     }
 }
 
