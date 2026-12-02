@@ -89,7 +89,10 @@ fn browse(
     let mut y = body_y;
     if empty {
         let r = Rect::new(panel.x + 8.0, y, W - 16.0, ROW_H - 2.0).with_z(Z);
-        if ui.add(Button::new(r, "Empty").id("browse-empty").text_left()).clicked() {
+        if ui
+            .add(Button::new(r, "Empty").id("browse-empty").text_left())
+            .clicked()
+        {
             return Some(None);
         }
         y += ROW_H;
@@ -97,8 +100,14 @@ fn browse(
     let rows = browse_len(kind, b, false).clamp(1, MAX_ROWS);
     let list = Rect::new(panel.x + 8.0, y, W - 16.0, rows as f32 * ROW_H).with_z(Z);
     let root = Path::new(kind.dir());
-    ui.add(DirTree::new(list, ("browse", kind.title()), root, &b.files, &mut b.tree))
-        .map(Some)
+    ui.add(DirTree::new(
+        list,
+        ("browse", kind.title()),
+        root,
+        &b.files,
+        &mut b.tree,
+    ))
+    .map(Some)
 }
 
 pub fn frame(

@@ -1,11 +1,12 @@
 use tungstengine::ecs::prelude::*;
-use tungstengine::ui::{Rect, UI, button};
+use tungstengine::ui::{Rect, Tabs, UI};
 
 pub type ModuleFrame = fn(&mut World, &mut UI);
 
-const TAB_W: f32 = 120.0;
-const TAB_H: f32 = 26.0;
+const TAB_W: f32 = 110.0;
 const TAB_Z: f32 = 100.0;
+const TAB_PAD: f32 = 2.0;
+pub const SHELL_H: f32 = 28.0;
 
 #[derive(Clone, Copy)]
 pub struct EditorModule {
@@ -17,6 +18,28 @@ pub struct EditorModule {
 pub struct EditorShell {
     modules: Vec<EditorModule>,
     active: usize,
+    pub bar_owner: Option<usize>,
+    #[cfg(feature = "scene")]
+    menu: crate::scene::menu::MenuState,
+}
+
+pub fn modes(world: &World) -> (Vec<&'static str>, usize) {
+    world
+        .resource::<EditorShell>()
+        .map(|s| (s.modules.iter().map(|m| m.name).collect(), s.active))
+        .unwrap_or_default()
+}
+
+pub fn set_mode(world: &mut World, i: usize) {
+    if let Ok(s) = world.resource_mut::<EditorShell>()
+        && i < s.modules.len()
+    {
+        s.active = i;
+        #[cfg(feature = "scene")]
+        {
+            s.menu = Default::default();
+        }
+    }
 }
 
 impl EditorShell {
@@ -77,18 +100,43 @@ pub fn frame(world: &mut World, ui: &mut UI) {
         return;
     };
     let tabs: Vec<&'static str> = shell.modules.iter().map(|m| m.name).collect();
-    (module.frame)(world, ui);
-    if tabs.len() < 2 {
+    let active = shell.active;
+    let owner = shell.bar_owner;
+    #[cfg(feature = "scene")]
+    if owner.is_some() && owner != Some(active) {
+        let mut menu = shell.menu;
+        use crate::scene::menu;
+        let list = menu::menus(&tabs, active, false);
+        menu::block(ui, &list, &menu);
+        (module.frame)(world, ui);
+        let title = tabs[active];
+        let picked = menu::bar(ui, &list, &mut menu, title, |c| {
+            c == menu::Cmd::Mode(active)
+        });
+        if let Ok(s) = world.resource_mut::<EditorShell>() {
+            s.menu = menu;
+        }
+        if let Some(menu::Cmd::Mode(i)) = picked {
+            set_mode(world, i);
+        }
         return;
     }
-    let right = ui.width - tabs.len() as f32 * (TAB_W + 4.0);
-    for (i, name) in tabs.into_iter().enumerate() {
-        let r = Rect::new(right + i as f32 * (TAB_W + 4.0), 4.0, TAB_W, TAB_H).with_z(TAB_Z);
-        if button(ui, r, name, true, &format!("editor-tab-{i}"))
-            && let Ok(s) = world.resource_mut::<EditorShell>()
-        {
-            s.active = i;
-        }
+    (module.frame)(world, ui);
+    if tabs.len() < 2 || owner.is_some() {
+        return;
+    }
+    let w = tabs.len() as f32 * TAB_W;
+    let r = Rect::new(ui.width - w - TAB_PAD, TAB_PAD, w, SHELL_H - TAB_PAD * 2.0).with_z(TAB_Z);
+    ui.block_pointer(r);
+    if let Some(i) = ui.add(
+        Tabs::new(r, &tabs)
+            .selected(active)
+            .width(TAB_W)
+            .id("editor-tabs"),
+    ) && i != active
+        && let Ok(s) = world.resource_mut::<EditorShell>()
+    {
+        s.active = i;
     }
 }
 

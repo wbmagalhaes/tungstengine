@@ -1,8 +1,8 @@
 use tungstengine::ecs::prelude::*;
 use tungstengine::physics::Collider;
 use tungstengine::raycast::{closest, collider_hit, mesh_hit, ray_sphere, subtree};
-use tungstengine::render::d3::prelude::*;
 use tungstengine::render::d3::Hidden;
+use tungstengine::render::d3::prelude::*;
 
 use super::state::Placed;
 

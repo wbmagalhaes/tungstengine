@@ -8,9 +8,9 @@ use uuid::Uuid;
 use tungstengine::ecs::prelude::*;
 use tungstengine::scene::{self, GameObjDef, SceneHeader};
 
-use super::node::{self, NodeRef};
 use super::format::{apply_pose, format_scene};
-use super::state::{DocKind, EditorState, Placed, default_grid, file_name, file_stem, PREFABS_DIR};
+use super::node::{self, NodeRef};
+use super::state::{DocKind, EditorState, PREFABS_DIR, Placed, default_grid, file_name, file_stem};
 use super::viewport::{apply_transform, spawn_marker};
 
 fn set_status(world: &mut World, msg: String) {
@@ -115,7 +115,12 @@ pub fn scene_text(
     objects: Vec<GameObjDef>,
 ) -> String {
     let mut objects = objects;
-    let rank = |d: &GameObjDef| order.iter().position(|id| *id == d.id).unwrap_or(usize::MAX);
+    let rank = |d: &GameObjDef| {
+        order
+            .iter()
+            .position(|id| *id == d.id)
+            .unwrap_or(usize::MAX)
+    };
     objects.sort_by_key(rank);
     let mut table = raw.clone();
     let lighting = header
@@ -125,7 +130,10 @@ pub fn scene_text(
     let raw_lighting = raw
         .get("lighting")
         .cloned()
-        .and_then(|v| v.try_into::<tungstengine::scene::d3::def::LightingDef>().ok())
+        .and_then(|v| {
+            v.try_into::<tungstengine::scene::d3::def::LightingDef>()
+                .ok()
+        })
         .and_then(|l| toml::Value::try_from(l).ok());
     if lighting != raw_lighting {
         match lighting {
@@ -147,7 +155,11 @@ pub fn open_scene(world: &mut World, path: &Path) {
     let file = scene::read_scene_file(path);
     let order: Vec<Uuid> = file.objects.iter().map(|o| o.id).collect();
     let raw_header = file.header.clone();
-    let grid_id = file.objects.iter().find(|o| o.walk_grid().is_some()).map(|o| o.id);
+    let grid_id = file
+        .objects
+        .iter()
+        .find(|o| o.walk_grid().is_some())
+        .map(|o| o.id);
     let objects = file.objects;
     let header = scene::read_scene_header(path);
     clear(world);

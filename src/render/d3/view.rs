@@ -6,8 +6,8 @@ use glam::{Mat4, Quat, Vec3};
 
 use crate::animation::{Clip, Joint, JointAnim, Skeleton};
 use crate::color::Color;
-use crate::ecs::prelude::*;
 use crate::ecs::Baked;
+use crate::ecs::prelude::*;
 
 use crate::texture::Texture2D;
 
@@ -758,7 +758,12 @@ impl MeshRegistry {
         }
     }
 
-    pub fn part_texture(&mut self, path: &str, slot: usize, texture: Option<&str>) -> Option<usize> {
+    pub fn part_texture(
+        &mut self,
+        path: &str,
+        slot: usize,
+        texture: Option<&str>,
+    ) -> Option<usize> {
         match texture {
             Some(t) => self.load_texture(t),
             None => self.pristine(path).get(slot).and_then(|p| p.image),

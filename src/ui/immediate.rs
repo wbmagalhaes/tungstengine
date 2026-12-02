@@ -103,6 +103,12 @@ pub enum LineIcon {
     Check,
     ChevronDown,
     ChevronUp,
+    Play,
+    Pause,
+    Stop,
+    StepBack,
+    StepForward,
+    Loop,
 }
 
 #[derive(Clone, Copy)]
@@ -1375,6 +1381,63 @@ impl UI {
                 };
                 self.line_z((x - h, y - tip), (x, y + tip), color, width, z);
                 self.line_z((x + h, y - tip), (x, y + tip), color, width, z);
+            }
+            LineIcon::Play => {
+                self.quad_z(
+                    [
+                        (x - h * 0.7, y - h),
+                        (x + h, y),
+                        (x - h * 0.7, y + h),
+                        (x - h * 0.7, y + h),
+                    ],
+                    color,
+                    z,
+                );
+            }
+            LineIcon::Pause => {
+                let bar = size * 0.3;
+                for dx in [-h * 0.55, h * 0.55] {
+                    let r = Rect::new(x + dx - bar / 2.0, y - h, bar, size).with_z(z);
+                    self.fill(r, color);
+                }
+            }
+            LineIcon::Stop => {
+                let s = size * 0.8;
+                self.fill(Rect::new(x - s / 2.0, y - s / 2.0, s, s).with_z(z), color);
+            }
+            LineIcon::StepBack | LineIcon::StepForward => {
+                let dir = if matches!(icon, LineIcon::StepForward) {
+                    1.0
+                } else {
+                    -1.0
+                };
+                let base = x - dir * h * 0.7;
+                let tip = x + dir * h * 0.5;
+                self.quad_z(
+                    [(base, y - h), (tip, y), (base, y + h), (base, y + h)],
+                    color,
+                    z,
+                );
+                let bar = Rect::new(x + dir * h * 0.6 - width / 2.0, y - h, width, size).with_z(z);
+                self.fill(bar, color);
+            }
+            LineIcon::Loop => {
+                let (l, r, t, b) = (x - h, x + h, y - h * 0.6, y + h * 0.6);
+                self.line_z((l, t), (r, t), color, width, z);
+                self.line_z((r, t), (r, b), color, width, z);
+                self.line_z((r, b), (l + h * 0.4, b), color, width, z);
+                self.line_z((l, b), (l, t), color, width, z);
+                let a = h * 0.45;
+                self.quad_z(
+                    [
+                        (l + h * 0.4, b - a),
+                        (l - h * 0.1, b),
+                        (l + h * 0.4, b + a),
+                        (l + h * 0.4, b + a),
+                    ],
+                    color,
+                    z,
+                );
             }
         }
     }

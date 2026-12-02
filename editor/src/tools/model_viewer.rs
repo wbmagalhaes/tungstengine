@@ -28,6 +28,7 @@ const ROW_H: f32 = 26.0;
 const SEARCH_H: f32 = 34.0;
 const TEXT: f32 = 15.0;
 const BAR_H: f32 = 44.0;
+const TOP: f32 = crate::shell::SHELL_H;
 const Z: f32 = 40.0;
 const BACKDROP: Color = Color::rgb(24, 26, 32);
 const NORMAL: Color = Color::rgb(90, 160, 255);
@@ -199,6 +200,10 @@ impl ModelViewer {
         if let Some((center, radius)) = fit {
             self.frame(center, radius);
         }
+    }
+
+    pub fn files(&self) -> &[PathBuf] {
+        &self.files
     }
 
     pub fn rescan(&mut self) {
@@ -544,15 +549,11 @@ fn write_sidecar(_path: &str, _ov: &ModelOverride) -> std::io::Result<()> {
 }
 
 pub fn save(world: &mut World) {
-    let Some((path, ov)) = world
-        .resource::<ModelViewer>()
-        .ok()
-        .and_then(|v| {
-            let path = v.selected.clone()?;
-            let names = v.cache.get(&path)?.names.clone();
-            Some((path, v.draft.pruned().named(&names)))
-        })
-    else {
+    let Some((path, ov)) = world.resource::<ModelViewer>().ok().and_then(|v| {
+        let path = v.selected.clone()?;
+        let names = v.cache.get(&path)?.names.clone();
+        Some((path, v.draft.pruned().named(&names)))
+    }) else {
         return;
     };
     let result = write_sidecar(&path, &ov);
@@ -690,7 +691,11 @@ pub fn scene(world: &World) -> Option<Scene> {
             let offset = part.matrix(p.pivots[i]);
             let model = animator.map_or(Mat4::IDENTITY, |a| a.delta(s.bone)) * offset;
             let mut material = part.material(p.base[i]);
-            let mesh = if v.textured { p.textured[i] } else { p.plain[i] };
+            let mesh = if v.textured {
+                p.textured[i]
+            } else {
+                p.plain[i]
+            };
             if !v.colors {
                 material = Material::LIT.color(component_color(i)).faces(Faces::Both);
             }
@@ -867,22 +872,22 @@ pub fn draw(world: &mut World, ui: &mut UI) -> bool {
         return false;
     }
     let selected = v.selected.clone();
-    let panel = Rect::new(0.0, 0.0, PANEL_W, ui.height).with_z(Z);
+    let panel = Rect::new(0.0, TOP, PANEL_W, ui.height - TOP).with_z(Z);
     ui.block_pointer(panel);
     ui.fill(panel, ui.theme.panel_bg);
 
     let mut picked: Option<PathBuf> = None;
     if let Ok(v) = world.resource_mut::<ModelViewer>() {
-        let search = Rect::new(PAD, PAD, PANEL_W - PAD * 2.0, SEARCH_H).with_z(Z + 0.1);
+        let search = Rect::new(PAD, TOP + PAD, PANEL_W - PAD * 2.0, SEARCH_H).with_z(Z + 0.1);
         ui.add(
             TextInput::new(search, "model-viewer-search", &mut v.search)
                 .placeholder("search models"),
         );
         let body = Rect::new(
             PAD,
-            PAD * 2.0 + SEARCH_H,
+            TOP + PAD * 2.0 + SEARCH_H,
             PANEL_W - PAD * 2.0,
-            ui.height - SEARCH_H - PAD * 3.0,
+            ui.height - TOP - SEARCH_H - PAD * 3.0,
         )
         .with_z(Z + 0.1);
         let root = PathBuf::from(&v.root);
@@ -896,17 +901,17 @@ pub fn draw(world: &mut World, ui: &mut UI) -> bool {
 
     let view = Rect::new(
         PANEL_W,
-        BAR_H,
+        TOP + BAR_H,
         ui.width - PANEL_W - EDIT_W,
-        ui.height - BAR_H,
+        ui.height - TOP - BAR_H,
     );
     let mut action = editor(world, ui);
-    let bar = Rect::new(PANEL_W, 0.0, ui.width - PANEL_W, BAR_H).with_z(Z);
+    let bar = Rect::new(PANEL_W, TOP, ui.width - PANEL_W, BAR_H).with_z(Z);
     ui.block_pointer(bar);
     ui.fill(bar, ui.theme.panel_bg.with_alpha(0.85));
     if let Ok(v) = world.resource_mut::<ModelViewer>() {
         let mut x = PANEL_W + PAD;
-        let y = (BAR_H - 24.0) * 0.5;
+        let y = TOP + (BAR_H - 24.0) * 0.5;
         let has_bones = v.animator.is_some();
         for (value, label) in [
             (&mut v.colors, "colors"),
@@ -1202,7 +1207,13 @@ fn part_editor(
 fn editor(world: &mut World, ui: &mut UI) -> Option<EditAction> {
     let v = world.resource_mut::<ModelViewer>().ok()?;
     let path = v.selected.clone()?;
-    let panel = Rect::new(ui.width - EDIT_W, BAR_H, EDIT_W, ui.height - BAR_H).with_z(Z);
+    let panel = Rect::new(
+        ui.width - EDIT_W,
+        TOP + BAR_H,
+        EDIT_W,
+        ui.height - TOP - BAR_H,
+    )
+    .with_z(Z);
     ui.block_pointer(panel);
     ui.fill(panel, ui.theme.panel_bg);
     let p = v.cache.get(&path)?;
@@ -1244,9 +1255,7 @@ fn editor(world: &mut World, ui: &mut UI) -> Option<EditAction> {
                     } else if resp.hovered {
                         ui.fill(r, ui.theme.button_hover);
                     }
-                    let m = draft
-                        .part(i)
-                        .map_or(base[i], |o| o.material(base[i]));
+                    let m = draft.part(i).map_or(base[i], |o| o.material(base[i]));
                     let sw = Rect::new(ox + 6.0, y + (ROW_H - SWATCH) * 0.5, SWATCH, SWATCH)
                         .with_z(Z + 0.3);
                     ui.fill(sw, m.color.with_alpha(1.0));
@@ -1273,8 +1282,7 @@ fn editor(world: &mut World, ui: &mut UI) -> Option<EditAction> {
                 y += 10.0;
                 if let Some(i) = current.filter(|i| *i < names.len()) {
                     let part = draft.part_mut(i, &names[i]);
-                    let (end, texture) =
-                        part_editor(
+                    let (end, texture) = part_editor(
                         ui,
                         (ox, y, body.w),
                         part,
@@ -1300,11 +1308,7 @@ fn editor(world: &mut World, ui: &mut UI) -> Option<EditAction> {
             v.part = Some(i);
             let m = v.draft.part(i).map_or(base[i], |o| o.material(base[i]));
             v.hsv = m.color.to_hsv();
-            let glow = v
-                .draft
-                .part(i)
-                .and_then(|o| o.emissive)
-                .unwrap_or([1.0; 3]);
+            let glow = v.draft.part(i).and_then(|o| o.emissive).unwrap_or([1.0; 3]);
             v.glow_hsv = Color::new(glow[0], glow[1], glow[2], 1.0).to_hsv();
         }
     }
@@ -1323,7 +1327,14 @@ fn editor(world: &mut World, ui: &mut UI) -> Option<EditAction> {
             ui.theme.disabled_fg,
         ),
     };
-    ui.label(panel.x + PAD, foot + 6.0, &status, color, TEXT - 2.0, Z + 0.2);
+    ui.label(
+        panel.x + PAD,
+        foot + 6.0,
+        &status,
+        color,
+        TEXT - 2.0,
+        Z + 0.2,
+    );
     let half = (EDIT_W - PAD * 3.0) * 0.5;
     let r = Rect::new(panel.x + PAD, foot + 32.0, half, 30.0).with_z(Z + 0.2);
     if button(ui, r, "save", dirty, "model-editor-save") {

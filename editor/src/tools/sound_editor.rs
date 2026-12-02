@@ -4,17 +4,19 @@ use tungstengine::audio::{Audio, Drone, SAMPLE_RATE, Volume};
 use tungstengine::ecs::prelude::*;
 use tungstengine::rng::Rng;
 use tungstengine::sfx::{Param, Sfx, SfxBank, SfxEntry, Spatial};
-use tungstengine::ui::{DirTree, DirTreeState, Rect, Slider, Tabs, UI, Waveform, Widget, button};
+use tungstengine::ui::{
+    DirTree, DirTreeState, Rect, Slider, UI, Waveform, Widget, button, peak_db,
+};
 
 const PAD: f32 = 20.0;
 const LIST_W: f32 = 250.0;
-const TAB_H: f32 = 32.0;
 const ROW: f32 = 26.0;
 const GAP: f32 = 6.0;
 const SLIDER: f32 = 30.0;
 const HALF_GAP: f32 = 12.0;
-const WAVE_H: f32 = 110.0;
-const WAVE_SCALE: f32 = 1.2;
+const WAVE_MIN_H: f32 = 220.0;
+const WAVE_SHARE: f32 = 0.38;
+const HEADER_H: f32 = 44.0;
 const MAX_DISTANCE: f32 = 30.0;
 
 struct Wave {
@@ -26,8 +28,6 @@ struct Wave {
 #[derive(Resource)]
 pub struct SoundEditor {
     title: String,
-    groups: Vec<String>,
-    group: usize,
     picked: Option<String>,
     edits: BTreeMap<String, SfxEntry>,
     variant: usize,
@@ -45,11 +45,9 @@ pub struct SoundEditor {
 }
 
 impl SoundEditor {
-    pub fn new(title: &str, groups: &[&str]) -> Self {
+    pub fn new(title: &str) -> Self {
         SoundEditor {
             title: title.to_string(),
-            groups: groups.iter().map(|g| g.to_string()).collect(),
-            group: 0,
             picked: None,
             edits: BTreeMap::new(),
             variant: 0,
@@ -73,19 +71,6 @@ pub fn stop(world: &mut World) {
         ed.looping = None;
         ed.started = None;
     }
-}
-
-fn groups(ed: &SoundEditor, bank: &SfxBank) -> Vec<String> {
-    let mut out = ed.groups.clone();
-    let mut extra: Vec<String> = bank
-        .entries()
-        .map(|(_, e)| e.group.clone())
-        .filter(|g| !out.contains(g))
-        .collect();
-    extra.sort();
-    extra.dedup();
-    out.extend(extra);
-    out
 }
 
 fn placement(world: &World, ed: &SoundEditor, entry: &SfxEntry) -> (f32, f32) {
@@ -181,7 +166,7 @@ fn sliders(ui: &mut UI, params: Vec<Param<'_>>, x: f32, y: &mut f32, w: f32, z: 
 
 pub fn draw(world: &mut World, ui: &mut UI, card: Rect) {
     if world.resource::<SoundEditor>().is_err() {
-        world.insert_resource(SoundEditor::new("Sounds", &[]));
+        world.insert_resource(SoundEditor::new("Sounds"));
     }
     update_loop(world);
     let width = card.w;
@@ -206,8 +191,7 @@ pub fn draw(world: &mut World, ui: &mut UI, card: Rect) {
         );
         return;
     };
-    let all_groups = groups(ed, bank);
-    if all_groups.is_empty() {
+    if bank.entries().next().is_none() {
         ui.label(
             card.x + PAD,
             card.y + 70.0,
@@ -218,7 +202,6 @@ pub fn draw(world: &mut World, ui: &mut UI, card: Rect) {
         );
         return;
     }
-    let mut group = ed.group.min(all_groups.len() - 1);
     let mut picked = ed.picked.clone();
     let mut variant = ed.variant;
     let mut rolled = ed.rolled;
@@ -229,24 +212,8 @@ pub fn draw(world: &mut World, ui: &mut UI, card: Rect) {
     let looping = ed.looping.as_ref().map(|(n, _)| n.clone());
 
     let (tree_state, body_h) = (ed.tree.clone(), ed.body_h);
-    let tabs_y = card.y + PAD + 40.0;
-    let labels: Vec<&str> = all_groups.iter().map(String::as_str).collect();
-    let tabs_rect = Rect::new(card.x + PAD, tabs_y, width - PAD * 2.0, TAB_H).with_z(z + 0.01);
-    let tab_w = ((width - PAD * 2.0) / labels.len() as f32).min(160.0);
-    if let Some(g) = ui.add(
-        Tabs::new(tabs_rect, &labels)
-            .selected(group)
-            .width(tab_w)
-            .id("sfx-groups"),
-    ) && g != group
-    {
-        group = g;
-        picked = None;
-    }
-
     let listed: Vec<(String, String, bool)> = bank
         .entries()
-        .filter(|(_, e)| e.group == all_groups[group])
         .map(|(n, e)| {
             let label = if e.label.is_empty() { n } else { &e.label };
             let dirty = ed.edits.get(n).is_some_and(|x| x != e);
@@ -260,7 +227,7 @@ pub fn draw(world: &mut World, ui: &mut UI, card: Rect) {
         picked = listed.first().map(|(n, _, _)| n.clone());
     }
 
-    let top = tabs_y + TAB_H + 16.0;
+    let top = card.y + PAD + HEADER_H;
     let list_view =
         Rect::new(card.x + PAD, top, LIST_W, card.y + card.h - top - PAD).with_z(z + 0.01);
     let root = std::path::PathBuf::from(bank.dir());
@@ -269,7 +236,11 @@ pub fn draw(world: &mut World, ui: &mut UI, card: Rect) {
         let i = files.iter().position(|f| f == p)?;
         let (name, label, dirty) = &listed[i];
         let mark = if *dirty { " *" } else { "" };
-        let playing = if looping.as_deref() == Some(name) { " (loop)" } else { "" };
+        let playing = if looping.as_deref() == Some(name) {
+            " (loop)"
+        } else {
+            ""
+        };
         Some(format!("{label}{mark}{playing}"))
     };
     let current = picked.as_ref().map(|n| bank.path_for(n));
@@ -304,34 +275,44 @@ pub fn draw(world: &mut World, ui: &mut UI, card: Rect) {
 
     let x = card.x + PAD * 2.0 + LIST_W;
     let w = width - LIST_W - PAD * 3.0 - 10.0;
-    let body_view = Rect::new(x, top, w + 10.0, card.y + card.h - top - PAD).with_z(z + 0.01);
-    let body_off = ui.scroll_y("sfx-body", body_view, body_h);
-    ui.push_clip(body_view);
-    let mut y = top - body_off;
     let label = if entry.label.is_empty() {
-        &name
+        name.clone()
     } else {
-        &entry.label
+        entry.label.clone()
     };
-    ui.label(x, y, label, title, 18.0, z + 0.01);
+    ui.label(x, top, &label, title, 18.0, z + 0.01);
     let tag = format!("{name}.toml  {}", entry.sound.kind());
     ui.label(
         x + w - ui.text_width(12.0, &tag),
-        y + 4.0,
+        top + 4.0,
         &tag,
         note,
         12.0,
         z + 0.01,
     );
-    y += 28.0;
+    let mut head_y = top + 28.0;
     if let Some(text) = &entry.note {
         for line in ui.wrap_text(13.0, text, w) {
-            ui.label(x, y, &line, note, 13.0, z + 0.01);
-            y += 17.0;
+            ui.label(x, head_y, &line, note, 13.0, z + 0.01);
+            head_y += 17.0;
         }
-        y += 4.0;
+        head_y += 4.0;
     }
-
+    let wave_h = ((card.y + card.h - head_y) * WAVE_SHARE).max(WAVE_MIN_H);
+    let wave_rect = Rect::new(x, head_y, w, wave_h).with_z(z + 0.01);
+    let caption_y = head_y + wave_h + 4.0;
+    let buttons_y = caption_y + 22.0;
+    let body_top = buttons_y + ROW + 6.0 + PAD;
+    let body_view = Rect::new(
+        x,
+        body_top,
+        w + 10.0,
+        (card.y + card.h - body_top - PAD).max(40.0),
+    )
+    .with_z(z + 0.01);
+    let body_off = ui.scroll_y("sfx-body", body_view, body_h);
+    ui.push_clip(body_view);
+    let mut y = body_top - body_off;
     let before = entry.clone();
     let count = entry.variant_count();
     variant = variant.min(count - 1);
@@ -428,7 +409,6 @@ pub fn draw(world: &mut World, ui: &mut UI, card: Rect) {
     let preview = rolled.unwrap_or_else(|| entry.variant(variant));
     let fresh = |wave: &Wave| wave.sound == preview && wave.spin == spin;
     let rebuild = ed.wave.as_ref().is_none_or(|wave| !fresh(wave));
-    let wave_rect = Rect::new(x, y, w, WAVE_H).with_z(z + 0.01);
     let fresh_samples = rebuild.then(|| preview.samples(spin));
     let samples: &[f32] = fresh_samples
         .as_deref()
@@ -446,14 +426,22 @@ pub fn draw(world: &mut World, ui: &mut UI, card: Rect) {
                 (t <= 1.0).then_some(t)
             }
         });
-    ui.add(Waveform::new(wave_rect, samples).head(head).scale(WAVE_SCALE));
+    let body_content = y - (body_top - body_off);
+    ui.pop_clip();
+    ui.add(
+        Waveform::new(wave_rect, samples)
+            .head(head)
+            .normalize(true)
+            .seconds(seconds),
+    );
+    let peak = peak_db(samples);
     let caption = if rolled.is_some() {
-        format!("{seconds:.2} s  random roll")
+        format!("{seconds:.2} s   peak {peak:.1} dB (view normalized)   random roll")
     } else {
-        format!("{seconds:.2} s")
+        format!("{seconds:.2} s   peak {peak:.1} dB (view normalized)")
     };
-    ui.label(x, y + WAVE_H + 4.0, &caption, note, 12.0, z + 0.01);
-    y += WAVE_H + 24.0;
+    ui.label(x, caption_y, &caption, note, 12.0, z + 0.01);
+    let mut y = buttons_y;
 
     let dirty = entry != saved;
     let looping_this = looping.as_deref() == Some(name.as_str());
@@ -470,17 +458,22 @@ pub fn draw(world: &mut World, ui: &mut UI, card: Rect) {
         "sfx-save",
     );
     let revert = button(ui, button_at(3.0), "Revert", dirty, "sfx-revert");
-    y += ROW + 18.0;
+    y += ROW + 10.0;
+    let mut sx = x;
     if let Some((text, ok_flag)) = &status {
-        ui.label(x, y, text, if *ok_flag { ok } else { warn }, 13.0, z + 0.01);
-        y += 20.0;
+        ui.label(
+            sx,
+            y,
+            text,
+            if *ok_flag { ok } else { warn },
+            13.0,
+            z + 0.01,
+        );
+        sx += ui.text_width(13.0, text) + 16.0;
     }
-    for e in errors.iter().take(4) {
-        ui.label(x, y, e, warn, 12.0, z + 0.01);
-        y += 16.0;
+    if let Some(e) = errors.first() {
+        ui.label(sx, y, e, warn, 12.0, z + 0.01);
     }
-    ui.pop_clip();
-    let body_content = y - (top - body_off);
 
     let mut save_result = None;
     if save {
@@ -517,7 +510,6 @@ pub fn draw(world: &mut World, ui: &mut UI, card: Rect) {
             ed.looping = None;
             ed.started = None;
         }
-        ed.group = group;
         ed.picked = picked;
         ed.variant = variant;
         ed.rolled = rolled;

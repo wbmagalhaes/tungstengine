@@ -7,7 +7,7 @@ use tungstengine::ui::{Rect, UI};
 
 use model_viewer::ModelViewer;
 
-const TOP: f32 = 40.0;
+const TOP: f32 = crate::shell::SHELL_H;
 pub const MODELS_ROOT: &str = "assets/models";
 
 pub fn models_frame(world: &mut World, ui: &mut UI) {
@@ -26,6 +26,6 @@ pub fn models_frame(world: &mut World, ui: &mut UI) {
 }
 
 pub fn sounds_frame(world: &mut World, ui: &mut UI) {
-    let card = Rect::new(0.0, TOP, ui.width, ui.height - TOP).with_z(20.0);
+    let card = Rect::new(0.0, TOP, ui.width, ui.height - TOP).with_z(-1.0);
     sound_editor::draw(world, ui, card);
 }

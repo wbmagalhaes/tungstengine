@@ -6,7 +6,7 @@ use tungstengine::ecs::prelude::*;
 use tungstengine::scene::{GameObjDef, Prefabs, component_type};
 
 use super::document::{empty_placed, placed_def, spawn_placed};
-use super::gizmo::{Tool, Xf};
+use super::gizmo::Tool;
 use super::state::EditorState;
 use super::viewport::{apply_transform, euler_quat, quat_euler};
 
@@ -175,20 +175,24 @@ fn parent_global(world: &World, n: &NodeRef) -> Mat4 {
         .unwrap_or(Mat4::IDENTITY)
 }
 
-pub fn world_xf(world: &World, n: &NodeRef) -> Option<Xf> {
+pub fn world_xf(world: &World, n: &NodeRef) -> Option<Transform> {
     let (pos, rot, scale) = local(world, n)?;
     let m = parent_global(world, n)
         * Mat4::from_scale_rotation_translation(scale, euler_quat(rot), pos);
     let (scale, rot, pos) = m.to_scale_rotation_translation();
-    Some(Xf { pos, rot, scale })
+    Some(Transform {
+        position: pos,
+        rotation: rot,
+        scale,
+    })
 }
 
-pub fn set_world(world: &mut World, n: &NodeRef, xf: Xf, only: Option<Tool>) {
+pub fn set_world(world: &mut World, n: &NodeRef, xf: Transform, only: Option<Tool>) {
     let Some((pos0, rot0, scale0)) = local(world, n) else {
         return;
     };
     let m = parent_global(world, n).inverse()
-        * Mat4::from_scale_rotation_translation(xf.scale, xf.rot, xf.pos);
+        * Mat4::from_scale_rotation_translation(xf.scale, xf.rotation, xf.position);
     let (scale, rot, pos) = m.to_scale_rotation_translation();
     let rot = quat_euler(rot);
     let (pos, rot, scale) = match only {

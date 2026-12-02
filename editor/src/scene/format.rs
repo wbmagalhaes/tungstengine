@@ -76,7 +76,7 @@ fn fmt_rot(v: f64) -> String {
     format!("{r:?}")
 }
 
-fn compact(obj: &GameObjDef) -> Option<String> {
+fn compact(obj: &GameObjDef, table: &str) -> Option<String> {
     if !obj.key.is_empty()
         || obj.name.is_some()
         || !obj.children.is_empty()
@@ -96,7 +96,7 @@ fn compact(obj: &GameObjDef) -> Option<String> {
     }
     let p = triple(t, "position")?;
     let mut out = format!(
-        "[[object]]\nid = \"{}\"\nfrom = \"{from}\"\n\n[[object.component]]\ntype = \"transform\"\nposition = [{}, {}, {}]\n",
+        "[[{table}]]\nid = \"{}\"\nfrom = \"{from}\"\n\n[[{table}.component]]\ntype = \"transform\"\nposition = [{}, {}, {}]\n",
         obj.id,
         fmt_pos(p[0]),
         fmt_pos(p[1]),
@@ -110,6 +110,30 @@ fn compact(obj: &GameObjDef) -> Option<String> {
             fmt_rot(r[1]),
             fmt_rot(r[2])
         ));
+    }
+    Some(out)
+}
+
+fn group(obj: &GameObjDef) -> Option<String> {
+    if obj.from.is_some()
+        || obj.children.is_empty()
+        || !obj.components.is_empty()
+        || !obj.removed.is_empty()
+        || !obj.removed_children.is_empty()
+        || obj.prefab_child.is_some()
+    {
+        return None;
+    }
+    let mut out = format!("[[object]]\nid = \"{}\"\n", obj.id);
+    if !obj.key.is_empty() {
+        out.push_str(&format!("key = {}\n", toml::Value::String(obj.key.clone())));
+    }
+    if let Some(name) = &obj.name {
+        out.push_str(&format!("name = {}\n", toml::Value::String(name.clone())));
+    }
+    for child in &obj.children {
+        out.push('\n');
+        out.push_str(&compact(child, "object.child")?);
     }
     Some(out)
 }
@@ -131,7 +155,11 @@ pub fn format_scene(scene: &SceneFile) -> String {
         blocks.push(toml::to_string(&scene.header).unwrap_or_default());
     }
     for obj in &scene.objects {
-        blocks.push(compact(obj).unwrap_or_else(|| verbose(obj)));
+        blocks.push(
+            compact(obj, "object")
+                .or_else(|| group(obj))
+                .unwrap_or_else(|| verbose(obj)),
+        );
     }
     blocks.join("\n")
 }
@@ -171,6 +199,34 @@ rotation = [0.0, 92.1, -90.0]
     #[test]
     fn round_trip_keeps_layout() {
         assert_eq!(format_scene(&parse(SAMPLE)), SAMPLE);
+    }
+
+    const NESTED: &str = "[[object]]
+id = \"1a407f6f-a0c1-445a-b4a4-d1bce7b4a267\"
+key = \"arrival.dock\"
+name = \"Dock\"
+
+[[object.child]]
+id = \"34a75bc7-f0ef-50a6-8917-41586eb57284\"
+from = \"25f3868d-b903-5273-b8a8-cea9e3cb2aad\"
+
+[[object.child.component]]
+type = \"transform\"
+position = [0.0000, 0.0080, 19.8000]
+rotation = [0.0, 0.0, 0.0]
+
+[[object.child]]
+id = \"a04d4649-5d6b-5073-98d5-7b6831e8718c\"
+from = \"6654eb2e-635f-52e5-a3a3-9b04765d210b\"
+
+[[object.child.component]]
+type = \"transform\"
+position = [-5.0000, 0.0000, 8.0100]
+";
+
+    #[test]
+    fn round_trip_keeps_nested_layout() {
+        assert_eq!(format_scene(&parse(NESTED)), NESTED);
     }
 
     #[test]

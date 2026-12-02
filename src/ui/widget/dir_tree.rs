@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::ui::immediate::{UI, key_hash};
 use crate::ui::rect::Rect;
+use crate::ui::style::Styled;
 use crate::ui::widget::{Button, ScrollView, Widget};
 
 const ROW: f32 = 26.0;
@@ -209,7 +210,13 @@ impl Widget for DirTree<'_> {
                 };
                 let text = fit_label(ui, font, &text, r.w - LABEL_PAD);
                 if ui
-                    .add(Button::new(r, &text).id((id, i)).enabled(!on).text_left())
+                    .add(
+                        Button::new(r, &text)
+                            .id((id, i))
+                            .enabled(!on)
+                            .text_left()
+                            .z(r.z),
+                    )
                     .clicked()
                 {
                     clicked = Some(row.clone());
@@ -234,13 +241,17 @@ mod tests {
     use super::*;
 
     fn paths(list: &[&str]) -> Vec<PathBuf> {
-        list.iter().map(|p| PathBuf::from(format!("root/{p}"))).collect()
+        list.iter()
+            .map(|p| PathBuf::from(format!("root/{p}")))
+            .collect()
     }
 
     fn names(rows: &[DirRow]) -> Vec<String> {
         rows.iter()
             .map(|r| match r {
-                DirRow::Folder { name, open, .. } => format!("{}{name}/", if *open { "-" } else { "+" }),
+                DirRow::Folder { name, open, .. } => {
+                    format!("{}{name}/", if *open { "-" } else { "+" })
+                }
                 DirRow::File { name, .. } => name.clone(),
             })
             .collect()
@@ -251,13 +262,45 @@ mod tests {
         let files = paths(&["b.toml", "station/x.toml", "station/deep/y.toml", "A.toml"]);
         let mut state = DirTreeState::default();
         let rows = dir_rows(Path::new("root"), &files, &state, "");
-        assert_eq!(names(&rows), vec!["-station/", "+deep/", "x.toml", "A.toml", "b.toml"]);
+        assert_eq!(
+            names(&rows),
+            vec!["-station/", "+deep/", "x.toml", "A.toml", "b.toml"]
+        );
         state.toggle("station/deep", 1);
         let rows = dir_rows(Path::new("root"), &files, &state, "");
-        assert_eq!(names(&rows)[1..3], ["-deep/".to_string(), "y.toml".to_string()]);
+        assert_eq!(
+            names(&rows)[1..3],
+            ["-deep/".to_string(), "y.toml".to_string()]
+        );
         state.toggle("station", 0);
         let rows = dir_rows(Path::new("root"), &files, &state, "");
         assert_eq!(names(&rows), vec!["+station/", "A.toml", "b.toml"]);
+    }
+
+    #[test]
+    fn rows_render_above_the_tree_rect() {
+        let files = paths(&["station/x.toml", "a.toml"]);
+        let mut state = DirTreeState::default();
+        let mut ui = UI::new();
+        ui.record_texts = true;
+        ui.begin(800.0, 600.0, 0.016, crate::input::Pointer::default());
+        let rect = Rect::new(10.0, 10.0, 200.0, 300.0).with_z(20.0);
+        ui.add(DirTree::new(
+            rect,
+            "tree",
+            Path::new("root"),
+            &files,
+            &mut state,
+        ));
+        let shown: Vec<&str> = ui
+            .texts
+            .iter()
+            .filter(|t| t.rect.z >= rect.z)
+            .map(|t| t.text.as_str())
+            .collect();
+        assert!(shown.iter().any(|t| t.contains("station")), "{shown:?}");
+        assert!(shown.contains(&"x.toml"), "{shown:?}");
+        assert!(shown.contains(&"a.toml"), "{shown:?}");
     }
 
     #[test]
@@ -272,7 +315,12 @@ mod tests {
     #[test]
     fn labels_fit_their_width() {
         let ui = UI::new();
-        let out = fit_label(&ui, 16.0, "a very long label that does not fit at all", 100.0);
+        let out = fit_label(
+            &ui,
+            16.0,
+            "a very long label that does not fit at all",
+            100.0,
+        );
         assert!(ui.text_width(16.0, &out) <= 100.0);
         assert!(out.ends_with("..."));
     }

@@ -45,7 +45,6 @@ pub use widget::{
     typed_count, typing_time,
 };
 pub use widget::{
-    ContextMenu, ContextState, CurveEdit, CurveEditor, Dialog, DirRow, DirTree, DirTreeState,
-    FileLabel, dir_rows, fit_label, scan as scan_dir, DialogEvent, MenuItem, Toasts,
-    Waveform,
+    ContextMenu, ContextState, CurveEdit, CurveEditor, Dialog, DialogEvent, DirRow, DirTree,
+    DirTreeState, FileLabel, MenuItem, Toasts, Waveform, dir_rows, peak_db, fit_label, scan as scan_dir,
 };

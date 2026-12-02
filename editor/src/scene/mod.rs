@@ -6,7 +6,7 @@ mod format;
 mod gizmo;
 mod grid;
 mod inspector;
-mod menu;
+pub(crate) mod menu;
 mod node;
 mod pick;
 mod state;
@@ -73,6 +73,7 @@ pub fn run(config: EditorConfig) -> Result<(), winit::error::EventLoopError> {
     setup(&mut world, config);
     let mut shell = crate::EditorShell::default();
     shell.add("Scene", frame_ui);
+    shell.bar_owner = Some(0);
     for m in modules {
         shell.add(m.name, m.frame);
     }
@@ -204,6 +205,7 @@ fn file_op(world: &mut World, kind: DocKind, op: FileOp) {
 
 fn run_cmd(world: &mut World, cmd: Cmd) {
     match cmd {
+        Cmd::Mode(i) => crate::shell::set_mode(world, i),
         Cmd::File(kind, op) => file_op(world, kind, op),
         Cmd::SaveCurrent => file_op(world, current_kind(world), FileOp::Save),
         Cmd::SaveCurrentAs => file_op(world, current_kind(world), FileOp::SaveAs),
@@ -249,7 +251,7 @@ fn run_cmd(world: &mut World, cmd: Cmd) {
                 .ok()
                 .and_then(node::selected)
                 .and_then(|n| node::world_xf(world, &n))
-                .map(|xf| xf.pos);
+                .map(|xf| xf.position);
             if let Some(t) = target {
                 camera::focus(world, t);
             }
@@ -361,13 +363,15 @@ pub fn frame_ui(world: &mut World, ui: &mut UI) {
         i.key_pressed(KeyCode::Escape),
     );
     let wheel = i.scroll();
+    let (modes, active_mode) = crate::shell::modes(world);
+    let menu_list = menu::menus(&modes, active_mode, true);
     let inp = FrameInput {
         pressed: i.mouse_pressed(MouseButton::Left),
         held: i.mouse_held(MouseButton::Left),
         released: i.mouse_released(MouseButton::Left),
         cursor,
         scroll: i.scroll(),
-        menu_covers: menu_state.open.is_some() || menu::covers(ui, &menu_state, cursor),
+        menu_covers: menu_state.open.is_some() || menu::covers(ui, &menu_list, &menu_state, cursor),
         modal: modal_open,
         enter,
         escape,
@@ -380,7 +384,7 @@ pub fn frame_ui(world: &mut World, ui: &mut UI) {
         shortcuts(world, dialog_mode || inspector::has_focus(world))
     };
     if !modal_open {
-        menu::block(ui, &menu_state);
+        menu::block(ui, &menu_list, &menu_state);
     }
 
     let mut cmd = None;
@@ -400,7 +404,10 @@ pub fn frame_ui(world: &mut World, ui: &mut UI) {
             .flatten();
         cmd = viewport::frame(world, ui, &inp);
         let after = busy(world);
-        if !before && after && let Some(snap) = snap {
+        if !before
+            && after
+            && let Some(snap) = snap
+        {
             document::remember(world, snap);
         }
         if before && !after {
@@ -414,12 +421,14 @@ pub fn frame_ui(world: &mut World, ui: &mut UI) {
         .map(|s| (s.tool, s.paint_mode))
         .unwrap_or_default();
     let checked = |c: Cmd| match c {
+        Cmd::Mode(i) => i == active_mode,
         Cmd::Tool(t) => !paint_mode && tool == t,
         Cmd::TogglePaint => paint_mode,
         _ => false,
     };
     let mut menu_state = menu_state;
-    let menu_cmd = menu::bar(ui, &mut menu_state, &title, checked).filter(|_| !modal_open);
+    let menu_cmd =
+        menu::bar(ui, &menu_list, &mut menu_state, &title, checked).filter(|_| !modal_open);
 
     let mut modal = world
         .resource_mut::<EditorState>()

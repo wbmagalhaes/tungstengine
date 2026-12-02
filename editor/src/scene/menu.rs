@@ -11,7 +11,7 @@ pub const TOOLBAR_H: f32 = 36.0;
 const ITEM_H: f32 = 26.0;
 const DROP_W: f32 = 200.0;
 const FONT: f32 = 14.0;
-const Z: f32 = 10.0;
+const Z: f32 = 200.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum FileOp {
@@ -35,6 +35,7 @@ pub enum Cmd {
     Undo,
     Duplicate,
     ToggleSnap,
+    Mode(usize),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -43,13 +44,15 @@ pub struct MenuState {
     pub sub: Option<usize>,
 }
 
-struct Item {
+#[derive(Clone, Copy)]
+pub struct Item {
     cmd: Cmd,
     label: &'static str,
     shortcut: &'static str,
 }
 
-enum Entry {
+#[derive(Clone, Copy)]
+pub enum Entry {
     Item(Item),
     Sub(&'static str, &'static [Item]),
 }
@@ -84,7 +87,7 @@ const DIALOG_ITEMS: [Item; 4] = file_menu(
     ["Open dialog", "New dialog", "Save dialog", "Save dialog as"],
 );
 
-const MENUS: &[(&str, &[Entry])] = &[
+const SCENE_MENUS: &[(&str, &[Entry])] = &[
     (
         "File",
         &[
@@ -107,10 +110,27 @@ const MENUS: &[(&str, &[Entry])] = &[
     ),
 ];
 
-fn headers(ui: &UI) -> Vec<Rect> {
+pub type MenuList = Vec<(&'static str, Vec<Entry>)>;
+
+pub fn menus(modes: &[&'static str], active: usize, scene: bool) -> MenuList {
+    let mut out: MenuList = Vec::new();
+    if modes.len() > 1 {
+        let items = modes
+            .iter()
+            .enumerate()
+            .map(|(i, name)| Entry::Item(item(Cmd::Mode(i), name, "")))
+            .collect();
+        out.push((modes.get(active).copied().unwrap_or("Mode"), items));
+    }
+    if scene {
+        out.extend(SCENE_MENUS.iter().map(|(l, e)| (*l, e.to_vec())));
+    }
+    out
+}
+
+fn headers(ui: &UI, list: &MenuList) -> Vec<Rect> {
     let mut x = 6.0;
-    MENUS
-        .iter()
+    list.iter()
         .map(|(label, _)| {
             let w = ui.text_width(FONT, label) + 20.0;
             let r = Rect::new(x, 0.0, w, BAR_H).with_z(Z);
@@ -120,19 +140,19 @@ fn headers(ui: &UI) -> Vec<Rect> {
         .collect()
 }
 
-fn dropdown(ui: &UI, open: usize) -> Rect {
-    let h = headers(ui)[open];
-    let n = MENUS[open].1.len() as f32;
+fn dropdown(ui: &UI, list: &MenuList, open: usize) -> Rect {
+    let h = headers(ui, list)[open];
+    let n = list[open].1.len() as f32;
     Rect::new(h.x, BAR_H, DROP_W, n * ITEM_H + 8.0).with_z(Z)
 }
 
-fn submenu(ui: &UI, m: &MenuState) -> Option<(Rect, &'static [Item])> {
+fn submenu(ui: &UI, list: &MenuList, m: &MenuState) -> Option<(Rect, &'static [Item])> {
     let open = m.open?;
     let sub = m.sub?;
-    let Entry::Sub(_, items) = MENUS[open].1.get(sub)? else {
+    let Entry::Sub(_, items) = *list.get(open)?.1.get(sub)? else {
         return None;
     };
-    let d = dropdown(ui, open);
+    let d = dropdown(ui, list, open);
     let r = Rect::new(
         d.x + d.w - 2.0,
         d.y + sub as f32 * ITEM_H,
@@ -143,18 +163,19 @@ fn submenu(ui: &UI, m: &MenuState) -> Option<(Rect, &'static [Item])> {
     Some((r, items))
 }
 
-pub fn covers(ui: &UI, m: &MenuState, p: (f32, f32)) -> bool {
+pub fn covers(ui: &UI, list: &MenuList, m: &MenuState, p: (f32, f32)) -> bool {
     p.1 < BAR_H
-        || m.open.is_some_and(|i| dropdown(ui, i).contains(p))
-        || submenu(ui, m).is_some_and(|(r, _)| r.contains(p))
+        || m.open.is_some_and(|i| dropdown(ui, list, i).contains(p))
+        || submenu(ui, list, m).is_some_and(|(r, _)| r.contains(p))
 }
 
-pub fn block(ui: &mut UI, m: &MenuState) {
+pub fn block(ui: &mut UI, list: &MenuList, m: &MenuState) {
+    ui.block_pointer(Rect::new(0.0, 0.0, ui.width, BAR_H).with_z(Z));
     if let Some(i) = m.open {
-        let r = dropdown(ui, i);
+        let r = dropdown(ui, list, i);
         ui.block_pointer(r);
     }
-    if let Some((r, _)) = submenu(ui, m) {
+    if let Some((r, _)) = submenu(ui, list, m) {
         ui.block_pointer(r);
     }
 }
@@ -232,19 +253,24 @@ fn panel_bg(ui: &mut UI, r: Rect) {
 
 pub fn bar(
     ui: &mut UI,
+    list: &MenuList,
     m: &mut MenuState,
     title: &str,
     checked: impl Fn(Cmd) -> bool,
 ) -> Option<Cmd> {
-    ui.fill(Rect::new(0.0, 0.0, ui.width, BAR_H), Color::SLATE_950);
+    ui.fill(
+        Rect::new(0.0, 0.0, ui.width, BAR_H).with_z(Z - 1.0),
+        Color::SLATE_950,
+    );
     let tw = ui.text_width(FONT, title);
     ui.add(
         Text::new((ui.width - tw) * 0.5, (BAR_H - FONT) * 0.5, title)
             .font_size(FONT)
-            .fg(Color::GRAY_300),
+            .fg(Color::GRAY_300)
+            .z(Z),
     );
 
-    let hs = headers(ui);
+    let hs = headers(ui, list);
     let mut cmd = None;
     let mut toggled = false;
     for (i, r) in hs.iter().enumerate() {
@@ -267,7 +293,7 @@ pub fn bar(
         };
         ui.fill(*r, bg);
         ui.add(
-            Text::new(r.x + 10.0, (BAR_H - FONT) * 0.5, MENUS[i].0)
+            Text::new(r.x + 10.0, (BAR_H - FONT) * 0.5, list[i].0)
                 .font_size(FONT)
                 .fg(Color::GRAY_200)
                 .z(Z),
@@ -275,9 +301,9 @@ pub fn bar(
     }
 
     let open = m.open?;
-    let d = dropdown(ui, open);
+    let d = dropdown(ui, list, open);
     panel_bg(ui, d);
-    for (k, entry) in MENUS[open].1.iter().enumerate() {
+    for (k, entry) in list[open].1.iter().enumerate() {
         let r = Rect::new(d.x + 4.0, d.y + 4.0 + k as f32 * ITEM_H, d.w - 8.0, ITEM_H).with_z(Z);
         match entry {
             Entry::Item(it) => {
@@ -314,7 +340,7 @@ pub fn bar(
         }
     }
 
-    let sub = submenu(ui, m);
+    let sub = submenu(ui, list, m);
     if let Some((s, items)) = sub {
         panel_bg(ui, s);
         for (k, it) in items.iter().enumerate() {

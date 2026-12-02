@@ -97,7 +97,8 @@ impl Tunable {
 
     pub fn param(mut self, key: &str, min: f32, max: f32) -> Self {
         let value = 0.0f32.clamp(min, max);
-        self.params.push((key.to_string(), Param { value, min, max }));
+        self.params
+            .push((key.to_string(), Param { value, min, max }));
         self
     }
 
@@ -139,7 +140,11 @@ impl Tunable {
             .get_curve(&binding.curve)
             .map_or(t, |c| c.eval(t.clamp(0.0, 1.0)));
         let c = if binding.invert { 1.0 - c } else { c };
-        let k = binding.param.as_deref().and_then(|p| self.get(p)).unwrap_or(1.0);
+        let k = binding
+            .param
+            .as_deref()
+            .and_then(|p| self.get(p))
+            .unwrap_or(1.0);
         c * binding.scale * k
     }
 
@@ -283,7 +288,11 @@ impl Tunables {
             Some(s) => {
                 let missing = live.missing(s);
                 if !missing.is_empty() {
-                    log::warn!("animation {}: missing {missing:?} in {}", live.name, self.dir);
+                    log::warn!(
+                        "animation {}: missing {missing:?} in {}",
+                        live.name,
+                        self.dir
+                    );
                 }
                 live.apply(s);
             }
@@ -376,8 +385,13 @@ impl Tunables {
         if let Some(p) = self.paths.get(name) {
             return p.clone();
         }
-        let category = self.find(name).map(|t| slug(&t.category)).unwrap_or_default();
-        Path::new(&self.dir).join(category).join(format!("{name}.toml"))
+        let category = self
+            .find(name)
+            .map(|t| slug(&t.category))
+            .unwrap_or_default();
+        Path::new(&self.dir)
+            .join(category)
+            .join(format!("{name}.toml"))
     }
 
     fn files(&self) -> Vec<PathBuf> {
@@ -404,7 +418,11 @@ impl Tunables {
         self.saved.clear();
         self.paths.clear();
         for path in self.files() {
-            let Some(name) = path.file_stem().and_then(|s| s.to_str()).map(str::to_string) else {
+            let Some(name) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(str::to_string)
+            else {
                 continue;
             };
             let parsed = crate::assets::read_to_string(&path)
@@ -524,7 +542,10 @@ mod tests {
         assert!(again.has_entry("a"));
         assert_eq!(again.param("a", "x"), Some(1.5));
         assert_eq!(again.curve("a", "c"), Some(Curve::Ease(Ease::OutCubic)));
-        assert_eq!(again.find("a").unwrap().data.get("extra"), Some(&toml::Value::Integer(3)));
+        assert_eq!(
+            again.find("a").unwrap().data.get("extra"),
+            Some(&toml::Value::Integer(3))
+        );
         assert_eq!(again.saved_names("a"), vec!["a".to_string()]);
         let _ = std::fs::remove_dir_all(&dir);
     }

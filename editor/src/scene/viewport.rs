@@ -262,11 +262,7 @@ fn modal(world: &mut World, ui: &mut UI, inp: &FrameInput, op: Op) {
     let msg = format!(
         "{} {} | LMB/Enter: confirm | Esc/RMB: cancel",
         op.tool.label(),
-        if axes.is_empty() {
-            "free".into()
-        } else {
-            axes
-        }
+        if axes.is_empty() { "free".into() } else { axes }
     );
     ui.add(
         Text::new(16.0, BAR_H + TOOLBAR_H + 10.0, &msg)
@@ -380,7 +376,8 @@ pub fn frame(world: &mut World, ui: &mut UI, inp: &FrameInput) -> Option<Cmd> {
     }
 
     let mut cmd = toolbar::frame(world, ui);
-    cmd = tree::frame(world, ui, tree_panel, inp.scroll).or(cmd);
+    cmd = tree::frame(world, ui, tree_panel, inp.escape).or(cmd);
+    tree::sync_hidden(world);
     inspector::frame(world, ui, inspector_panel, inp.scroll, inp.enter);
 
     let after = selected_entity(world);

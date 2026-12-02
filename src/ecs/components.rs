@@ -20,6 +20,12 @@ impl Default for Transform {
 }
 
 impl Transform {
+    pub fn approx_eq(&self, other: &Transform, eps: f32) -> bool {
+        self.position.abs_diff_eq(other.position, eps)
+            && self.rotation.abs_diff_eq(other.rotation, eps)
+            && self.scale.abs_diff_eq(other.scale, eps)
+    }
+
     pub fn from_pos(pos: Vec3) -> Self {
         Transform {
             position: pos,

@@ -567,7 +567,6 @@ pub type Overrides = BTreeMap<String, f32>;
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(try_from = "RawEntry")]
 pub struct SfxEntry {
-    pub group: String,
     pub label: String,
     pub note: Option<String>,
     pub spatial: Option<Spatial>,
@@ -578,8 +577,6 @@ pub struct SfxEntry {
 
 #[derive(Deserialize)]
 struct RawEntry {
-    #[serde(default)]
-    group: String,
     #[serde(default)]
     label: String,
     #[serde(default)]
@@ -630,7 +627,6 @@ impl TryFrom<RawEntry> for SfxEntry {
             }
         }
         Ok(SfxEntry {
-            group: raw.group,
             label: raw.label,
             note: raw.note,
             spatial,
@@ -651,7 +647,6 @@ impl TryFrom<RawEntry> for SfxEntry {
 impl SfxEntry {
     pub fn new(sound: Sfx) -> Self {
         SfxEntry {
-            group: String::new(),
             label: String::new(),
             note: None,
             spatial: None,
@@ -689,10 +684,10 @@ fn clean(v: f32) -> toml::Value {
 }
 
 pub fn format(entry: &SfxEntry) -> String {
-    let mut lines = vec![
-        format!("group = {}", toml::Value::String(entry.group.clone())),
-        format!("label = {}", toml::Value::String(entry.label.clone())),
-    ];
+    let mut lines = vec![format!(
+        "label = {}",
+        toml::Value::String(entry.label.clone())
+    )];
     if let Some(note) = &entry.note {
         lines.push(format!("note = {}", toml::Value::String(note.clone())));
     }
@@ -785,7 +780,14 @@ impl SfxBank {
             })
     }
 
-    pub fn vary<T: SfxKind>(&self, name: &str, base: T, variant: usize, index: f32, roll: &mut dyn FnMut() -> f32) -> T {
+    pub fn vary<T: SfxKind>(
+        &self,
+        name: &str,
+        base: T,
+        variant: usize,
+        index: f32,
+        roll: &mut dyn FnMut() -> f32,
+    ) -> T {
         let Some(entry) = self.entries.get(name) else {
             return base;
         };
@@ -936,7 +938,6 @@ mod tests {
         let mut variant = Overrides::new();
         variant.insert("gain".into(), 0.3);
         let entry = SfxEntry {
-            group: "UI".into(),
             label: "Click".into(),
             note: Some("short".into()),
             spatial: Some(Spatial {
@@ -973,7 +974,9 @@ mod tests {
         };
         assert_eq!(s.pitch, 300.0 * 1.5 + 20.0);
         assert_eq!(s.gain, 0.2);
-        assert!(parse("kind = \"plop\"\npitch = 1.0\ngain = 1.0\n[[variant]]\nfreq = 2.0\n").is_err());
+        assert!(
+            parse("kind = \"plop\"\npitch = 1.0\ngain = 1.0\n[[variant]]\nfreq = 2.0\n").is_err()
+        );
     }
 
     #[test]
@@ -1045,12 +1048,7 @@ mod tests {
                 "{}",
                 sfx.kind()
             );
-            assert_eq!(
-                parse(&format(&SfxEntry::new(sfx)))
-                .unwrap()
-                .sound,
-                sfx
-            );
+            assert_eq!(parse(&format(&SfxEntry::new(sfx))).unwrap().sound, sfx);
         }
     }
 

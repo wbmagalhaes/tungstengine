@@ -1,26 +1,27 @@
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use uuid::Uuid;
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use tungstengine::animation::{Bezier, Curve, Ease, Shot, Tunable, Tunables};
 use tungstengine::color::Color;
 use tungstengine::ecs::Children;
 use tungstengine::ecs::prelude::*;
-use tungstengine::input::Input;
+use tungstengine::input::{Input, KeyCode};
 use tungstengine::render::d3::prelude::*;
 use tungstengine::render::d3::{
     CameraView, Lighting, PostPass, RenderItem, Scene, SceneOverride, propagate_transforms,
 };
 use tungstengine::scene::{self, GameObjDef};
 use tungstengine::ui::prelude::*;
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use tungstengine::ui::{Icon, IconButton, LineIcon};
 
 use tungstengine::ui::{
     CurveEdit, CurveEditor, DirTree, DirTreeState, ScrollView, Slider, Tabs, TextInput, fit_label,
     scan_dir,
 };
 
-const TOP: f32 = 40.0;
+const TOP: f32 = crate::shell::SHELL_H;
 const PAD: f32 = 10.0;
 const LIST_W: f32 = 250.0;
 const SIDE_W: f32 = 400.0;
@@ -31,7 +32,14 @@ const CANVAS_H: f32 = 230.0;
 const PRESET_COLS: usize = 3;
 const PICKER_H: f32 = 170.0;
 const SEARCH_ID: u64 = 7301;
-const Z: f32 = 20.0;
+const Z: f32 = -1.0;
+const FRAME_STEP: f32 = 1.0 / 60.0;
+const COARSE_STEP: f32 = 0.1;
+const SPEED_MIN: f32 = 0.25;
+const SPEED_MAX: f32 = 2.0;
+const SPEED_STEP: f32 = 0.25;
+const ICON_W: f32 = 36.0;
+const SPEED_W: f32 = 220.0;
 const STAGE: Vec3 = Vec3::new(0.0, -1000.0, 0.0);
 const ORBIT_SENS: f32 = 0.008;
 const START_YAW: f32 = 0.6;
@@ -295,6 +303,8 @@ pub struct AnimEditor {
     edit: CurveEdit,
     time: f32,
     playing: bool,
+    looping: bool,
+    speed: f32,
     status: Option<String>,
     search: String,
     picking: bool,
@@ -316,6 +326,8 @@ impl Default for AnimEditor {
             edit: CurveEdit::default(),
             time: 0.0,
             playing: true,
+            looping: true,
+            speed: 1.0,
             status: None,
             search: String::new(),
             picking: false,
@@ -471,13 +483,7 @@ fn ensure_stage(world: &mut World, target: &str) -> Option<Stage> {
     stage
 }
 
-pub fn framed_camera(
-    screen: (f32, f32),
-    rect: Rect,
-    rot: Quat,
-    eye: Vec3,
-    fov: f32,
-) -> CameraView {
+pub fn framed_camera(screen: (f32, f32), rect: Rect, rot: Quat, eye: Vec3, fov: f32) -> CameraView {
     let (w, h) = (screen.0.max(1.0), screen.1.max(1.0));
     let half = (fov * 0.5).tan();
     let wide = 2.0 * (half * h / rect.h.max(1.0)).atan();
@@ -648,14 +654,7 @@ fn camera_preview(world: &mut World, ui: &mut UI, view: Rect, tunable: &Tunable,
     }
 }
 
-fn ui_preview(
-    world: &mut World,
-    ui: &mut UI,
-    view: Rect,
-    tunable: &Tunable,
-    t: f32,
-    target: &str,
-) {
+fn ui_preview(world: &mut World, ui: &mut UI, view: Rect, tunable: &Tunable, t: f32, target: &str) {
     ui.fill(view.with_z(Z - 2.0), ui.theme.field_bg);
     let name = target.strip_prefix(UI_PREFIX).unwrap_or_default();
     let draw = world
@@ -698,17 +697,24 @@ fn all_targets(world: &World) -> Vec<(PathBuf, String)> {
                 .map(|(n, _)| (Path::new("object").join(n), format!("{OBJECT_PREFIX}{n}"))),
         );
     }
-    out.extend(crate::scene::scene_objects(world).into_iter().map(|(id, name)| {
-        (
-            Path::new("scene").join(format!("{name} {id}")),
-            format!("{SCENE_PREFIX}{id}"),
-        )
-    }));
+    out.extend(
+        crate::scene::scene_objects(world)
+            .into_iter()
+            .map(|(id, name)| {
+                (
+                    Path::new("scene").join(format!("{name} {id}")),
+                    format!("{SCENE_PREFIX}{id}"),
+                )
+            }),
+    );
     let root = Path::new(crate::scene::PREFABS_DIR);
     for p in scan_dir(root, Some("toml")) {
         let rel = p.strip_prefix(root).unwrap_or(&p).to_path_buf();
         if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
-            out.push((Path::new("prefab").join(rel), format!("{PREFAB_PREFIX}{stem}")));
+            out.push((
+                Path::new("prefab").join(rel),
+                format!("{PREFAB_PREFIX}{stem}"),
+            ));
         }
     }
     out
@@ -717,6 +723,7 @@ fn all_targets(world: &World) -> Vec<(PathBuf, String)> {
 struct Areas {
     list: Rect,
     view: Rect,
+    transport: Rect,
     curve_tabs: Rect,
     canvas: Rect,
     picker: Rect,
@@ -730,12 +737,14 @@ fn areas(ui: &UI) -> Areas {
     let side_x = mid_x + mid_w + PAD;
     let canvas_y = h - CANVAS_H - PAD;
     let curve_tabs = Rect::new(mid_x, canvas_y - ROW - GAP, mid_w, ROW).with_z(Z);
+    let transport = Rect::new(mid_x, curve_tabs.y - ROW - GAP, mid_w, ROW).with_z(Z);
     let top = TOP + PAD;
     let picker_h = PICKER_H + ROW * 3.0 + GAP * 3.0;
     let side_y = top + picker_h + GAP;
     Areas {
         list: Rect::new(PAD, top, LIST_W, h - top - PAD).with_z(Z),
-        view: Rect::new(mid_x, top, mid_w, (curve_tabs.y - GAP - top).max(60.0)),
+        view: Rect::new(mid_x, top, mid_w, (transport.y - GAP - top).max(60.0)),
+        transport,
         curve_tabs,
         canvas: Rect::new(mid_x, canvas_y, mid_w, CANVAS_H).with_z(Z),
         picker: Rect::new(side_x, top, SIDE_W, picker_h).with_z(Z),
@@ -767,10 +776,100 @@ enum Edit {
     SmoothPoint,
     Bake,
     Play,
+    Stop,
+    Step(f32),
+    Loop,
+    Speed(f32),
     Save,
     Revert,
     Default,
     Picking,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn transport(
+    ui: &mut UI,
+    a: &Areas,
+    playing: bool,
+    looping: bool,
+    speed: &mut f32,
+    time: f32,
+    seconds: f32,
+    frame_step: f32,
+    edits: &mut Vec<Edit>,
+) {
+    let r = a.transport;
+    let play = if playing {
+        LineIcon::Pause
+    } else {
+        LineIcon::Play
+    };
+    let buttons = [
+        (LineIcon::Stop, "anim-stop", Edit::Stop),
+        (
+            LineIcon::StepBack,
+            "anim-step-back",
+            Edit::Step(-frame_step),
+        ),
+        (play, "anim-play", Edit::Play),
+        (
+            LineIcon::StepForward,
+            "anim-step-fwd",
+            Edit::Step(frame_step),
+        ),
+    ];
+    let mut x = r.x;
+    for (icon, id, op) in buttons {
+        let b = Rect::new(x, r.y, ICON_W, r.h).with_z(Z + 0.1);
+        if ui.add(IconButton::new(b, Icon::Line(icon), id)).clicked() {
+            edits.push(op);
+        }
+        x += ICON_W + GAP;
+    }
+    let readout = format!("{:.2} s / {:.2} s", time * seconds, seconds);
+    let font = ui.theme.font_size;
+    let label = ui.theme.label;
+    ui.label(
+        x + GAP,
+        r.y + (r.h - font) / 2.0,
+        &readout,
+        label,
+        font,
+        Z + 0.1,
+    );
+    let mut right = r.x + r.w - SPEED_W;
+    let speed_rect = Rect::new(right, r.y, SPEED_W, r.h).with_z(Z + 0.1);
+    let mut value = *speed;
+    let shown = format!("{value:.2}x");
+    Slider::new(&mut value, speed_rect, "anim-speed")
+        .range(SPEED_MIN, SPEED_MAX)
+        .label("speed")
+        .readout(&shown)
+        .render(ui);
+    let snapped = (value / SPEED_STEP).round() * SPEED_STEP;
+    if (snapped - *speed).abs() > f32::EPSILON {
+        edits.push(Edit::Speed(snapped));
+        *speed = snapped;
+    }
+    right -= ICON_W + GAP;
+    let loop_rect = Rect::new(right, r.y, ICON_W, r.h).with_z(Z + 0.1);
+    if looping {
+        ui.fill_round(
+            loop_rect.with_z(Z + 0.05),
+            ui.theme.accent.with_alpha(0.35),
+            ui.theme.border_radius,
+        );
+    }
+    if ui
+        .add(IconButton::new(
+            loop_rect,
+            Icon::Line(LineIcon::Loop),
+            "anim-loop",
+        ))
+        .clicked()
+    {
+        edits.push(Edit::Loop);
+    }
 }
 
 fn apply_point_edit(curve: &mut Curve, edit: &mut CurveEdit, op: &Edit) {
@@ -796,7 +895,14 @@ fn apply_point_edit(curve: &mut Curve, edit: &mut CurveEdit, op: &Edit) {
 
 fn no_animations(ui: &mut UI, a: &Areas) {
     let color = ui.theme.label;
-    ui.label(a.view.x, a.view.y, "no animations registered", color, 16.0, Z);
+    ui.label(
+        a.view.x,
+        a.view.y,
+        "no animations registered",
+        color,
+        16.0,
+        Z,
+    );
 }
 
 pub fn frame(world: &mut World, ui: &mut UI) {
@@ -820,7 +926,11 @@ pub fn frame(world: &mut World, ui: &mut UI) {
         .iter()
         .map(|t| {
             let mark = if tunables.is_saved(&t.name) { "" } else { " *" };
-            (t.name.clone(), tunables.path_for(&t.name), format!("{}{mark}", t.label))
+            (
+                t.name.clone(),
+                tunables.path_for(&t.name),
+                format!("{}{mark}", t.label),
+            )
         })
         .collect();
     let Some(name) = ed
@@ -874,9 +984,41 @@ pub fn frame(world: &mut World, ui: &mut UI) {
     }
 
     let seconds = entry.preview_seconds();
+    let mut looping = ed.looping;
+    let mut speed = ed.speed;
     if playing && !edit.scrubbing() {
-        time = (time + ui.dt() / seconds) % 1.0;
+        time += ui.dt() * speed / seconds;
+        if time >= 1.0 {
+            if looping {
+                time %= 1.0;
+            } else {
+                time = 1.0;
+                playing = false;
+            }
+        }
     }
+    let frame_step = FRAME_STEP / seconds;
+    if !ui.has_focus()
+        && let Ok(input) = world.resource::<Input>()
+    {
+        let coarse = input.key_held(KeyCode::ShiftLeft) || input.key_held(KeyCode::ShiftRight);
+        let step = if coarse { COARSE_STEP } else { frame_step };
+        if input.key_pressed(KeyCode::Space) {
+            edits.push(Edit::Play);
+        }
+        if input.key_pressed(KeyCode::ArrowLeft) {
+            edits.push(Edit::Step(-step));
+        }
+        if input.key_pressed(KeyCode::ArrowRight) {
+            edits.push(Edit::Step(step));
+        }
+        if input.key_pressed(KeyCode::Home) {
+            edits.push(Edit::Stop);
+        }
+    }
+    transport(
+        ui, &a, playing, looping, &mut speed, time, seconds, frame_step, &mut edits,
+    );
 
     if !entry.curves.is_empty() {
         let keys: Vec<&str> = entry.curves.iter().map(|(k, _)| k.as_str()).collect();
@@ -1007,11 +1149,8 @@ pub fn frame(world: &mut World, ui: &mut UI) {
                         .readout(&shown)
                         .render(n.ui());
                 }
-                let play = if playing { "Pause" } else { "Play" };
-                let [b1, b2] = n.split(ROW, [1.0, 1.0]);
-                let [b3, b4] = n.split(ROW, [1.0, 1.0]);
+                let [b2, b3, b4] = n.split(ROW, [1.0, 1.0, 1.0]);
                 for (r, label, id, on, op) in [
-                    (b1, play, "anim-play", true, Edit::Play),
                     (b2, "Save", "anim-save", !is_saved, Edit::Save),
                     (b3, "Revert", "anim-revert", !is_saved, Edit::Revert),
                     (b4, "Default", "anim-default", !is_default, Edit::Default),
@@ -1063,7 +1202,22 @@ pub fn frame(world: &mut World, ui: &mut UI) {
                     apply_point_edit(&mut c.1, &mut edit, &e);
                 }
             }
-            Edit::Play => playing = !playing,
+            Edit::Play => {
+                if !playing && time >= 1.0 {
+                    time = 0.0;
+                }
+                playing = !playing;
+            }
+            Edit::Stop => {
+                playing = false;
+                time = 0.0;
+            }
+            Edit::Step(dt) => {
+                playing = false;
+                time = (time + dt).clamp(0.0, 1.0);
+            }
+            Edit::Loop => looping = !looping,
+            Edit::Speed(v) => speed = v,
             Edit::Save => save = true,
             Edit::Revert => revert = true,
             Edit::Default => reset = true,
@@ -1127,6 +1281,8 @@ pub fn frame(world: &mut World, ui: &mut UI) {
         ed.edit = edit;
         ed.time = time;
         ed.playing = playing;
+        ed.looping = looping;
+        ed.speed = speed;
         ed.picking = picking;
         ed.search = search;
         ed.status = status;
@@ -1210,7 +1366,10 @@ mod tests {
             )
             .bind(Binding::new("in", "ui.opacity"));
         t.params[0].1.value = 100.0;
-        let pose = UiPose { tunable: &t, t: 0.0 };
+        let pose = UiPose {
+            tunable: &t,
+            t: 0.0,
+        };
         let c = t.get_curve("in").unwrap();
         assert!((pose.offset(0.0).0 + 100.0 * (1.0 - c.eval(0.0))).abs() < 1e-4);
         assert!((pose.opacity(1.0) - c.eval(1.0).clamp(0.0, 1.0)).abs() < 1e-4);
@@ -1224,8 +1383,13 @@ mod tests {
             .bind(Binding::new("m", "camera.path"));
         assert!(camera_shot(&t).is_none());
         let pts = |y: f64| {
-            toml::Value::try_from(vec![[0.0, y, 0.0], [1.0, y, 0.0], [2.0, y, 0.0], [3.0, y, 0.0]])
-                .unwrap()
+            toml::Value::try_from(vec![
+                [0.0, y, 0.0],
+                [1.0, y, 0.0],
+                [2.0, y, 0.0],
+                [3.0, y, 0.0],
+            ])
+            .unwrap()
         };
         t.data.insert("path".into(), pts(1.0));
         t.data.insert("look".into(), pts(0.0));

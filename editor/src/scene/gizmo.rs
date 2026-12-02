@@ -56,24 +56,23 @@ impl Handle {
 }
 
 #[derive(Clone, Copy)]
-pub struct Xf {
-    pub pos: Vec3,
-    pub rot: Quat,
-    pub scale: Vec3,
-}
-
-#[derive(Clone, Copy)]
 pub struct Op {
     pub tool: Tool,
     pub axes: [bool; 3],
-    pub start: Xf,
+    pub start: Transform,
     start_ray: CursorRay,
     start_cursor: (f32, f32),
     handle: Option<Handle>,
 }
 
 impl Op {
-    pub fn new(tool: Tool, axes: [bool; 3], start: Xf, ray: CursorRay, cursor: (f32, f32)) -> Self {
+    pub fn new(
+        tool: Tool,
+        axes: [bool; 3],
+        start: Transform,
+        ray: CursorRay,
+        cursor: (f32, f32),
+    ) -> Self {
         Op {
             tool,
             axes,
@@ -154,7 +153,7 @@ pub struct Pointer {
 
 pub struct Outcome {
     pub captured: bool,
-    pub xf: Option<Xf>,
+    pub xf: Option<Transform>,
 }
 
 fn dist(a: (f32, f32), b: (f32, f32)) -> f32 {
@@ -210,33 +209,33 @@ fn screen_angle(c: (f32, f32), p: (f32, f32)) -> f32 {
     (p.1 - c.1).atan2(p.0 - c.0)
 }
 
-fn dirs(tool: Tool, xf: &Xf) -> [Vec3; 3] {
+fn dirs(tool: Tool, xf: &Transform) -> [Vec3; 3] {
     match tool {
-        Tool::Scale => AXES.map(|a| xf.rot * a),
+        Tool::Scale => AXES.map(|a| xf.rotation * a),
         _ => AXES,
     }
 }
 
-pub fn apply(op: &Op, view: &View, ray: &CursorRay, cursor: (f32, f32)) -> Option<Xf> {
+pub fn apply(op: &Op, view: &View, ray: &CursorRay, cursor: (f32, f32)) -> Option<Transform> {
     let s = op.start;
     let mut out = s;
     let n = op.axes.iter().filter(|a| **a).count();
-    let center = view.project(s.pos)?;
+    let center = view.project(s.position)?;
     match op.tool {
         Tool::Move => {
             if n == 1 {
                 let i = op.axes.iter().position(|a| *a)?;
-                let t0 = axis_param(&op.start_ray, s.pos, AXES[i])?;
-                let t1 = axis_param(ray, s.pos, AXES[i])?;
-                out.pos = s.pos + AXES[i] * (t1 - t0);
+                let t0 = axis_param(&op.start_ray, s.position, AXES[i])?;
+                let t1 = axis_param(ray, s.position, AXES[i])?;
+                out.position = s.position + AXES[i] * (t1 - t0);
             } else {
                 let normal = match n {
                     2 => AXES[op.axes.iter().position(|a| !*a)?],
                     _ => view.cam_fwd,
                 };
-                let p0 = plane_hit(&op.start_ray, s.pos, normal)?;
-                let p1 = plane_hit(ray, s.pos, normal)?;
-                out.pos = s.pos + (p1 - p0);
+                let p0 = plane_hit(&op.start_ray, s.position, normal)?;
+                let p1 = plane_hit(ray, s.position, normal)?;
+                out.position = s.position + (p1 - p0);
             }
         }
         Tool::Scale => {
@@ -258,7 +257,7 @@ pub fn apply(op: &Op, view: &View, ray: &CursorRay, cursor: (f32, f32)) -> Optio
             } else {
                 -1.0
             };
-            out.rot = Quat::from_axis_angle(axis, d * sign) * s.rot;
+            out.rotation = Quat::from_axis_angle(axis, d * sign) * s.rotation;
         }
     }
     Some(out)
@@ -306,11 +305,17 @@ fn ring(view: &View, center: Vec3, normal: Vec3, radius: f32) -> Vec<RingSeg> {
         .collect()
 }
 
-fn plane_quad(view: &View, xf: &Xf, d: &[Vec3; 3], i: usize, size: f32) -> Option<[(f32, f32); 4]> {
+fn plane_quad(
+    view: &View,
+    xf: &Transform,
+    d: &[Vec3; 3],
+    i: usize,
+    size: f32,
+) -> Option<[(f32, f32); 4]> {
     let (j, k) = ((i + 1) % 3, (i + 2) % 3);
     let mut out = [(0.0, 0.0); 4];
     for (n, (a, b)) in PLANE_SPAN.iter().enumerate() {
-        out[n] = view.project(xf.pos + (d[j] * *a + d[k] * *b) * size)?;
+        out[n] = view.project(xf.position + (d[j] * *a + d[k] * *b) * size)?;
     }
     Some(out)
 }
@@ -323,16 +328,16 @@ fn plane_visible(view: &View, normal: Vec3) -> bool {
     normal.dot(view.cam_fwd).abs() > 0.2
 }
 
-fn hover(view: &View, tool: Tool, xf: &Xf, cursor: (f32, f32)) -> Option<Handle> {
-    let c = view.project(xf.pos)?;
-    let size = HANDLE_PX * view.world_per_px(xf.pos);
+fn hover(view: &View, tool: Tool, xf: &Transform, cursor: (f32, f32)) -> Option<Handle> {
+    let c = view.project(xf.position)?;
+    let size = HANDLE_PX * view.world_per_px(xf.position);
     let d = dirs(tool, xf);
     let r = dist(cursor, c);
 
     if tool == Tool::Rotate {
         let mut best: Option<(Handle, f32)> = None;
         for (i, axis) in AXES.into_iter().enumerate() {
-            let dd = ring(view, xf.pos, axis, size * 0.8)
+            let dd = ring(view, xf.position, axis, size * 0.8)
                 .iter()
                 .filter(|s| s.front)
                 .map(|s| seg_dist(cursor, s.a, s.b))
@@ -365,7 +370,7 @@ fn hover(view: &View, tool: Tool, xf: &Xf, cursor: (f32, f32)) -> Option<Handle>
         if !axis_visible(view, *dir) {
             continue;
         }
-        let Some(tip) = view.project(xf.pos + *dir * size) else {
+        let Some(tip) = view.project(xf.position + *dir * size) else {
             continue;
         };
         let dd = seg_dist(cursor, c, tip);
@@ -384,11 +389,11 @@ fn tint(base: Color, hot: bool) -> Color {
     }
 }
 
-fn draw(ui: &mut UI, view: &View, tool: Tool, xf: &Xf, active: Option<Handle>) {
-    let Some(c) = view.project(xf.pos) else {
+fn draw(ui: &mut UI, view: &View, tool: Tool, xf: &Transform, active: Option<Handle>) {
+    let Some(c) = view.project(xf.position) else {
         return;
     };
-    let size = HANDLE_PX * view.world_per_px(xf.pos);
+    let size = HANDLE_PX * view.world_per_px(xf.position);
     let d = dirs(tool, xf);
     let hot = |h: Handle| active == Some(h);
 
@@ -402,7 +407,7 @@ fn draw(ui: &mut UI, view: &View, tool: Tool, xf: &Xf, active: Option<Handle>) {
         );
         for (i, axis) in AXES.into_iter().enumerate() {
             let col = tint(AXIS_COLORS[i], hot(Handle::Axis(i)));
-            for s in ring(view, xf.pos, axis, size * 0.8) {
+            for s in ring(view, xf.position, axis, size * 0.8) {
                 if s.front {
                     ui.line(s.a, s.b, col, 2.5);
                 } else {
@@ -430,7 +435,7 @@ fn draw(ui: &mut UI, view: &View, tool: Tool, xf: &Xf, active: Option<Handle>) {
         if !axis_visible(view, *dir) {
             continue;
         }
-        let Some(tip) = view.project(xf.pos + *dir * size) else {
+        let Some(tip) = view.project(xf.position + *dir * size) else {
             continue;
         };
         let col = tint(AXIS_COLORS[i], hot(Handle::Axis(i)));
@@ -471,8 +476,10 @@ pub fn draw_constraint(ui: &mut UI, view: &View, op: &Op) {
     let d = dirs(op.tool, &op.start);
     for (i, on) in op.axes.iter().enumerate() {
         if *on
-            && let Some((a, b)) =
-                view.project_segment(op.start.pos - d[i] * 500.0, op.start.pos + d[i] * 500.0)
+            && let Some((a, b)) = view.project_segment(
+                op.start.position - d[i] * 500.0,
+                op.start.position + d[i] * 500.0,
+            )
         {
             ui.line(a, b, AXIS_COLORS[i].with_alpha(0.8), 1.5);
         }
@@ -483,7 +490,7 @@ pub fn modal_line(ui: &mut UI, view: &View, op: &Op, cursor: (f32, f32)) {
     if op.tool == Tool::Move {
         return;
     }
-    if let Some(c) = view.project(op.start.pos) {
+    if let Some(c) = view.project(op.start.position) {
         let n = (dist(c, cursor) / 6.0) as usize;
         for k in (0..n).step_by(2) {
             let t0 = k as f32 / n as f32;
@@ -499,7 +506,7 @@ pub fn frame(
     view: &View,
     tool: Tool,
     drag: &mut Option<Op>,
-    xf: Xf,
+    xf: Transform,
     input: &Pointer,
 ) -> Outcome {
     if let Some(op) = drag.as_ref() {

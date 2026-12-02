@@ -126,6 +126,8 @@ pub struct EditorState {
     pub snap: bool,
     pub hidden: HashSet<(Uuid, Vec<usize>)>,
     pub tree_follow: Option<Vec<usize>>,
+    pub tree_search: String,
+    pub tree_drag: tungstengine::ui::DragDrop<(usize, usize)>,
 }
 
 pub fn default_grid() -> WalkGrid {
@@ -170,6 +172,8 @@ impl EditorState {
             snap: false,
             hidden: HashSet::new(),
             tree_follow: None,
+            tree_search: String::new(),
+            tree_drag: tungstengine::ui::DragDrop::new(tungstengine::ui::DRAG_THRESHOLD, false),
         }
     }
 }
