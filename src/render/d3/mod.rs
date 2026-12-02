@@ -17,7 +17,7 @@ pub use shader::{MATERIAL_FLOATS, ParamSpec, ShaderRegistry};
 pub use transition::{Transition, TransitionDef, TransitionMask, TransitionView};
 pub use view::{
     CameraView, CursorRay, Lighting, MeshRegistry, OverlayHook, RenderItem, RenderStats, Scene,
-    Vertex, propagate_transforms,
+    SizeCull, Vertex, propagate_transforms,
 };
 
 pub mod prelude {

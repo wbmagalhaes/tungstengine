@@ -551,6 +551,15 @@ fn sphere_of(verts: &[Vertex]) -> (Vec3, f32) {
     ((lo + hi) * 0.5, (hi - lo).length() * 0.5)
 }
 
+#[derive(Resource, Clone, Copy)]
+pub struct SizeCull(pub f32);
+
+impl SizeCull {
+    pub fn keeps(&self, eye: Vec3, center: Vec3, radius: f32) -> bool {
+        radius >= self.0 * eye.distance(center)
+    }
+}
+
 pub struct Frustum {
     view: Mat4,
     near: f32,
@@ -1119,6 +1128,15 @@ pub fn load_models(reg: &mut MeshRegistry, dir: &std::path::Path) {
 #[cfg(test)]
 mod frustum_tests {
     use super::*;
+
+    #[test]
+    fn size_cull_drops_small_things_far_away_and_keeps_big_ones() {
+        let cull = SizeCull(0.01);
+        let eye = Vec3::ZERO;
+        assert!(cull.keeps(eye, Vec3::new(0.0, 0.0, -5.0), 0.1));
+        assert!(!cull.keeps(eye, Vec3::new(0.0, 0.0, -20.0), 0.1));
+        assert!(cull.keeps(eye, Vec3::new(0.0, 0.0, -50.0), 1.0));
+    }
 
     #[test]
     fn frustum_keeps_what_is_ahead_and_drops_the_rest() {

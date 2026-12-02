@@ -134,6 +134,11 @@ fn gather_scene(world: &World) -> Scene {
         CULL_ASPECT,
     );
     let meshes = world.resource::<MeshRegistry>().ok();
+    let size_cull = world
+        .resource::<crate::render::d3::SizeCull>()
+        .ok()
+        .copied();
+    let eye = camera.world.w_axis.truncate();
     let mut items = Vec::new();
     for (e, g, r) in world.query::<(&GlobalTransform, &Renderer)>() {
         for_each_slot(world, e, g, r, |model, s| {
@@ -146,7 +151,11 @@ fn gather_scene(world: &World) -> Scene {
                     .length()
                     .max(model.y_axis.truncate().length())
                     .max(model.z_axis.truncate().length());
-                if !frustum.sees(model.transform_point3(center), radius * scale) {
+                let center = model.transform_point3(center);
+                if !frustum.sees(center, radius * scale) {
+                    return;
+                }
+                if size_cull.is_some_and(|c| !c.keeps(eye, center, radius * scale)) {
                     return;
                 }
             }
