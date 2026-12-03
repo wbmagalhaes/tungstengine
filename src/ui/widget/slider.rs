@@ -219,7 +219,7 @@ mod tests {
     fn frame(ui: &mut UI, value: &mut f32, x: f32, held: bool) {
         let pointer = Pointer {
             pos: (x, 10.0),
-            pressed: held,
+            pressed: held && !ui.pointer_down(),
             held,
             ..Default::default()
         };
@@ -248,6 +248,7 @@ mod tests {
         assert!(a > 0.5);
         assert_eq!(b, 0.0);
         frame(&mut ui, &mut a, &mut b, 50.0, false, false);
+        frame(&mut ui, &mut a, &mut b, 100.0, true, true);
         frame(&mut ui, &mut a, &mut b, 50.0, false, true);
         assert_eq!(b, 0.0);
     }
