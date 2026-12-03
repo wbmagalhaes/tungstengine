@@ -38,7 +38,7 @@ impl EditorCamera {
 }
 
 pub fn setup(world: &mut World) {
-    let Some(e) = main_cam(world) else {
+    let Some(e) = world.main_cam() else {
         return;
     };
     let Some(t) = world.get::<Transform>(e).copied() else {
@@ -130,7 +130,7 @@ pub fn frame(world: &mut World, ci: CamInput) -> bool {
     }
 
     let (pos, rot) = (c.pos, c.rotation());
-    if let Some(e) = main_cam(world)
+    if let Some(e) = world.main_cam()
         && let Some(t) = world.get_mut::<Transform>(e)
     {
         t.position = pos;

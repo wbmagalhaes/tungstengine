@@ -99,7 +99,7 @@ pub struct View {
 
 impl View {
     pub fn of(world: &World, w: f32, h: f32) -> Option<View> {
-        let cam = main_cam(world)?;
+        let cam = world.main_cam()?;
         let g = world.get::<GlobalTransform>(cam)?;
         let c = world.get::<Camera>(cam)?;
         let proj =

@@ -183,26 +183,33 @@ impl Default for Camera {
 #[derive(Component)]
 pub struct MainCam;
 
-pub fn main_cam(world: &World) -> Option<Entity> {
-    use std::sync::Once;
-    static NO_CAM: Once = Once::new();
-    static MULTI_CAM: Once = Once::new();
-
-    let mut iter = world.query::<()>().with::<MainCam>();
-    let Some(cam) = iter.next() else {
-        NO_CAM.call_once(|| log::warn!("no MainCam tagged"));
-        return None;
-    };
-    if iter.next().is_some() {
-        MULTI_CAM.call_once(|| log::warn!("multiple MainCam entities; using the first"));
-    }
-    Some(cam)
+pub trait MainCamExt {
+    fn main_cam(&self) -> Option<Entity>;
+    fn main_cam_position(&self) -> Option<Vec3>;
 }
 
-pub fn main_cam_position(world: &World) -> Option<Vec3> {
-    main_cam(world)
-        .and_then(|cam| world.get::<Transform>(cam))
-        .map(|t| t.position)
+impl MainCamExt for World {
+    fn main_cam(&self) -> Option<Entity> {
+        use std::sync::Once;
+        static NO_CAM: Once = Once::new();
+        static MULTI_CAM: Once = Once::new();
+
+        let mut iter = self.query::<()>().with::<MainCam>();
+        let Some(cam) = iter.next() else {
+            NO_CAM.call_once(|| log::warn!("no MainCam tagged"));
+            return None;
+        };
+        if iter.next().is_some() {
+            MULTI_CAM.call_once(|| log::warn!("multiple MainCam entities; using the first"));
+        }
+        Some(cam)
+    }
+
+    fn main_cam_position(&self) -> Option<Vec3> {
+        self.main_cam()
+            .and_then(|cam| self.get::<Transform>(cam))
+            .map(|t| t.position)
+    }
 }
 
 #[derive(Component, Clone, Copy)]

@@ -16,9 +16,9 @@ use crate::ui::UI;
 use crate::input::{Input, PadBackend};
 use crate::render::d3::gfx::{Gfx, GpuContext};
 use crate::render::d3::{
-    Camera, CameraView, CursorRay, Faces, Hovered, Lighting, MeshRegistry, Outline,
+    Camera, CameraView, CursorRay, Faces, Hovered, Lighting, MainCamExt, MeshRegistry, Outline,
     OverlayHook, PostChain, PostRegistry, RenderItem, RenderSlot, Renderer, Scene, ShaderRegistry,
-    Transition, TransitionMask, main_cam, propagate_transforms, update_sleeping,
+    Transition, TransitionMask, propagate_transforms, update_sleeping,
 };
 
 #[derive(Default, Resource)]
@@ -81,7 +81,7 @@ pub fn run_web(setup: SetupFn, frame_ui: FrameUi) {
 }
 
 fn main_camera(world: &World) -> Option<(Mat4, f32, f32, f32)> {
-    let cam = main_cam(world)?;
+    let cam = world.main_cam()?;
     let g = world.get::<GlobalTransform>(cam)?;
     let c = world.get::<Camera>(cam)?;
     Some((g.matrix(), c.fov, c.near, c.far))
