@@ -4,10 +4,6 @@
 /*.js
   Cache-Control: public, max-age=31536000, immutable
 
-/*.wasm
+/*.gz
   Cache-Control: public, max-age=31536000, immutable
-  Content-Type: application/wasm
-
-/*.tar
-  Cache-Control: public, max-age=31536000, immutable
-  Content-Type: application/x-tar
+  Content-Type: application/octet-stream

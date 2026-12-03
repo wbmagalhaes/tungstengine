@@ -121,7 +121,10 @@ fn spawn_renderer(world: &mut World, v: &toml::Value, e: Entity) {
     };
     let (mut slots, names) = world
         .resource::<MeshRegistry>()
-        .map(|reg| (reg.resolve(&r.mesh), reg.slot_names(&r.mesh)))
+        .map(|reg| match r.materials.is_empty() {
+            true => (reg.resolve(&r.mesh), reg.slot_names(&r.mesh)),
+            false => (reg.resolve_parts(&r.mesh), reg.part_names(&r.mesh)),
+        })
         .unwrap_or_default();
     if world.resource::<ShaderRegistry>().is_err() {
         world.insert_resource(ShaderRegistry::new());

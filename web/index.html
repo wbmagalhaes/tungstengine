@@ -82,10 +82,14 @@
         }
         return bytes;
       };
+      const gunzip = async (bytes) => {
+        const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+        return new Uint8Array(await new Response(stream).arrayBuffer());
+      };
       Promise.all(boot.map(download))
         .then(([wasm, ...loaded]) => {
           window.tungstenPreload = Object.fromEntries(bundles.map((b, i) => [b.name, loaded[i]]));
-          return init({ module_or_path: wasm });
+          return gunzip(wasm).then((module) => init({ module_or_path: module }));
         })
         .then(() => {
           loading?.remove();

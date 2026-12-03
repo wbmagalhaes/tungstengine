@@ -57,9 +57,10 @@ hash_of() {
 
 echo "==> fingerprinting"
 
-WASM_HASH="$(hash_of "$OUT/${LIB}_bg.wasm")"
-WASM_NAME="${LIB}_bg.${WASM_HASH}.wasm"
-mv "$OUT/${LIB}_bg.wasm" "$OUT/$WASM_NAME"
+gzip -9 -n "$OUT/${LIB}_bg.wasm"
+WASM_HASH="$(hash_of "$OUT/${LIB}_bg.wasm.gz")"
+WASM_NAME="${LIB}_bg.${WASM_HASH}.wasm.gz"
+mv "$OUT/${LIB}_bg.wasm.gz" "$OUT/$WASM_NAME"
 
 if ! grep -q "${LIB}_bg.wasm" "$OUT/$LIB.js"; then
   echo "error: wasm reference not found in glue js; hashing would break the build" >&2
@@ -78,8 +79,9 @@ ASSET_LIST=""
 PRELOAD_LIST=""
 while read -r NAME MODE COUNT; do
   [ -n "$NAME" ] || continue
-  BUNDLE_NAME="$NAME.$(hash_of "$BUNDLE_TMP/$NAME.tar").tar"
-  mv "$BUNDLE_TMP/$NAME.tar" "$OUT/$BUNDLE_NAME"
+  gzip -9 -n "$BUNDLE_TMP/$NAME.tar"
+  BUNDLE_NAME="$NAME.$(hash_of "$BUNDLE_TMP/$NAME.tar.gz").tar.gz"
+  mv "$BUNDLE_TMP/$NAME.tar.gz" "$OUT/$BUNDLE_NAME"
   BUNDLE_SIZE="$(stat -c %s "$OUT/$BUNDLE_NAME")"
   echo "  $NAME ($MODE, $COUNT files, $BUNDLE_SIZE bytes) -> $BUNDLE_NAME"
   ASSET_LIST="$ASSET_LIST $NAME=$BUNDLE_NAME@$BUNDLE_SIZE"
@@ -126,6 +128,6 @@ echo "  $TARBALL ($(du -h "$TARBALL" | cut -f1))"
 echo
 echo "cache-control:"
 echo "  index.html                  -> no-cache (must revalidate)"
-echo "  *.js / *.wasm / *.tar       -> immutable, max-age=31536000"
+echo "  *.js / *.gz                 -> immutable, max-age=31536000"
 echo
 echo "serve locally:  python3 -m http.server -d $OUT 8080"

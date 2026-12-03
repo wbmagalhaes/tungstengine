@@ -69,6 +69,14 @@ fn key(path: &Path) -> String {
 
 #[cfg(any(target_arch = "wasm32", test))]
 fn parse_tar(bytes: &[u8]) -> std::collections::HashMap<String, Vec<u8>> {
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        let mut plain = Vec::new();
+        let mut gz = flate2::read::GzDecoder::new(bytes);
+        if std::io::Read::read_to_end(&mut gz, &mut plain).is_ok() {
+            return parse_tar(&plain);
+        }
+        return std::collections::HashMap::new();
+    }
     let field = |b: &[u8]| {
         let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
         String::from_utf8_lossy(&b[..end]).into_owned()
@@ -418,6 +426,16 @@ mod tests {
         assert_eq!(files["assets/look.toml"], b"post = \"crt\"");
         assert_eq!(files["assets/shaders/ps1.glsl"].len(), 600);
         assert_eq!(key(Path::new("./assets/post/")), "assets/post");
+    }
+
+    #[test]
+    fn parses_gzipped_bundles() {
+        let mut tar = tar_entry("assets/look.toml", b"post = \"crt\"");
+        tar.extend([0u8; 1024]);
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        std::io::Write::write_all(&mut gz, &tar).unwrap();
+        let files = parse_tar(&gz.finish().unwrap());
+        assert_eq!(files["assets/look.toml"], b"post = \"crt\"");
     }
 
     #[test]

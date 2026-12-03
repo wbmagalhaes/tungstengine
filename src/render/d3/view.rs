@@ -543,6 +543,33 @@ pub struct MeshRegistry {
     pristine: HashMap<String, Vec<PristineSlot>>,
     overrides: HashMap<String, (ModelOverride, Option<std::time::SystemTime>)>,
     override_clock: f32,
+    merged: HashMap<String, Vec<MergedSlot>>,
+    retired: HashMap<String, Vec<Mesh>>,
+    keep_apart: Vec<String>,
+}
+
+#[derive(Clone)]
+struct MergedSlot {
+    slot: RenderSlot,
+    parts: Vec<usize>,
+}
+
+const OPAQUE_ALPHA: f32 = 0.999;
+
+fn merge_key(slot: &RenderSlot, image: Option<usize>) -> Vec<u32> {
+    let m = &slot.material;
+    let mut key = vec![
+        m.shader.0,
+        m.faces.index() as u32,
+        m.layer.index() as u32,
+        m.blend.index() as u32,
+        m.metallic.to_bits(),
+        m.roughness.to_bits(),
+        image.map_or(u32::MAX, |i| i as u32),
+        slot.bone.map_or(u32::MAX, |b| b as u32),
+    ];
+    key.extend(m.uv_offset.iter().chain(&m.uv_scale).chain(&m.params).chain(&m.emissive).map(|f| f.to_bits()));
+    key
 }
 
 #[derive(Clone)]
@@ -744,6 +771,89 @@ impl MeshRegistry {
         mesh
     }
 
+    pub fn keep_apart(mut self, prefix: &str) -> Self {
+        self.keep_apart.push(prefix.to_string());
+        self
+    }
+
+    fn mergeable(&self, name: &str, slot: &RenderSlot) -> bool {
+        slot.material.color.a >= OPAQUE_ALPHA && !self.keep_apart.iter().any(|p| name.starts_with(p.as_str()))
+    }
+
+    fn merge(&mut self, path: &str) {
+        let parts = self.models.get(path).cloned().unwrap_or_default();
+        let names = self.names.get(path).cloned().unwrap_or_default();
+        let mut groups: Vec<(Option<Vec<u32>>, Vec<usize>)> = Vec::new();
+        for (i, part) in parts.iter().enumerate() {
+            let name = names.get(i).map_or("", String::as_str);
+            let image = self.mesh_tex.get(part.mesh.index()).copied().flatten();
+            let key = self.mergeable(name, part).then(|| merge_key(part, image));
+            match groups.iter_mut().find(|(k, _)| key.is_some() && *k == key) {
+                Some((_, members)) => members.push(i),
+                None => groups.push((key, vec![i])),
+            }
+        }
+        let previous = self.merged.remove(path).unwrap_or_default();
+        let mut merged = Vec::with_capacity(groups.len());
+        for (_, members) in groups {
+            if let [only] = members[..] {
+                merged.push(MergedSlot {
+                    slot: parts[only],
+                    parts: members,
+                });
+                continue;
+            }
+            let mut verts = Vec::new();
+            let mut indices = Vec::new();
+            for &i in &members {
+                let tint = parts[i].material.color.to_array();
+                let (pv, pi) = &self.data[parts[i].mesh.index()];
+                let base = verts.len() as u32;
+                verts.extend(pv.iter().map(|v| Vertex {
+                    color: std::array::from_fn(|c| v.color[c] * tint[c]),
+                    ..*v
+                }));
+                indices.extend(pi.iter().map(|ix| ix + base));
+            }
+            let first = parts[members[0]];
+            let image = self.mesh_tex[first.mesh.index()];
+            let reuse = previous
+                .iter()
+                .find(|m| m.parts == members && m.parts.len() > 1)
+                .map(|m| m.slot.mesh);
+            let mesh = match reuse {
+                Some(mesh) => {
+                    self.replace_mesh(mesh, verts, indices);
+                    mesh
+                }
+                None => self.add(verts, indices),
+            };
+            self.assign_mesh_texture(mesh, image);
+            merged.push(MergedSlot {
+                slot: RenderSlot {
+                    mesh,
+                    material: first.material.color(Color::WHITE),
+                    bone: first.bone,
+                },
+                parts: members,
+            });
+        }
+        let old: Vec<Mesh> = previous.iter().map(|m| m.slot.mesh).collect();
+        let new: Vec<Mesh> = merged.iter().map(|m| m.slot.mesh).collect();
+        if !previous.is_empty() && old != new {
+            self.retired.insert(path.to_string(), old);
+        }
+        self.merged.insert(path.to_string(), merged);
+    }
+
+    fn replace_mesh(&mut self, mesh: Mesh, verts: Vec<Vertex>, indices: Vec<u32>) {
+        if let Some(entry) = self.data.get_mut(mesh.index()) {
+            self.bounds[mesh.index()] = sphere_of(&verts);
+            *entry = (verts, indices);
+            self.dirty.push(mesh.index());
+        }
+    }
+
     pub fn bounds(&self, mesh: Mesh) -> Option<(Vec3, f32)> {
         self.bounds.get(mesh.index()).copied()
     }
@@ -885,6 +995,7 @@ impl MeshRegistry {
         }
         let mtime = self.overrides.get(path).and_then(|(_, m)| *m);
         self.overrides.insert(path.to_string(), (ov, mtime));
+        self.merge(path);
     }
 
     pub fn poll_overrides(&mut self, dt: f32) -> Vec<String> {
@@ -968,6 +1079,13 @@ impl MeshRegistry {
     }
 
     pub fn resolve(&self, name: &str) -> Vec<RenderSlot> {
+        match self.merged.get(name) {
+            Some(merged) => merged.iter().map(|m| m.slot).collect(),
+            None => self.resolve_parts(name),
+        }
+    }
+
+    pub fn resolve_parts(&self, name: &str) -> Vec<RenderSlot> {
         self.models.get(name).cloned().unwrap_or_else(|| {
             vec![RenderSlot {
                 mesh: Mesh::CUBE,
@@ -978,11 +1096,34 @@ impl MeshRegistry {
     }
 
     pub fn slot_names(&self, name: &str) -> Vec<String> {
-        self.names.get(name).cloned().unwrap_or_default()
+        self.merged_labels(name, self.names.get(name))
     }
 
     pub fn slot_nodes(&self, name: &str) -> Vec<String> {
+        self.merged_labels(name, self.nodes.get(name))
+    }
+
+    pub fn part_names(&self, name: &str) -> Vec<String> {
+        self.names.get(name).cloned().unwrap_or_default()
+    }
+
+    pub fn part_nodes(&self, name: &str) -> Vec<String> {
         self.nodes.get(name).cloned().unwrap_or_default()
+    }
+
+    fn merged_labels(&self, name: &str, labels: Option<&Vec<String>>) -> Vec<String> {
+        let labels = labels.cloned().unwrap_or_default();
+        match self.merged.get(name) {
+            Some(merged) => merged
+                .iter()
+                .map(|m| labels.get(m.parts[0]).cloned().unwrap_or_default())
+                .collect(),
+            None => labels,
+        }
+    }
+
+    pub fn take_retired(&mut self, path: &str) -> Option<Vec<Mesh>> {
+        self.retired.remove(path)
     }
 
     pub fn data(&self) -> &[(Vec<Vertex>, Vec<u32>)] {
@@ -1367,18 +1508,33 @@ pub struct OverlayHook {
 }
 
 pub fn refresh_renderers(world: &mut World, models: &[String]) {
-    let Ok(reg) = world.resource::<MeshRegistry>() else {
+    let Ok(reg) = world.resource_mut::<MeshRegistry>() else {
         return;
     };
+    let retired: Vec<(Vec<Mesh>, Vec<RenderSlot>)> = models
+        .iter()
+        .filter_map(|m| Some((reg.take_retired(m)?, reg.resolve(m))))
+        .collect();
     let materials: HashMap<u32, Material> = models
         .iter()
-        .flat_map(|m| reg.models.get(m).into_iter().flatten())
+        .flat_map(|m| {
+            reg.models
+                .get(m)
+                .into_iter()
+                .flatten()
+                .chain(reg.merged.get(m).into_iter().flatten().map(|ms| &ms.slot))
+        })
         .map(|s| (s.mesh.0, s.material))
         .collect();
     if materials.is_empty() {
         return;
     }
     for (_, r) in world.query_mut::<(&mut super::components::Renderer,)>() {
+        let held: Vec<Mesh> = r.slots.iter().map(|s| s.mesh).collect();
+        if let Some((_, fresh)) = retired.iter().find(|(old, _)| *old == held) {
+            r.slots = fresh.clone();
+            continue;
+        }
         for slot in &mut r.slots {
             if let Some(m) = materials.get(&slot.mesh.0) {
                 slot.material = *m;

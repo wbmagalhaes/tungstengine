@@ -3206,6 +3206,7 @@ dependencies = [
  "console_log",
  "ecs_macros",
  "env_logger",
+ "flate2",
  "fontdue",
  "gilrs",
  "glam",

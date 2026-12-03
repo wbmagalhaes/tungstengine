@@ -398,7 +398,7 @@ fn prepare(reg: &mut MeshRegistry, path: &str) -> Prepared {
     if reg.load(path).is_none() {
         return Prepared::default();
     }
-    let slots = reg.resolve(path);
+    let slots = reg.resolve_parts(path);
     let pristine = reg.pristine(path).to_vec();
     let mut textured = Vec::new();
     for (s, p) in slots.iter().zip(&pristine) {
@@ -431,7 +431,7 @@ fn prepare(reg: &mut MeshRegistry, path: &str) -> Prepared {
         );
     }
     let grid = grid_mesh(reg);
-    let mut names = reg.slot_names(path);
+    let mut names = reg.part_names(path);
     names.resize(slots.len(), String::new());
     Prepared {
         base: pristine.iter().map(|p| p.material).collect(),
