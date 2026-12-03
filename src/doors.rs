@@ -204,7 +204,12 @@ mod tests {
         assert!((p - Vec3::new(0.0, 0.0, 1.0)).length() < 1e-5, "{p:?}");
         assert!(r.angle_between(turn) < 1e-3);
         let spin = leaf.swing(Vec3::ZERO, Vec3::Z, std::f32::consts::TAU);
-        assert!(spin.pose(0.75).2.angle_between(Quat::from_rotation_z(std::f32::consts::PI)) < 1e-3);
+        assert!(
+            spin.pose(0.75)
+                .2
+                .angle_between(Quat::from_rotation_z(std::f32::consts::PI))
+                < 1e-3
+        );
     }
 
     #[test]
