@@ -702,7 +702,8 @@ impl UiRenderer {
             };
             for (pos, uv) in pts.into_iter().zip(uvs) {
                 if rich {
-                    self.rich_verts.push(rich_vertex(q, pos, uv, silhouette, turn));
+                    self.rich_verts
+                        .push(rich_vertex(q, pos, uv, silhouette, turn));
                 } else {
                     self.verts.push(QuadVertex {
                         pos,

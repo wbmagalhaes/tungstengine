@@ -205,7 +205,7 @@ impl TransformTree {
                 _ => roots.push(e),
             }
         }
-        let mut order: Vec<(Node, usize, Option<(u32, u8)>)> = Vec::new();
+        let mut order: Vec<(Node, usize, Option<CellHop>)> = Vec::new();
         let mut stack: Vec<(Entity, u32, usize)> =
             roots.iter().rev().map(|&e| (e, NO_PARENT, 0)).collect();
         while let Some((e, parent, depth)) = stack.pop() {
@@ -1112,7 +1112,9 @@ impl VisibleCells {
     }
 }
 
-fn walk_cell(world: &World, mut e: Entity) -> Option<(u32, u8)> {
+type CellHop = (u32, u8);
+
+fn walk_cell(world: &World, mut e: Entity) -> Option<CellHop> {
     for hops in 0..CELL_REACH {
         if let Some(c) = world.get::<Cell>(e) {
             return Some((c.0, hops));

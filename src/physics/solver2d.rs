@@ -716,8 +716,9 @@ impl Sim {
                 continue;
             }
             let held = body.on_ground || gravity == Vec2::ZERO;
-            let still =
-                held && self.vel[i].length_squared() < SLEEP_SPEED * SLEEP_SPEED && self.spin[i].abs() < SLEEP_SPEED;
+            let still = held
+                && self.vel[i].length_squared() < SLEEP_SPEED * SLEEP_SPEED
+                && self.spin[i].abs() < SLEEP_SPEED;
             body.still = if still { body.still + dt } else { 0.0 };
             if body.still >= SLEEP_TIME {
                 body.asleep = true;

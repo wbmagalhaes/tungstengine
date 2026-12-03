@@ -241,7 +241,7 @@ fn interpolate(world: &mut World, alpha: f32, step: f32) {
         let back = b.previous - t.position;
         let reach = b.velocity.length() * step * 2.0 + 1e-4;
         let teleported = back.length_squared() > reach * reach;
-         if teleported {
+        if teleported {
             Vec3::ZERO
         } else {
             back * (1.0 - alpha)

@@ -950,7 +950,11 @@ mod tests {
     fn srgb_table_matches_exact_for_every_byte() {
         for k in 0..=255u8 {
             let c = k as f32 / 255.0;
-            assert_eq!(srgb_to_linear(c).to_bits(), srgb_to_linear_exact(c).to_bits(), "byte {k}");
+            assert_eq!(
+                srgb_to_linear(c).to_bits(),
+                srgb_to_linear_exact(c).to_bits(),
+                "byte {k}"
+            );
         }
     }
 
