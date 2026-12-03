@@ -732,7 +732,7 @@ pub struct Gfx {
 
     _sprite_textures: Vec<wgpu::Texture>,
     ui_renderer: UiRenderer,
-    atlas: wgpu::Texture,
+    _atlas: wgpu::Texture,
     _atlas_view: wgpu::TextureView,
     _sampler: wgpu::Sampler,
 
@@ -1719,7 +1719,7 @@ impl Gfx {
             gpu,
             _sprite_textures: sprite_textures,
             ui_renderer,
-            atlas,
+            _atlas: atlas,
             _atlas_view: atlas_view,
             _sampler: sampler,
             programs,
@@ -2578,10 +2578,6 @@ impl Gfx {
         self.last_timing
     }
 
-    fn sync_atlas(&self) {
-        self.gpu.sync_ui_atlas(&self.atlas);
-    }
-
     pub fn render(
         &mut self,
         scene: &Scene,
@@ -2622,7 +2618,6 @@ impl Gfx {
     ) {
         self.instance_cursor = 0;
         self.param_cursor = 0;
-        self.sync_atlas();
         // camera (from the MainCam entity)
         let aspect = self.gpu.config.width as f32 / self.gpu.config.height.max(1) as f32;
         let cam = &scene.camera;

@@ -3,6 +3,7 @@ use crate::color::Color;
 use crate::ecs::prelude::*;
 use crate::input::{Binding, Input, InputWorld};
 use crate::localization::Localization;
+use crate::settings::{MOUSE_SENSITIVITY_MAX, MOUSE_SENSITIVITY_MIN};
 use crate::sprites::Sprites;
 use crate::ui::{
     Button, ButtonGroup, Checkbox, DropState, Dropdown, Icon, IconButton, NavOpts, Navigable, Rect,
@@ -14,8 +15,10 @@ const BUTTON_H: f32 = 50.0;
 const ROW_H: f32 = 40.0;
 const TOGGLE_H: f32 = 40.0;
 const SLIDER_H: f32 = 90.0;
-const SLIDER_STEPS: u32 = 10;
-const SENSITIVITY_SPAN: f32 = 4.0;
+const VOLUME_STEP: f32 = 0.01;
+const VOLUME_COARSE: f32 = 0.05;
+const SENSITIVITY_STEP: f32 = 0.1;
+const SENSITIVITY_COARSE: f32 = 0.5;
 const CHECKBOX_GAP: f32 = 16.0;
 const MENU_W: f32 = 460.0;
 
@@ -220,16 +223,6 @@ pub fn binding_label(binding: Binding) -> String {
     }
 }
 
-pub fn sensitivity_fraction(sensitivity: f32) -> f32 {
-    ((sensitivity.max(f32::MIN_POSITIVE).log(SENSITIVITY_SPAN) + 1.0) / 2.0).clamp(0.0, 1.0)
-}
-
-pub fn sensitivity_from_fraction(fraction: f32) -> f32 {
-    let level = (fraction.clamp(0.0, 1.0) * SLIDER_STEPS as f32).round();
-    let exponent = level * 2.0 / SLIDER_STEPS as f32 - 1.0;
-    (SENSITIVITY_SPAN.powf(exponent) * 100.0).round() / 100.0
-}
-
 pub fn fps_limit_index(limit: Option<u32>) -> usize {
     let last = FPS_LIMITS.len() - 1;
     limit.map_or(last, |fps| {
@@ -247,6 +240,7 @@ fn slider_row(
     (name, value_text): (&str, &str),
     value: &mut f32,
     (id, nav): ((&str, usize), NavOpts),
+    ((min, max), step, coarse): ((f32, f32), f32, f32),
 ) -> bool {
     let (t, z) = (ui.theme, card.z + 0.01);
     ui.label(card.x + 40.0, y, name, t.label, 18.0, z);
@@ -254,7 +248,9 @@ fn slider_row(
     ui.label(card.x + card.w - 40.0 - tw, y, value_text, t.value, 18.0, z);
     let row = Rect::new(card.x + 40.0, y + 32.0, card.w - 80.0, 40.0).with_z(z);
     let slider = Slider::new(value, row, id)
-        .step(1.0 / SLIDER_STEPS as f32)
+        .range(min, max)
+        .step(step)
+        .keys(step, coarse)
         .nav(nav);
     ui.add(slider).changed()
 }
@@ -418,23 +414,30 @@ pub fn draw(
                 };
                 let pct = format!("{:.0}%", *value * 100.0);
                 let nav = if k == 0 { first() } else { NavOpts::default() };
-                out.settings_changed |=
-                    slider_row(ui, card, y, (name, &pct), value, (("menu-volume", k), nav));
+                let steps = ((0.0, 1.0), VOLUME_STEP, VOLUME_COARSE);
+                let id = (("menu-volume", k), nav);
+                out.settings_changed |= slider_row(ui, card, y, (name, &pct), value, id, steps);
             }
             let mut y = card.y + 272.0;
             if let Some(s) = sensitivity.as_mut() {
                 let name = tr(world, "menus.mouse_sensitivity");
-                let shown = format!("{s:.2}x");
-                let mut fraction = sensitivity_fraction(*s);
+                let shown = format!("{s:.1}x");
+                let mut value = *s;
+                let row = card.y + 90.0 + 2.0 * SLIDER_H;
                 if slider_row(
                     ui,
                     card,
-                    card.y + 90.0 + 2.0 * SLIDER_H,
+                    row,
                     (&name, &shown),
-                    &mut fraction,
+                    &mut value,
                     (("menu-sensitivity", 0), NavOpts::default()),
+                    (
+                        (MOUSE_SENSITIVITY_MIN, MOUSE_SENSITIVITY_MAX),
+                        SENSITIVITY_STEP,
+                        SENSITIVITY_COARSE,
+                    ),
                 ) {
-                    *s = sensitivity_from_fraction(fraction);
+                    *s = value;
                     out.sensitivity_changed = true;
                 }
                 y += SLIDER_H;
@@ -646,20 +649,6 @@ mod tests {
     }
 
     #[test]
-    fn sensitivity_steps_are_symmetric_around_one() {
-        assert_eq!(sensitivity_from_fraction(0.5), 1.0);
-        assert_eq!(sensitivity_from_fraction(0.0), 0.25);
-        assert_eq!(sensitivity_from_fraction(1.0), 4.0);
-        assert_eq!(sensitivity_fraction(1.0), 0.5);
-        assert_eq!(sensitivity_fraction(0.1), 0.0);
-        for level in 0..=SLIDER_STEPS {
-            let fraction = level as f32 / SLIDER_STEPS as f32;
-            let s = sensitivity_from_fraction(fraction);
-            assert_eq!(sensitivity_from_fraction(sensitivity_fraction(s)), s);
-        }
-    }
-
-    #[test]
     fn fps_limit_index_matches_every_choice() {
         for (i, limit) in FPS_LIMITS.into_iter().enumerate() {
             assert_eq!(fps_limit_index(limit), i);
@@ -701,14 +690,41 @@ mod tests {
         assert!(page(&world) == Page::Settings);
         menu_frame(&mut world, &mut ui, &mut volume, NavInput::default());
         menu_frame(&mut world, &mut ui, &mut volume, nav(|n| n.right = true));
-        assert!((volume.sfx - 0.6).abs() < 1e-4);
+        assert!((volume.sfx - 0.51).abs() < 1e-4);
         menu_frame(&mut world, &mut ui, &mut volume, nav(|n| n.down = true));
         menu_frame(&mut world, &mut ui, &mut volume, nav(|n| n.left = true));
-        assert!((volume.bgm - 0.4).abs() < 1e-4);
+        assert!((volume.bgm - 0.49).abs() < 1e-4);
         menu_frame(&mut world, &mut ui, &mut volume, nav(|n| n.back = true));
         assert!(page(&world) == Page::Main);
         menu_frame(&mut world, &mut ui, &mut volume, nav(|n| n.back = true));
         assert!(!world.resource::<GameMenu>().unwrap().is_open());
+    }
+
+    #[test]
+    fn sensitivity_steps_by_a_tenth_from_one() {
+        let mut world = World::new();
+        world.insert_resource(Input::default());
+        let mut menu = GameMenu {
+            mouse_sensitivity: Some(1.0),
+            ..Default::default()
+        };
+        menu.open_settings();
+        world.insert_resource(menu);
+        let mut ui = UI::new();
+        let mut volume = Volume { sfx: 1.0, bgm: 1.0 };
+        let go = |f: fn(&mut NavInput)| {
+            let mut n = NavInput::default();
+            f(&mut n);
+            n
+        };
+        menu_frame(&mut world, &mut ui, &mut volume, go(|n| n.down = true));
+        menu_frame(&mut world, &mut ui, &mut volume, go(|n| n.down = true));
+        menu_frame(&mut world, &mut ui, &mut volume, go(|n| n.down = true));
+        menu_frame(&mut world, &mut ui, &mut volume, go(|n| n.right = true));
+        let sensitivity = |w: &World| w.resource::<GameMenu>().unwrap().mouse_sensitivity;
+        assert_eq!(sensitivity(&world), Some(1.1));
+        menu_frame(&mut world, &mut ui, &mut volume, go(|n| n.left = true));
+        assert_eq!(sensitivity(&world), Some(1.0));
     }
 
     #[test]

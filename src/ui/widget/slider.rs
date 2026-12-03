@@ -18,9 +18,18 @@ const HANDLE_GLOW: f32 = 7.0;
 const HANDLE_GLOW_ALPHA: f32 = 0.3;
 const HOVER_SHARE: f32 = 0.35;
 const KEY_SHARE: f32 = 0.05;
+const ACCEL_AFTER: f32 = 0.4;
+const DECIMALS: f32 = 100_000.0;
+const RUN_GAP: f32 = 0.4;
 const HANDLE_FADE: Transition = Transition::new(0.1, Ease::OutCubic).exit(0.25, Ease::InOutQuad);
 const HANDLE_LIGHT: f32 = 0.45;
 const HANDLE_TRANSITION: Transition = Transition::new(0.1, Ease::OutBack).exit(0.2, Ease::OutCubic);
+
+#[derive(Default)]
+struct KeyRun {
+    since: f32,
+    last: f32,
+}
 
 pub struct Slider<'a> {
     value: &'a mut f32,
@@ -31,6 +40,7 @@ pub struct Slider<'a> {
     min: f32,
     max: f32,
     step: f32,
+    keys: Option<(f32, f32)>,
     nav: NavOpts,
 }
 
@@ -46,6 +56,7 @@ impl<'a> Slider<'a> {
             min: 0.0,
             max: 1.0,
             step: 0.0,
+            keys: None,
         }
     }
 
@@ -58,6 +69,31 @@ impl<'a> Slider<'a> {
     pub fn step(mut self, step: f32) -> Self {
         self.step = step;
         self
+    }
+
+    pub fn keys(mut self, fine: f32, coarse: f32) -> Self {
+        self.keys = Some((fine, coarse));
+        self
+    }
+
+    fn key_unit(&self, held: f32) -> f32 {
+        let fine = if self.step > 0.0 {
+            self.step
+        } else {
+            (self.max - self.min) * KEY_SHARE
+        };
+        let (fine, coarse) = self.keys.unwrap_or((fine, fine));
+        if held >= ACCEL_AFTER { coarse } else { fine }
+    }
+
+    fn snap(&self, value: f32) -> f32 {
+        let value = if self.step > 0.0 {
+            let steps = ((value - self.min) / self.step).round();
+            ((self.min + steps * self.step) * DECIMALS).round() / DECIMALS
+        } else {
+            value
+        };
+        value.clamp(self.min, self.max)
     }
 
     pub fn label(mut self, label: &'a str) -> Self {
@@ -90,16 +126,18 @@ impl Widget for Slider<'_> {
         }
         let step = if focused { ui.take_nav_x() } else { 0 };
         if step != 0 {
-            let unit = if self.step > 0.0 {
-                self.step
-            } else {
-                (self.max - self.min) * KEY_SHARE
-            };
-            let next = (*self.value + unit * step as f32).clamp(self.min, self.max);
+            let now = ui.time();
+            let run = ui.state_mut::<KeyRun>((self.id, "keys"));
+            if now - run.last > RUN_GAP {
+                run.since = now;
+            }
+            run.last = now;
+            let held = now - run.since;
+            let next = self.snap(*self.value + self.key_unit(held) * step as f32);
             resp.changed = next != *self.value;
             *self.value = next;
         }
-        if resp.pressed {
+        if resp.hovered && ui.pointer_pressed() && ui.active_slider.is_none() {
             ui.active_slider = Some(self.id);
         }
         if !ui.pointer_down() && ui.active_slider == Some(self.id) {
@@ -109,12 +147,7 @@ impl Widget for Slider<'_> {
         if dragging {
             let share = ((ui.cursor().0 - r.x) / r.w.max(1.0)).clamp(0.0, 1.0);
             let raw = self.min + (self.max - self.min) * share;
-            let next = if self.step > 0.0 {
-                let steps = ((raw - self.min) / self.step).round();
-                (self.min + steps * self.step).clamp(self.min, self.max)
-            } else {
-                raw
-            };
+            let next = self.snap(raw);
             resp.changed = next != *self.value;
             *self.value = next;
         }
@@ -201,6 +234,31 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_stays_on_the_slider_it_started_on() {
+        let mut ui = UI::new();
+        let (mut a, mut b) = (0.0, 0.0);
+        let frame = |ui: &mut UI, a: &mut f32, b: &mut f32, y: f32, pressed: bool, held: bool| {
+            let pointer = Pointer {
+                pos: (90.0, y),
+                pressed,
+                held,
+                ..Default::default()
+            };
+            ui.begin(800.0, 600.0, 0.016, pointer);
+            ui.add(Slider::new(a, Rect::new(0.0, 0.0, 118.0, 20.0), "a"));
+            ui.add(Slider::new(b, Rect::new(0.0, 40.0, 118.0, 20.0), "b"));
+        };
+        frame(&mut ui, &mut a, &mut b, 10.0, true, true);
+        frame(&mut ui, &mut a, &mut b, 50.0, false, true);
+        frame(&mut ui, &mut a, &mut b, 50.0, false, true);
+        assert!(a > 0.5);
+        assert_eq!(b, 0.0);
+        frame(&mut ui, &mut a, &mut b, 50.0, false, false);
+        frame(&mut ui, &mut a, &mut b, 50.0, false, true);
+        assert_eq!(b, 0.0);
+    }
+
+    #[test]
     fn dragging_keeps_control_outside_the_track() {
         let mut ui = UI::new();
         let mut value = 0.0;
@@ -232,6 +290,50 @@ mod tests {
         ui.pop_clip();
         ui.fill(Rect::new(0.0, 0.0, 5.0, 5.0), crate::color::Color::WHITE);
         assert!(ui.draws.last().unwrap().clip_round.is_none());
+    }
+
+    #[test]
+    fn held_arrows_accelerate_from_fine_to_coarse_steps() {
+        use crate::ui::NavInput;
+        let mut ui = UI::new();
+        let mut value = 0.5;
+        let area = Rect::new(0.0, 0.0, 100.0, 20.0);
+        let right = NavInput {
+            right: true,
+            ..Default::default()
+        };
+        let press = |ui: &mut UI, value: &mut f32, dt: f32, nav: NavInput| {
+            ui.begin(800.0, 600.0, dt, Pointer::default());
+            ui.set_nav(nav);
+            ui.add(Slider::new(value, area, "k").step(0.01).keys(0.01, 0.05));
+            ui.finish();
+        };
+        press(&mut ui, &mut value, 0.016, right);
+        press(&mut ui, &mut value, 0.016, right);
+        assert!((value - 0.51).abs() < 1e-4, "{value}");
+        press(&mut ui, &mut value, 0.35, right);
+        assert!((value - 0.52).abs() < 1e-4, "{value}");
+        press(&mut ui, &mut value, 0.1, right);
+        assert!((value - 0.57).abs() < 1e-4, "{value}");
+        press(&mut ui, &mut value, 1.0, NavInput::default());
+        press(&mut ui, &mut value, 0.016, right);
+        assert!((value - 0.58).abs() < 1e-4, "{value}");
+    }
+
+    #[test]
+    fn decimal_steps_land_exactly_on_round_values() {
+        let mut ui = UI::new();
+        let mut value = 1.0;
+        let pointer = Pointer {
+            pos: (100.0 * 0.9 / 3.9, 10.0),
+            pressed: true,
+            held: true,
+            ..Default::default()
+        };
+        ui.begin(800.0, 600.0, 0.016, pointer);
+        let area = Rect::new(0.0, 0.0, 100.0, 20.0);
+        ui.add(Slider::new(&mut value, area, "d").range(0.1, 4.0).step(0.1));
+        assert_eq!(value, 1.0);
     }
 
     #[test]

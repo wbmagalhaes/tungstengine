@@ -174,6 +174,4 @@ impl GpuContext {
         );
         atlas
     }
-
-    pub fn sync_ui_atlas(&self, _atlas: &wgpu::Texture) {}
 }

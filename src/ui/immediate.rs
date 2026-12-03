@@ -2368,6 +2368,10 @@ impl UI {
         self.pressed
     }
 
+    pub fn pointer_pressed(&self) -> bool {
+        self.down
+    }
+
     pub fn sprite_button(
         &mut self,
         rect: Rect,
