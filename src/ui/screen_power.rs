@@ -455,8 +455,9 @@ mod tests {
             confirm: true,
             ..Default::default()
         });
-        let (over, clicked, confirm) =
-            inert(&mut ui, |ui| (ui.pointer_over(r), ui.clicked, ui.nav().confirm));
+        let (over, clicked, confirm) = inert(&mut ui, |ui| {
+            (ui.pointer_over(r), ui.clicked, ui.nav().confirm)
+        });
         assert!(!over && !clicked && !confirm);
         assert!(ui.nav().confirm);
         assert_eq!(ui.cursor, (150.0, 150.0));

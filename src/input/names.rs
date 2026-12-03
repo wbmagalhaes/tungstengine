@@ -36,6 +36,24 @@ fn key_name(k: KeyCode) -> String {
         KeyCode::CapsLock => "Caps Lock",
         KeyCode::PageUp => "Page Up",
         KeyCode::PageDown => "Page Down",
+        KeyCode::Equal => "=",
+        KeyCode::Minus => "-",
+        KeyCode::Comma => ",",
+        KeyCode::Period => ".",
+        KeyCode::Slash => "/",
+        KeyCode::Semicolon => ";",
+        KeyCode::Quote => "'",
+        KeyCode::BracketLeft => "[",
+        KeyCode::BracketRight => "]",
+        KeyCode::Backslash => "\\",
+        KeyCode::Backquote => "`",
+        KeyCode::NumpadAdd => "Num +",
+        KeyCode::NumpadSubtract => "Num -",
+        KeyCode::NumpadMultiply => "Num *",
+        KeyCode::NumpadDivide => "Num /",
+        KeyCode::NumpadDecimal => "Num .",
+        KeyCode::NumpadComma => "Num ,",
+        KeyCode::NumpadEqual => "Num =",
         _ => "",
     };
     if !named.is_empty() {
@@ -98,6 +116,16 @@ fn axis_name(a: PadAxis, d: AxisDir) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn symbol_keys_are_named_by_their_symbol() {
+        let name = |k| binding_name(Binding::Key(k), None);
+        assert_eq!(name(KeyCode::Equal), "=");
+        assert_eq!(name(KeyCode::Minus), "-");
+        assert_eq!(name(KeyCode::Backslash), "\\");
+        assert_eq!(name(KeyCode::NumpadAdd), "Num +");
+        assert_eq!(name(KeyCode::Digit7), "7");
+    }
 
     #[test]
     fn names_are_readable_and_the_locale_overrides_them() {

@@ -23,7 +23,7 @@ pub mod prelude;
 
 pub use animation::Anim;
 pub use drag::{DRAG_THRESHOLD, DragDrop, DragEvent};
-pub use effects::{RadarSweep, motes, radar_sweep, scanlines, vignette};
+pub use effects::{Scanlines, motes, scanlines, vignette};
 pub use fan::fan_split;
 pub use feedback::{DENY_SECS, deny_bubble, deny_shake};
 pub use focus::{NavInput, NavOpts, Navigable};
