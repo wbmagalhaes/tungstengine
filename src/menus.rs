@@ -560,7 +560,7 @@ fn controls(
             .actions
             .bindings(name)
             .iter()
-            .map(|b| binding_label(*b))
+            .map(|b| crate::input::binding_name(*b, world.resource::<Localization>().ok()))
             .collect::<Vec<_>>()
             .join(" / ");
         let text = if capturing.as_deref() == Some(name) {

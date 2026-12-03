@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 
-use super::{Input, NavBindings};
 use super::gamepad::{AxisDir, PadAxis, PadButton};
+use super::{Input, NavBindings};
 use crate::ecs::World;
 use crate::manifest::GameFiles;
 use crate::storage;

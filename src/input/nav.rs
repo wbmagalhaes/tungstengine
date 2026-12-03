@@ -50,7 +50,10 @@ impl Default for NavBindings {
                 PadAxis::LeftX,
                 AxisDir::Positive,
             ),
-            next: vec![Binding::Key(KeyCode::Tab), Binding::Pad(PadButton::RightBumper)],
+            next: vec![
+                Binding::Key(KeyCode::Tab),
+                Binding::Pad(PadButton::RightBumper),
+            ],
             prev: vec![Binding::Pad(PadButton::LeftBumper)],
             confirm: vec![
                 Binding::Key(KeyCode::Space),
