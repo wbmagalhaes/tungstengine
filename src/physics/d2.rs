@@ -353,8 +353,11 @@ fn circle_box_push(c: Vec2, r: f32, b: Vec2, half: Vec2) -> Option<Vec2> {
     if d == Vec2::ZERO {
         return box_push(c, Vec2::splat(r), b, half);
     }
+    if d.length_squared() >= r * r {
+        return None;
+    }
     let len = d.length();
-    (len < r).then(|| d / len * (r - len))
+    Some(d / len * (r - len))
 }
 
 pub fn push_out(a: Placed, b: Placed) -> Option<Vec2> {
@@ -473,7 +476,8 @@ pub fn physics2d_step(world: &mut World) -> SysResult {
 fn interpolate(world: &mut World, alpha: f32, step: f32) {
     let offset_of = |b: &Body2D, t: &Transform| {
         let back = b.previous - t.position.truncate();
-        let teleported = back.length() > b.velocity.length() * step * 2.0 + 1e-4;
+        let reach = b.velocity.length() * step * 2.0 + 1e-4;
+        let teleported = back.length_squared() > reach * reach;
         let offset = if teleported {
             Vec2::ZERO
         } else {

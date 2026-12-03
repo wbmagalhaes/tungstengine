@@ -219,7 +219,7 @@ fn gap_prism((shape_a, pa): Placed, (shape_b, pb): Placed) -> (Vec3, f32) {
     let v = d.y.abs() - ya - yb;
     let up = sign(d.y);
     if h > 0.0 && v > 0.0 {
-        let length = h.hypot(v);
+        let length = (h * h + v * v).sqrt();
         let normal = Vec3::new(across.x * h, up * v, across.y * h) / length;
         (normal, length)
     } else if h >= v {
@@ -392,12 +392,14 @@ impl Sim {
         let bodies = Grid::new(placed, widest + SPECULATIVE, 27);
         let mut near = Vec::new();
         let mut hits: Vec<(usize, (Vec3, f32))> = Vec::new();
+        let speeds: Vec<f32> = self.vel.iter().map(|v| v.length()).collect();
 
         for i in 0..n {
             if self.bodies[i].asleep {
                 continue;
             }
-            let margin = self.vel[i].length() * step + SPECULATIVE;
+            let speed = speeds[i];
+            let margin = speed * step + SPECULATIVE;
             let mine = self.placed(i);
             let (lo, hi) = bounds(mine);
             let area = (lo - margin, hi + margin);
@@ -420,8 +422,7 @@ impl Sim {
                 if j == i {
                     continue;
                 }
-                let speed = self.vel[i].length();
-                let theirs = self.vel[j].length();
+                let theirs = speeds[j];
                 let owned = speed > theirs || (speed == theirs && i < j);
                 if !owned && !self.bodies[j].asleep {
                     continue;
@@ -431,7 +432,6 @@ impl Sim {
                     hits.push((j, found));
                 }
             }
-            let speed = self.vel[i].length();
             for &(j, found) in &hits {
                 if self.bodies[j].asleep && speed > WAKE_SPEED && found.1 < margin {
                     self.wake(j);
@@ -517,7 +517,7 @@ impl Sim {
                 continue;
             }
             let held = body.on_ground || gravity == Vec3::ZERO;
-            let still = held && self.vel[i].length() < SLEEP_SPEED;
+            let still = held && self.vel[i].length_squared() < SLEEP_SPEED * SLEEP_SPEED;
             body.still = if still { body.still + dt } else { 0.0 };
             if body.still >= SLEEP_TIME {
                 body.asleep = true;

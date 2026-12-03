@@ -516,12 +516,14 @@ impl Sim {
         let mut wake: Vec<(usize, Manifold)> = Vec::new();
         let mut parts: Vec<(usize, usize, Manifold)> = Vec::new();
         let mut swept_pairs: FastMap<u64, ()> = FastMap::default();
+        let speeds: Vec<f32> = self.vel.iter().map(|v| v.length()).collect();
 
         for i in 0..n {
             if self.bodies[i].asleep {
                 continue;
             }
-            let margin = self.vel[i].length() * step + SPECULATIVE;
+            let speed = speeds[i];
+            let margin = speed * step + SPECULATIVE;
             let (lo, hi) = bounds(self.placed(i));
             let area = (lo - margin, hi + margin);
             let id = self.entities[i].id as u64;
@@ -547,13 +549,13 @@ impl Sim {
             }
             let mine = self.placed(i);
             let mut pairs: Vec<(usize, Manifold)> = std::mem::take(&mut wake);
-            let speed = self.vel[i].length();
             let (mine_lo, mine_hi) = bounds(mine);
             let reach = (mine_hi - mine_lo).max_element() / 2.0;
             let travel = self.vel[i] * step * 2.0;
-            let fast = travel.length() > grid.cell * 2.0;
+            let travel_length = travel.length();
+            let fast = travel_length > grid.cell * 2.0;
             let samples = if fast {
-                ((travel.length() / grid.cell).ceil() as u32).min(MAX_SWEEP_SAMPLES)
+                ((travel_length / grid.cell).ceil() as u32).min(MAX_SWEEP_SAMPLES)
             } else {
                 0
             };
@@ -562,7 +564,7 @@ impl Sim {
                 if j == i {
                     return;
                 }
-                let theirs = self.vel[j].length();
+                let theirs = speeds[j];
                 let their_fast = theirs * step * 2.0 > grid.cell * 2.0;
                 let owned = speed > theirs || (speed == theirs && i < j);
                 if !owned && !self.bodies[j].asleep && !fast && !their_fast {
@@ -620,7 +622,7 @@ impl Sim {
                     (x.min(y), x.max(y))
                 };
                 let key = lo_id << 31 | hi_id;
-                let swept = fast || self.vel[j].length() * step > grid.cell;
+                let swept = fast || speeds[j] * step > grid.cell;
                 if swept && swept_pairs.insert(key, ()).is_some() {
                     continue;
                 }
@@ -715,7 +717,7 @@ impl Sim {
             }
             let held = body.on_ground || gravity == Vec2::ZERO;
             let still =
-                held && self.vel[i].length() < SLEEP_SPEED && self.spin[i].abs() < SLEEP_SPEED;
+                held && self.vel[i].length_squared() < SLEEP_SPEED * SLEEP_SPEED && self.spin[i].abs() < SLEEP_SPEED;
             body.still = if still { body.still + dt } else { 0.0 };
             if body.still >= SLEEP_TIME {
                 body.asleep = true;

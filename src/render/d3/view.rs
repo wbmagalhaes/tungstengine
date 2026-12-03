@@ -1175,7 +1175,10 @@ pub fn is_awake(world: &World, e: Entity) -> bool {
 
 impl SizeCull {
     pub fn keeps(&self, eye: Vec3, center: Vec3, radius: f32) -> bool {
-        radius >= self.0 * eye.distance(center)
+        if self.0 <= 0.0 {
+            return radius >= self.0 * eye.distance(center);
+        }
+        radius >= 0.0 && radius * radius >= self.0 * self.0 * eye.distance_squared(center)
     }
 }
 

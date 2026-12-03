@@ -171,12 +171,14 @@ fn loop_time(time: f32, duration: f32, looping: bool) -> f32 {
 }
 
 fn sample_trs(anim: &JointAnim, bind: Mat4, t: f32) -> (Vec3, Quat, Vec3) {
+    let trans = sample_vec(&anim.trans, t);
+    let rot = sample_quat(&anim.rot, t);
+    let scale = sample_vec(&anim.scale, t);
+    if let (Some(tr), Some(ro), Some(sc)) = (trans, rot, scale) {
+        return (tr, ro, sc);
+    }
     let (bt, br, bs) = decompose(bind);
-    (
-        sample_vec(&anim.trans, t).unwrap_or(bt),
-        sample_quat(&anim.rot, t).unwrap_or(br),
-        sample_vec(&anim.scale, t).unwrap_or(bs),
-    )
+    (trans.unwrap_or(bt), rot.unwrap_or(br), scale.unwrap_or(bs))
 }
 
 fn decompose(m: Mat4) -> (Vec3, Quat, Vec3) {

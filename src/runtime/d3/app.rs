@@ -158,9 +158,10 @@ pub fn gather_scene(world: &World) -> Scene {
                 let scale = model
                     .x_axis
                     .truncate()
-                    .length()
-                    .max(model.y_axis.truncate().length())
-                    .max(model.z_axis.truncate().length());
+                    .length_squared()
+                    .max(model.y_axis.truncate().length_squared())
+                    .max(model.z_axis.truncate().length_squared())
+                    .sqrt();
                 let center = model.transform_point3(center);
                 visible = frustum.sees(center, radius * scale)
                     && !size_cull.is_some_and(|c| !c.keeps(eye, center, radius * scale));

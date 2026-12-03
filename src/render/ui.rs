@@ -403,7 +403,13 @@ fn rich_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
-fn rich_vertex(q: &DrawRect, pos: [f32; 2], uv: [f32; 2], silhouette: f32) -> RichVertex {
+fn rich_vertex(
+    q: &DrawRect,
+    pos: [f32; 2],
+    uv: [f32; 2],
+    silhouette: f32,
+    (sin, cos): (f32, f32),
+) -> RichVertex {
     let round = q.round.unwrap_or(RoundShape {
         center: pos,
         half: [0.0; 2],
@@ -415,7 +421,6 @@ fn rich_vertex(q: &DrawRect, pos: [f32; 2], uv: [f32; 2], silhouette: f32) -> Ri
         border: 0.0,
         border_color: [0.0; 4],
     });
-    let (sin, cos) = round.rotation.sin_cos();
     let (dx, dy) = (pos[0] - round.center[0], pos[1] - round.center[1]);
     RichVertex {
         pos,
@@ -691,9 +696,13 @@ impl UiRenderer {
             } else {
                 self.verts.len()
             } as u32;
+            let turn = match q.round {
+                Some(r) if r.rotation != 0.0 => r.rotation.sin_cos(),
+                _ => (0.0, 1.0),
+            };
             for (pos, uv) in pts.into_iter().zip(uvs) {
                 if rich {
-                    self.rich_verts.push(rich_vertex(q, pos, uv, silhouette));
+                    self.rich_verts.push(rich_vertex(q, pos, uv, silhouette, turn));
                 } else {
                     self.verts.push(QuadVertex {
                         pos,

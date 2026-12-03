@@ -404,10 +404,14 @@ impl Particles {
     }
 
     pub fn advance(&mut self, dt: f32) {
+        let mut damp = (0.0, 1.0);
         for p in &mut self.live {
             p.age += dt;
             p.velocity.y += p.gravity * dt;
-            p.velocity *= (-p.drag * dt).exp();
+            if p.drag != damp.0 {
+                damp = (p.drag, (-p.drag * dt).exp());
+            }
+            p.velocity *= damp.1;
             p.pos += p.velocity * dt;
         }
         self.live.retain(|p| p.age < p.life);

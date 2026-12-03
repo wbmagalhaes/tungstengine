@@ -167,8 +167,11 @@ fn sphere_box_push(c: Vec3, r: f32, b: Vec3, half: Vec3) -> Option<Vec3> {
     if d == Vec3::ZERO {
         return box_push(c, Vec3::splat(r), b, half);
     }
+    if d.length_squared() >= r * r {
+        return None;
+    }
     let len = d.length();
-    (len < r).then(|| d / len * (r - len))
+    Some(d / len * (r - len))
 }
 
 pub fn push_out(a: Placed, b: Placed) -> Option<Vec3> {
@@ -236,7 +239,8 @@ pub fn physics3d_step(world: &mut World) -> SysResult {
 fn interpolate(world: &mut World, alpha: f32, step: f32) {
     let offset_of = |b: &Body3D, t: &Transform| {
         let back = b.previous - t.position;
-        let teleported = back.length() > b.velocity.length() * step * 2.0 + 1e-4;
+        let reach = b.velocity.length() * step * 2.0 + 1e-4;
+        let teleported = back.length_squared() > reach * reach;
          if teleported {
             Vec3::ZERO
         } else {
@@ -309,8 +313,9 @@ fn ray_sphere(origin: Vec3, dir: Vec3, center: Vec3, r: f32) -> Option<f32> {
     if disc < 0.0 {
         return None;
     }
-    let far = -b + disc.sqrt();
-    (far >= 0.0).then_some((-b - disc.sqrt()).max(0.0))
+    let root = disc.sqrt();
+    let far = -b + root;
+    (far >= 0.0).then_some((-b - root).max(0.0))
 }
 
 pub fn raycast3d(world: &World, origin: Vec3, dir: Vec3, max: f32) -> Option<RayHit3D> {

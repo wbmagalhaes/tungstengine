@@ -75,8 +75,9 @@ impl SpriteDraw {
         }
         let (pw, ph) = (pw as f32, ph as f32);
         let fit = (r.w / pw).min(r.h / ph);
-        let k = if fit >= 1.0 && fit.round() <= fit {
-            fit.round()
+        let whole = fit.round();
+        let k = if fit >= 1.0 && whole <= fit {
+            whole
         } else {
             fit
         };

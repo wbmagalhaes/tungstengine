@@ -70,7 +70,7 @@ impl GlobalTransform {
     }
 
     pub fn position(&self) -> Vec3 {
-        self.0.to_scale_rotation_translation().2
+        self.0.w_axis.truncate()
     }
 
     pub fn rotation(&self) -> Quat {
