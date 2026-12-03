@@ -177,6 +177,12 @@ struct LightUniform {
 
 type DrawKey = (usize, usize, usize, usize, usize, usize, usize, usize, bool);
 
+type TextureKey = (usize, usize);
+
+const NO_TEXTURE: TextureKey = (usize::MAX, usize::MAX);
+
+const INSTANCE_STRIDE: u64 = std::mem::size_of::<Instance>() as u64;
+
 struct SceneDraw {
     blend: usize,
     prog: usize,
@@ -187,8 +193,124 @@ struct SceneDraw {
     cast: usize,
     occlude: usize,
     shown: bool,
+    tex: TextureKey,
     buffer: wgpu::Buffer,
+    offset: u64,
     count: u32,
+}
+
+fn instance_slice(buffer: &wgpu::Buffer, offset: u64, count: u32) -> wgpu::BufferSlice<'_> {
+    buffer.slice(offset..offset + count as u64 * INSTANCE_STRIDE)
+}
+
+type DrawOrder = (
+    usize,
+    std::cmp::Reverse<usize>,
+    usize,
+    usize,
+    usize,
+    TextureKey,
+    usize,
+    usize,
+    usize,
+    bool,
+);
+
+fn draw_order(key: &DrawKey, tex: TextureKey) -> DrawOrder {
+    let &(blend, prog, mesh, face, layer, pid, cast, occlude, shown) = key;
+    (
+        blend,
+        std::cmp::Reverse(occlude),
+        prog,
+        layer,
+        face,
+        tex,
+        pid,
+        mesh,
+        cast,
+        shown,
+    )
+}
+
+fn order_groups(
+    groups: FastMap<DrawKey, Vec<Instance>>,
+    tex_of: impl Fn(usize) -> TextureKey,
+) -> Vec<(DrawKey, Vec<Instance>)> {
+    let mut ordered: Vec<(DrawKey, Vec<Instance>)> = groups.into_iter().collect();
+    ordered.sort_by_key(|(key, _)| draw_order(key, tex_of(key.2)));
+    ordered
+}
+
+fn pack_instances<'a>(
+    groups: impl IntoIterator<Item = &'a [Instance]>,
+) -> (Vec<Instance>, Vec<(u64, u32)>) {
+    let mut packed: Vec<Instance> = Vec::new();
+    let mut ranges: Vec<(u64, u32)> = Vec::new();
+    for insts in groups {
+        ranges.push((packed.len() as u64 * INSTANCE_STRIDE, insts.len() as u32));
+        packed.extend_from_slice(insts);
+    }
+    (packed, ranges)
+}
+
+fn arena_capacity(current: u64, needed: u64) -> u64 {
+    needed
+        .max(current.saturating_mul(2))
+        .next_power_of_two()
+        .max(256)
+}
+
+fn texture_key(base: Option<usize>, detail: Option<usize>, views: usize) -> TextureKey {
+    let slot = |img: Option<usize>| img.map(|n| n + 1).filter(|&v| v < views).unwrap_or(0);
+    (slot(base), slot(detail))
+}
+
+struct Bound<T>(Option<T>);
+
+impl<T: PartialEq> Bound<T> {
+    fn new() -> Self {
+        Bound(None)
+    }
+
+    fn change(&mut self, value: T) -> bool {
+        if self.0.as_ref() == Some(&value) {
+            return false;
+        }
+        self.0 = Some(value);
+        true
+    }
+}
+
+fn make_post_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    globals: &wgpu::Buffer,
+    src: &wgpu::TextureView,
+    depth: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("post-bg"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(src),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: globals.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(depth),
+            },
+        ],
+    })
 }
 
 struct ShaderProgram {
@@ -523,8 +645,8 @@ fn make_outline_bind_group(
 
 pub struct Gfx {
     shadow_size: u32,
-    instance_pool: Vec<wgpu::Buffer>,
-    instance_cursor: usize,
+    instance_arena: Option<wgpu::Buffer>,
+    instance_cursor: u64,
     param_pool: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
     param_cursor: usize,
     gpu: GpuContext,
@@ -541,6 +663,7 @@ pub struct Gfx {
     default_material_bg: wgpu::BindGroup,
     texture_bgl: wgpu::BindGroupLayout,
     mesh_textures: Vec<wgpu::BindGroup>,
+    mesh_texture_keys: Vec<TextureKey>,
     plain_texture: wgpu::BindGroup,
     model_views: Vec<wgpu::TextureView>,
     model_sampler: wgpu::Sampler,
@@ -574,6 +697,7 @@ pub struct Gfx {
     post_bgl: wgpu::BindGroupLayout,
     post_sampler: wgpu::Sampler,
     post_globals: wgpu::Buffer,
+    post_bgs: [wgpu::BindGroup; 2],
     post_programs: Vec<PostProgram>,
     passthrough_pipeline: wgpu::RenderPipeline,
     examine_pipeline: wgpu::RenderPipeline,
@@ -1034,6 +1158,15 @@ impl Gfx {
                 )
             })
             .collect();
+        let mesh_texture_keys: Vec<TextureKey> = (0..registry.mesh_textures().len())
+            .map(|i| {
+                texture_key(
+                    registry.mesh_textures().get(i).copied().flatten(),
+                    registry.mesh_details().get(i).copied().flatten(),
+                    model_views.len(),
+                )
+            })
+            .collect();
 
         let post_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("post-bgl"),
@@ -1094,6 +1227,16 @@ impl Gfx {
         let (offscreen_b, offscreen_b_view) = make_offscreen(device, config, HDR_FORMAT);
         let (offscreen_depth, offscreen_depth_view) = make_offscreen(device, config, DEPTH_TARGET);
         let ms = make_msaa(device, config, samples);
+        let post_bgs = [&offscreen_a_view, &offscreen_b_view].map(|src| {
+            make_post_bind_group(
+                device,
+                &post_bgl,
+                &post_sampler,
+                &post_globals,
+                src,
+                &offscreen_depth_view,
+            )
+        });
 
         let passthrough_pipeline = {
             let vs = glsl_module(
@@ -1518,6 +1661,7 @@ impl Gfx {
             default_material_bg,
             texture_bgl,
             mesh_textures,
+            mesh_texture_keys,
             plain_texture,
             _model_textures: model_textures,
             model_views,
@@ -1548,6 +1692,7 @@ impl Gfx {
             post_bgl,
             post_sampler,
             post_globals,
+            post_bgs,
             post_programs,
             passthrough_pipeline,
             examine_pipeline,
@@ -1566,7 +1711,7 @@ impl Gfx {
             _mask_view: mask_view,
             _mask_sampler: mask_sampler,
             shadow_size,
-            instance_pool: Vec::new(),
+            instance_arena: None,
             instance_cursor: 0,
             param_pool: Vec::new(),
             param_cursor: 0,
@@ -1712,54 +1857,57 @@ impl Gfx {
                 label: Some("scene-mask-fs"),
                 source: wgpu::ShaderSource::Wgsl(MASK_FRAGMENT_WGSL.into()),
             });
-        let mask: Vec<wgpu::RenderPipeline> = (0..DEPTH_LAYERS).map(|layer| self
-            .gpu
-            .device
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("scene-mask-pipeline"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &vs,
-                    entry_point: Some("main"),
-                    compilation_options: Default::default(),
-                    buffers: &[
-                        wgpu::VertexBufferLayout {
-                            array_stride: std::mem::size_of::<view::Vertex>() as u64,
-                            step_mode: wgpu::VertexStepMode::Vertex,
-                            attributes: &mesh_attrs,
+        let mask: Vec<wgpu::RenderPipeline> = (0..DEPTH_LAYERS)
+            .map(|layer| {
+                self.gpu
+                    .device
+                    .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                        label: Some("scene-mask-pipeline"),
+                        layout: Some(&layout),
+                        vertex: wgpu::VertexState {
+                            module: &vs,
+                            entry_point: Some("main"),
+                            compilation_options: Default::default(),
+                            buffers: &[
+                                wgpu::VertexBufferLayout {
+                                    array_stride: std::mem::size_of::<view::Vertex>() as u64,
+                                    step_mode: wgpu::VertexStepMode::Vertex,
+                                    attributes: &mesh_attrs,
+                                },
+                                wgpu::VertexBufferLayout {
+                                    array_stride: std::mem::size_of::<Instance>() as u64,
+                                    step_mode: wgpu::VertexStepMode::Instance,
+                                    attributes: &inst_attrs,
+                                },
+                            ],
                         },
-                        wgpu::VertexBufferLayout {
-                            array_stride: std::mem::size_of::<Instance>() as u64,
-                            step_mode: wgpu::VertexStepMode::Instance,
-                            attributes: &inst_attrs,
+                        primitive: wgpu::PrimitiveState::default(),
+                        depth_stencil: Some(wgpu::DepthStencilState {
+                            format: wgpu::TextureFormat::Depth32Float,
+                            depth_write_enabled: Some(false),
+                            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                            stencil: wgpu::StencilState::default(),
+                            bias: mask_depth_bias(layer),
+                        }),
+                        multisample: wgpu::MultisampleState {
+                            count: self.samples,
+                            ..Default::default()
                         },
-                    ],
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                    stencil: wgpu::StencilState::default(),
-                    bias: mask_depth_bias(layer),
-                }),
-                multisample: wgpu::MultisampleState {
-                    count: self.samples,
-                    ..Default::default()
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &mask_fs,
-                    entry_point: Some("fs"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::R8Unorm,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })).collect();
+                        fragment: Some(wgpu::FragmentState {
+                            module: &mask_fs,
+                            entry_point: Some("fs"),
+                            compilation_options: Default::default(),
+                            targets: &[Some(wgpu::ColorTargetState {
+                                format: wgpu::TextureFormat::R8Unorm,
+                                blend: None,
+                                write_mask: wgpu::ColorWrites::ALL,
+                            })],
+                        }),
+                        multiview_mask: None,
+                        cache: None,
+                    })
+            })
+            .collect();
         ShaderProgram {
             pipelines,
             additive,
@@ -1768,7 +1916,11 @@ impl Gfx {
         }
     }
 
-    fn texture_group(&self, view: &wgpu::TextureView, detail: &wgpu::TextureView) -> wgpu::BindGroup {
+    fn texture_group(
+        &self,
+        view: &wgpu::TextureView,
+        detail: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
         texture_bind_group(
             &self.gpu.device,
             &self.texture_bgl,
@@ -1813,6 +1965,9 @@ impl Gfx {
             while self.mesh_textures.len() < self.meshes.len() {
                 self.mesh_textures.push(self.plain_texture.clone());
             }
+            while self.mesh_texture_keys.len() < self.mesh_textures.len() {
+                self.mesh_texture_keys.push((0, 0));
+            }
             let base = registry.mesh_textures().get(i).copied().flatten();
             let detail = registry.mesh_details().get(i).copied().flatten();
             if base.is_some() || detail.is_some() {
@@ -1821,6 +1976,7 @@ impl Gfx {
                         .unwrap_or(&self.model_views[0])
                 };
                 self.mesh_textures[i] = self.texture_group(view_of(base), view_of(detail));
+                self.mesh_texture_keys[i] = texture_key(base, detail, self.model_views.len());
             }
         }
     }
@@ -1947,11 +2103,17 @@ impl Gfx {
             .map(|set| self.pooled_params(bytemuck::cast_slice(set)))
             .collect();
 
-        let mut scene_draws: Vec<SceneDraw> = groups
+        let keys = &self.mesh_texture_keys;
+        let ordered = order_groups(groups, |mesh| {
+            keys.get(mesh).copied().unwrap_or(NO_TEXTURE)
+        });
+        let (packed, ranges) = pack_instances(ordered.iter().map(|(_, insts)| insts.as_slice()));
+        let (buffer, base) = self.upload_instances(&packed);
+        let scene_draws: Vec<SceneDraw> = ordered
             .iter()
+            .zip(ranges)
             .map(
-                |(&(blend, prog, mesh, face, layer, pid, cast, occlude, shown), insts)| {
-                    let buf = self.pooled_instances(bytemuck::cast_slice(insts));
+                |(&((blend, prog, mesh, face, layer, pid, cast, occlude, shown), _), (offset, count))| {
                     SceneDraw {
                         blend,
                         prog,
@@ -1962,24 +2124,14 @@ impl Gfx {
                         cast,
                         occlude,
                         shown,
-                        buffer: buf,
-                        count: insts.len() as u32,
+                        tex: self.mesh_texture_keys.get(mesh).copied().unwrap_or(NO_TEXTURE),
+                        buffer: buffer.clone(),
+                        offset: base + offset,
+                        count,
                     }
                 },
             )
             .collect();
-        scene_draws.sort_by_key(|d| {
-            (
-                d.blend,
-                std::cmp::Reverse(d.occlude),
-                d.prog,
-                d.mesh,
-                d.face,
-                d.layer,
-                d.pid,
-                d.cast,
-            )
-        });
         (param_bgs, scene_draws)
     }
 
@@ -2100,87 +2252,49 @@ impl Gfx {
             multiview_mask: None,
         });
         pass.set_bind_group(0, &self.camera_bind_group, &[]);
-        for SceneDraw {
-            prog,
-            mesh: mesh_idx,
-            face,
-            layer,
-            pid,
-            occlude,
-            blend,
-            shown,
-            buffer: inst,
-            count,
-            ..
-        } in scene_draws
-        {
-            if !shown {
+        self.draw_scene(&mut pass, scene_draws, param_bgs);
+    }
+
+    fn draw_scene(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        scene_draws: &[SceneDraw],
+        param_bgs: &[wgpu::BindGroup],
+    ) {
+        let mut pipeline = Bound::new();
+        let mut material = Bound::new();
+        let mut texture = Bound::new();
+        let mut geometry = Bound::new();
+        for draw in scene_draws {
+            if !draw.shown {
                 continue;
             }
-            let program = &self.programs[*prog];
-            let mesh = &self.meshes[*mesh_idx];
-            pass.set_pipeline(program.pipeline(*layer, *face, *occlude != 0, *blend));
-            if program.has_params && *pid >= 1 {
-                pass.set_bind_group(1, &param_bgs[*pid - 1], &[]);
-            } else {
-                pass.set_bind_group(1, &self.default_material_bg, &[]);
+            let program = &self.programs[draw.prog];
+            let mesh = &self.meshes[draw.mesh];
+            let pipe = program.pipeline(draw.layer, draw.face, draw.occlude != 0, draw.blend);
+            if pipeline.change(pipe) {
+                pass.set_pipeline(pipe);
             }
-            if let Some(tex_bg) = self.mesh_textures.get(*mesh_idx) {
+            let params = if program.has_params && draw.pid >= 1 {
+                &param_bgs[draw.pid - 1]
+            } else {
+                &self.default_material_bg
+            };
+            if material.change(params) {
+                pass.set_bind_group(1, params, &[]);
+            }
+            if let Some(tex_bg) = self.mesh_textures.get(draw.mesh)
+                && texture.change(draw.tex)
+            {
                 pass.set_bind_group(2, tex_bg, &[]);
             }
-            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-            pass.set_vertex_buffer(1, inst.slice(..));
-            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..mesh.count, 0, 0..*count);
+            if geometry.change(draw.mesh) {
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+            }
+            pass.set_vertex_buffer(1, instance_slice(&draw.buffer, draw.offset, draw.count));
+            pass.draw_indexed(0..mesh.count, 0, 0..draw.count);
         }
-    }
-
-    fn post_bind_group(&self, src: &wgpu::TextureView) -> wgpu::BindGroup {
-        self.gpu
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("post-bg"),
-                layout: &self.post_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(src),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.post_sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: self.post_globals.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&self.offscreen_depth_view),
-                    },
-                ],
-            })
-    }
-
-    fn param_bind_group(&self, params: &[f32; MATERIAL_FLOATS]) -> wgpu::BindGroup {
-        let buf = self
-            .gpu
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("post-params"),
-                contents: bytemuck::cast_slice(params),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-        self.gpu
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("post-param-bg"),
-                layout: &self.material_bgl,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: buf.as_entire_binding(),
-                }],
-            })
     }
 
     fn shadow_center(&self, cam: &CameraView, light_dir: Vec3, up: Vec3) -> Vec3 {
@@ -2200,30 +2314,35 @@ impl Gfx {
         basis.inverse().transform_point3(local)
     }
 
-    fn pooled_instances(&mut self, bytes: &[u8]) -> wgpu::Buffer {
-        let slot = self.instance_cursor;
-        self.instance_cursor += 1;
+    fn upload_instances(&mut self, data: &[Instance]) -> (wgpu::Buffer, u64) {
+        let bytes: &[u8] = bytemuck::cast_slice(data);
         let needed = bytes.len() as u64;
         let fits = self
-            .instance_pool
-            .get(slot)
-            .is_some_and(|b: &wgpu::Buffer| b.size() >= needed);
-        if !fits {
-            let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("instances"),
-                size: needed.next_power_of_two().max(256),
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            if slot < self.instance_pool.len() {
-                self.instance_pool[slot] = buffer;
-            } else {
-                self.instance_pool.push(buffer);
+            .instance_arena
+            .as_ref()
+            .filter(|b| self.instance_cursor + needed <= b.size())
+            .cloned();
+        let buffer = match fits {
+            Some(buffer) => buffer,
+            None => {
+                let current = self.instance_arena.as_ref().map_or(0, |b| b.size());
+                let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("instances"),
+                    size: arena_capacity(current, self.instance_cursor + needed),
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                self.instance_arena = Some(buffer.clone());
+                self.instance_cursor = 0;
+                buffer
             }
+        };
+        let offset = self.instance_cursor;
+        if needed > 0 {
+            self.gpu.queue.write_buffer(&buffer, offset, bytes);
         }
-        let buffer = self.instance_pool[slot].clone();
-        self.gpu.queue.write_buffer(&buffer, 0, bytes);
-        buffer
+        self.instance_cursor += needed;
+        (buffer, offset)
     }
 
     fn pooled_params(&mut self, bytes: &[u8]) -> wgpu::BindGroup {
@@ -2365,7 +2484,11 @@ impl Gfx {
 
         self.last_stats = view::RenderStats {
             draw_calls: scene_draws.iter().filter(|d| d.shown).count() as u32,
-            instances: scene_draws.iter().filter(|d| d.shown).map(|d| d.count).sum(),
+            instances: scene_draws
+                .iter()
+                .filter(|d| d.shown)
+                .map(|d| d.count)
+                .sum(),
             triangles: scene_draws
                 .iter()
                 .filter(|d| d.shown)
@@ -2375,7 +2498,10 @@ impl Gfx {
         };
 
         let nprog = self.programs.len();
-        let mut outline_groups: FastMap<(usize, usize, usize, [u32; MATERIAL_FLOATS]), Vec<Instance>> = FastMap::default();
+        let mut outline_groups: FastMap<
+            (usize, usize, usize, [u32; MATERIAL_FLOATS]),
+            Vec<Instance>,
+        > = FastMap::default();
         for item in &scene.outlines {
             let idx = item.mesh.index();
             if idx >= self.meshes.len() || nprog == 0 {
@@ -2405,20 +2531,21 @@ impl Gfx {
                     cell: item.cell,
                 });
         }
-        let outline_draws: Vec<(usize, usize, usize, wgpu::BindGroup, wgpu::Buffer, u32)> = outline_groups
-            .iter()
-            .map(|(&(prog, mesh, layer, bits), insts)| {
-                let params: [f32; MATERIAL_FLOATS] = bits.map(f32::from_bits);
-                (
-                    prog,
-                    mesh,
-                    layer,
-                    self.pooled_params(bytemuck::cast_slice(&params)),
-                    self.pooled_instances(bytemuck::cast_slice(insts)),
-                    insts.len() as u32,
-                )
-            })
-            .collect();
+        let outline_draws: Vec<(usize, usize, usize, wgpu::BindGroup, wgpu::Buffer, u32)> =
+            outline_groups
+                .iter()
+                .map(|(&(prog, mesh, layer, bits), insts)| {
+                    let params: [f32; MATERIAL_FLOATS] = bits.map(f32::from_bits);
+                    (
+                        prog,
+                        mesh,
+                        layer,
+                        self.pooled_params(bytemuck::cast_slice(&params)),
+                        self.pooled_instances(bytemuck::cast_slice(insts)),
+                        insts.len() as u32,
+                    )
+                })
+                .collect();
         let draw_outline = scene.outline_width > 0.0 && !outline_draws.is_empty();
         if draw_outline {
             let u = [
@@ -2967,7 +3094,10 @@ mod tests {
         let bytes: &[u8] = bytemuck::cast_slice(cells.data());
         assert_eq!(bytes.len() as u64, CELL_BUFFER_BYTES);
         let row = view::CellParams::row(Some(3)) as usize;
-        assert_eq!(cells.data()[row * view::CELL_VEC4S + 1], [1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(
+            cells.data()[row * view::CELL_VEC4S + 1],
+            [1.0, 2.0, 3.0, 4.0]
+        );
         assert_eq!(cells.get(3, 1), [1.0, 2.0, 3.0, 4.0]);
         assert_eq!(view::CellParams::row(None), 0);
         assert_eq!(view::CellParams::row(Some(view::MAX_CELLS as u32)), 0);

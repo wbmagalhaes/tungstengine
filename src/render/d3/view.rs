@@ -836,6 +836,9 @@ impl Default for ViewAspect {
 
 const CELL_WORDS: usize = CELL_ROWS.div_ceil(64);
 
+#[derive(Component, Clone, Copy, Default)]
+pub struct Sleeping;
+
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct CellSet([u64; CELL_WORDS]);
 

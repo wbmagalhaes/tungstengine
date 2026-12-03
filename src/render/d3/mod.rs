@@ -18,7 +18,7 @@ pub use shader::{MATERIAL_FLOATS, ParamSpec, SKY_DEPTH, ShaderRegistry};
 pub use transition::{Transition, TransitionDef, TransitionMask, TransitionView};
 pub use view::{
     Awake, CELL_VEC4S, CameraView, Cell, CellParams, CellSet, CursorRay, Lighting, MeshRegistry, OverlayHook, RenderItem, RenderStats,
-    MAX_CELLS, ParamCell, Scene, SceneOverride, SizeCull, Vertex, TransformTree, ViewAspect, VisibleCells, is_awake,
+    MAX_CELLS, ParamCell, Scene, SceneOverride, SizeCull, Sleeping, Vertex, TransformTree, ViewAspect, VisibleCells, is_awake,
     propagate_transforms,
 };
 
