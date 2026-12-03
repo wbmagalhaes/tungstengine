@@ -24,6 +24,8 @@ pub mod nav;
 pub mod num;
 pub mod packed;
 pub mod particles;
+#[cfg(feature = "perf-overlay")]
+pub mod perf;
 pub mod physics;
 #[cfg(feature = "3d")]
 pub mod raycast;

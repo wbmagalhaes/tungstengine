@@ -25,6 +25,8 @@ pub fn ui_pass(
     ui.begin(w, h, dt, cursor);
     ui.set_edit(edit);
     frame_ui(world, ui);
+    #[cfg(feature = "perf-overlay")]
+    crate::perf::draw(world, ui);
     ui.finish();
     if let Some(text) = ui.take_clipboard() {
         crate::clipboard::set(&text);

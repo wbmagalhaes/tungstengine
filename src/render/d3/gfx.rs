@@ -1,4 +1,7 @@
 use std::sync::Arc;
+use web_time::Instant;
+
+use crate::render::{RenderTiming, elapsed_ms};
 
 use glam::Vec3;
 use wgpu::util::DeviceExt;
@@ -799,6 +802,7 @@ pub struct Gfx {
     _mask_sampler: wgpu::Sampler,
 
     last_stats: view::RenderStats,
+    last_timing: RenderTiming,
     vram_bytes: u64,
 }
 
@@ -1782,6 +1786,7 @@ impl Gfx {
             param_pool: Vec::new(),
             param_cursor: 0,
             last_stats: view::RenderStats::default(),
+            last_timing: RenderTiming::default(),
             vram_bytes,
         };
         gfx.ensure_programs(shaders);
@@ -2559,6 +2564,10 @@ impl Gfx {
         self.last_stats
     }
 
+    pub fn timing(&self) -> RenderTiming {
+        self.last_timing
+    }
+
     fn sync_atlas(&self) {
         self.gpu.sync_ui_atlas(&self.atlas);
     }
@@ -2570,6 +2579,36 @@ impl Gfx {
         examine_intro: f32,
         quads: &[DrawRect],
         transition: &TransitionView,
+    ) {
+        let started = Instant::now();
+        let mut timing = RenderTiming::default();
+        self.draw_frame(
+            scene,
+            examine,
+            examine_intro,
+            quads,
+            transition,
+            &mut timing,
+        );
+        timing.encode =
+            (elapsed_ms(started) - timing.acquire - timing.submit - timing.present).max(0.0);
+        self.last_timing = timing;
+    }
+
+    fn submit(&self, encoder: wgpu::CommandEncoder, timing: &mut RenderTiming) {
+        let started = Instant::now();
+        self.gpu.queue.submit([encoder.finish()]);
+        timing.submit += elapsed_ms(started);
+    }
+
+    fn draw_frame(
+        &mut self,
+        scene: &Scene,
+        examine: Option<&Scene>,
+        examine_intro: f32,
+        quads: &[DrawRect],
+        transition: &TransitionView,
+        timing: &mut RenderTiming,
     ) {
         self.instance_cursor = 0;
         self.param_cursor = 0;
@@ -2718,7 +2757,10 @@ impl Gfx {
         self.ui_renderer
             .prepare(device, &self.gpu.queue, quads, size);
 
-        let frame = match self.gpu.surface.get_current_texture() {
+        let acquiring = Instant::now();
+        let surface = self.gpu.surface.get_current_texture();
+        timing.acquire = elapsed_ms(acquiring);
+        let frame = match surface {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             _ => {
@@ -3071,7 +3113,7 @@ impl Gfx {
             pass.draw(0..3, 0..1);
         }
 
-        self.gpu.queue.submit([encoder.finish()]);
+        self.submit(encoder, timing);
 
         if let Some(ex) = examine {
             self.write_camera_light(ex);
@@ -3081,7 +3123,7 @@ impl Gfx {
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
             self.render_examine(&mut enc, &ex_draws, &ex_param_bgs);
-            self.gpu.queue.submit([enc.finish()]);
+            self.submit(enc, timing);
 
             let g = [examine_intro, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
             self.gpu
@@ -3117,7 +3159,7 @@ impl Gfx {
                 pass.set_bind_group(0, source, &[]);
                 pass.draw(0..3, 0..1);
             }
-            self.gpu.queue.submit([enc.finish()]);
+            self.submit(enc, timing);
         }
 
         let mut encoder = self
@@ -3183,8 +3225,10 @@ impl Gfx {
             pass.draw(0..3, 0..1);
         }
 
-        self.gpu.queue.submit([encoder.finish()]);
+        self.submit(encoder, timing);
+        let presenting = Instant::now();
         frame.present();
+        timing.present = elapsed_ms(presenting);
     }
 }
 

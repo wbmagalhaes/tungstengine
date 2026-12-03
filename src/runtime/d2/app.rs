@@ -124,6 +124,7 @@ impl App {
             pads.poll(input);
         }
         tick(&mut self.world, &mut self.ui, Some(self.frame_ui), w, h, dt);
+        let ticked = Instant::now();
 
         if self
             .world
@@ -143,6 +144,9 @@ impl App {
         }
 
         self.draws.gather(&self.world);
+        let mut gathered = Instant::now();
+        #[cfg(feature = "perf-overlay")]
+        let mut timing = None;
         let clear = self
             .world
             .resource::<ClearColor>()
@@ -165,8 +169,32 @@ impl App {
                 draws: self.draws.layered(),
                 time: self.world.elapsed(),
             };
+            gathered = Instant::now();
             gfx.render(clear, world_draws, &self.ui.draws, pixel_world, &layers);
+            #[cfg(feature = "perf-overlay")]
+            {
+                timing = Some((gfx.timing(), gfx.counts()));
+            }
         }
+        #[cfg(feature = "perf-overlay")]
+        {
+            let ms = |a: Instant, b: Instant| (b - a).as_secs_f32() * 1000.0;
+            let done = Instant::now();
+            let (t, counts) = timing.unzip();
+            let t = t.unwrap_or_default();
+            let mut sample = crate::perf::FrameSample::default()
+                .phase("tick", ms(now, ticked))
+                .phase("gather", ms(ticked, gathered))
+                .phase("acquire", t.acquire)
+                .phase("encode", t.encode)
+                .phase("submit", t.submit)
+                .phase("present", t.present);
+            sample.work = ms(now, done);
+            sample.counts = counts;
+            self.world.insert_resource(sample);
+        }
+        #[cfg(not(feature = "perf-overlay"))]
+        let _ = (ticked, gathered);
     }
 }
 
@@ -185,6 +213,8 @@ pub fn install_core(world: &mut World) {
     if world.resource::<Sprites>().is_err() {
         world.insert_resource(Sprites::default());
     }
+    #[cfg(feature = "perf-overlay")]
+    crate::perf::install(world);
 }
 
 pub fn tick(world: &mut World, ui: &mut UI, frame_ui: Option<FrameUi>, w: f32, h: f32, dt: f32) {
@@ -207,6 +237,8 @@ pub fn tick(world: &mut World, ui: &mut UI, frame_ui: Option<FrameUi>, w: f32, h
     world.insert_resource(CursorWorld(cursor_world));
 
     world.run();
+    #[cfg(feature = "perf-overlay")]
+    crate::perf::sample(world, dt);
 
     if let Some(frame_ui) = frame_ui {
         crate::runtime::ui_pass(world, ui, frame_ui, (w, h, dt));

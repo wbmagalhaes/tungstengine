@@ -111,6 +111,10 @@ pub struct FrameCost {
     pub scene: f32,
     pub sync: f32,
     pub render: f32,
+    pub acquire: f32,
+    pub encode: f32,
+    pub submit: f32,
+    pub present: f32,
     pub work: f32,
 }
 
@@ -288,6 +292,8 @@ pub fn install_core(world: &mut World) {
     if world.resource::<crate::sprites::Sprites>().is_err() {
         world.insert_resource(crate::sprites::Sprites::default());
     }
+    #[cfg(feature = "perf-overlay")]
+    crate::perf::install(world);
 }
 
 pub fn tick(world: &mut World, ui: &mut UI, frame_ui: FrameUi, w: f32, h: f32, dt: f32) {
@@ -306,6 +312,8 @@ pub fn tick(world: &mut World, ui: &mut UI, frame_ui: FrameUi, w: f32, h: f32, d
         .unwrap_or((0.0, 0.0));
     update_cursor_ray(world, cursor, w, h);
     world.run();
+    #[cfg(feature = "perf-overlay")]
+    crate::perf::sample(world, dt);
     crate::runtime::ui_pass(world, ui, frame_ui, (w, h, dt));
     if let Ok(input) = world.resource_mut::<Input>() {
         input.end_frame();
@@ -646,6 +654,7 @@ impl ApplicationHandler for App {
 
                 let gathered = Instant::now();
                 let mut synced = gathered;
+                let mut timing = crate::render::RenderTiming::default();
                 if let Some(gfx) = self.gfx.as_mut() {
                     if let Ok(shaders) = self.world.resource::<ShaderRegistry>() {
                         gfx.ensure_programs(shaders);
@@ -668,16 +677,44 @@ impl ApplicationHandler for App {
                         &transition,
                     );
                     self.world.insert_resource(gfx.stats());
+                    timing = gfx.timing();
                 }
                 let ms = |a: Instant, b: Instant| (b - a).as_secs_f32() * 1000.0;
                 let done = Instant::now();
-                self.world.insert_resource(FrameCost {
+                let cost = FrameCost {
                     tick: ms(started, ticked),
                     scene: ms(ticked, gathered),
                     sync: ms(gathered, synced),
                     render: ms(synced, done),
+                    acquire: timing.acquire,
+                    encode: timing.encode,
+                    submit: timing.submit,
+                    present: timing.present,
                     work: ms(now, done),
-                });
+                };
+                #[cfg(feature = "perf-overlay")]
+                {
+                    let mut sample = crate::perf::FrameSample::default()
+                        .phase("tick", cost.tick)
+                        .phase("scene", cost.scene)
+                        .phase("sync", cost.sync)
+                        .phase("acquire", cost.acquire)
+                        .phase("encode", cost.encode)
+                        .phase("submit", cost.submit)
+                        .phase("present", cost.present);
+                    sample.work = cost.work;
+                    sample.counts = self
+                        .world
+                        .resource::<crate::render::d3::RenderStats>()
+                        .ok()
+                        .map(|s| crate::render::RenderCounts {
+                            draw_calls: s.draw_calls,
+                            instances: s.instances,
+                            triangles: s.triangles,
+                        });
+                    self.world.insert_resource(sample);
+                }
+                self.world.insert_resource(cost);
             }
             _ => {}
         }

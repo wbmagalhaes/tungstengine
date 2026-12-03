@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use web_time::Instant;
 
 use wgpu::util::DeviceExt;
 use winit::window::Window;
@@ -7,6 +8,7 @@ use crate::color::Color;
 use crate::render::ui::{
     QUAD_WGSL, QuadVertex, UiRenderer, bind_group, pipeline, quad_bind_layout, quad_layout,
 };
+use crate::render::{RenderCounts, RenderTiming, elapsed_ms};
 use crate::sprites::Sprites;
 use crate::ui::DrawRect;
 
@@ -132,6 +134,8 @@ pub struct Gfx {
     index_cap: u64,
     verts: Vec<QuadVertex>,
     indices: Vec<u32>,
+    last_timing: RenderTiming,
+    last_counts: RenderCounts,
 }
 
 pub use crate::render::core::GfxError;
@@ -383,6 +387,8 @@ impl Gfx {
             index_cap,
             verts: Vec::new(),
             indices: Vec::new(),
+            last_timing: RenderTiming::default(),
+            last_counts: RenderCounts::default(),
         })
     }
 
@@ -781,6 +787,14 @@ impl Gfx {
         }
     }
 
+    pub fn timing(&self) -> RenderTiming {
+        self.last_timing
+    }
+
+    pub fn counts(&self) -> RenderCounts {
+        self.last_counts
+    }
+
     pub fn render(
         &mut self,
         clear: Color,
@@ -788,6 +802,23 @@ impl Gfx {
         ui: &[DrawRect],
         pixel_world: bool,
         layers: &LayerFrame,
+    ) {
+        let started = Instant::now();
+        let mut timing = RenderTiming::default();
+        self.draw_frame(clear, world, ui, pixel_world, layers, &mut timing);
+        timing.encode =
+            (elapsed_ms(started) - timing.acquire - timing.submit - timing.present).max(0.0);
+        self.last_timing = timing;
+    }
+
+    fn draw_frame(
+        &mut self,
+        clear: Color,
+        world: &[DrawRect],
+        ui: &[DrawRect],
+        pixel_world: bool,
+        layers: &LayerFrame,
+        timing: &mut RenderTiming,
     ) {
         self.sync_layers(layers);
         let dims = [
@@ -818,12 +849,23 @@ impl Gfx {
             layer_ranges.push((at, own));
         }
 
+        self.last_counts = RenderCounts {
+            draw_calls: (ranges.len() + layer_ranges.iter().map(|(_, r)| r.len()).sum::<usize>())
+                as u32,
+            instances: (world.len() + layers.draws.iter().map(|(_, d)| d.len()).sum::<usize>())
+                as u32,
+            triangles: (self.indices.len() / 3) as u32,
+        };
+
         let size = (self.gpu.config.width as f32, self.gpu.config.height as f32);
         let device = &self.gpu.device;
         self.ui_renderer.prepare(device, &self.gpu.queue, ui, size);
         self.upload();
 
-        let frame = match self.gpu.surface.get_current_texture() {
+        let acquiring = Instant::now();
+        let surface = self.gpu.surface.get_current_texture();
+        timing.acquire = elapsed_ms(acquiring);
+        let frame = match surface {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             _ => {
@@ -937,8 +979,12 @@ impl Gfx {
             });
             self.ui_renderer.draw(&mut pass, pixel_world);
         }
+        let submitting = Instant::now();
         self.gpu.queue.submit([encoder.finish()]);
+        timing.submit = elapsed_ms(submitting);
+        let presenting = Instant::now();
         frame.present();
+        timing.present = elapsed_ms(presenting);
     }
 }
 
