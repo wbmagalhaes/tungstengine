@@ -81,7 +81,8 @@ pub fn setup(world: &mut World) {
 }
 
 pub fn frame(world: &mut World) {
-    let height = world.main_cam()
+    let height = world
+        .main_cam()
         .and_then(|cam| world.get::<GlobalTransform>(cam))
         .map(|g| g.position().y.abs())
         .unwrap_or(f32::INFINITY);
