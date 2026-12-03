@@ -641,6 +641,10 @@ pub fn top_to_baseline(font: Font, px: f32) -> f32 {
     ((sans.ascent - sans.cap) + face(font).metrics.cap) * px
 }
 
+pub fn cap_height(font: Font, px: f32) -> f32 {
+    face(font).metrics.cap * px
+}
+
 pub fn line_height(font: Font, px: f32) -> f32 {
     face(font).metrics.line * px
 }

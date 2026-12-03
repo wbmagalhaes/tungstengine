@@ -117,7 +117,7 @@ pub struct PerfOverlay {
 impl Default for PerfOverlay {
     fn default() -> Self {
         PerfOverlay {
-            visible: true,
+            visible: false,
             style: PerfStyle::default(),
             hint: None,
             lines: Vec::new(),
@@ -407,6 +407,17 @@ mod tests {
         let mut world = World::new();
         install(&mut world);
         world
+            .resource_mut::<PerfOverlay>()
+            .unwrap()
+            .set_visible(true);
+        world
+    }
+
+    #[test]
+    fn a_game_that_installs_nothing_starts_hidden() {
+        let mut world = World::new();
+        install(&mut world);
+        assert!(!world.resource::<PerfOverlay>().unwrap().visible);
     }
 
     fn overlay(world: &World) -> &PerfOverlay {

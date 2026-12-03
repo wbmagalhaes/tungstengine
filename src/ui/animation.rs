@@ -84,6 +84,16 @@ pub struct AnimFrame {
     alpha: f32,
 }
 
+impl AnimFrame {
+    pub(super) fn new(offset: [f32; 2], scale: f32, alpha: f32) -> Self {
+        AnimFrame {
+            offset,
+            scale,
+            alpha,
+        }
+    }
+}
+
 pub fn bbox_center(draws: &[DrawRect]) -> [f32; 2] {
     if draws.is_empty() {
         return [0.0, 0.0];

@@ -288,6 +288,14 @@ impl UI {
         self.nav
     }
 
+    pub fn take_nav(&mut self) -> NavInput {
+        std::mem::take(&mut self.nav)
+    }
+
+    pub fn restore_nav(&mut self, nav: NavInput) {
+        self.nav = nav;
+    }
+
     pub fn freeze_nav(&mut self) {
         self.nav = NavInput::default();
         self.pointer_moved = false;

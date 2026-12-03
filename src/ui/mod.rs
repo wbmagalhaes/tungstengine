@@ -10,7 +10,9 @@ mod input;
 mod layout;
 mod nest;
 mod pan_zoom;
+mod pixel_font;
 mod rect;
+mod screen_power;
 mod sprite;
 mod style;
 mod theme;
@@ -21,11 +23,11 @@ pub mod prelude;
 
 pub use animation::Anim;
 pub use drag::{DRAG_THRESHOLD, DragDrop, DragEvent};
-pub use effects::{motes, vignette};
+pub use effects::{RadarSweep, motes, radar_sweep, scanlines, vignette};
 pub use fan::fan_split;
 pub use feedback::{DENY_SECS, deny_bubble, deny_shake};
 pub use focus::{NavInput, NavOpts, Navigable};
-pub use font::{Font, atlas_pixels, atlas_size, configure_fonts};
+pub use font::{Font, atlas_pixels, atlas_size, cap_height, configure_fonts, top_to_baseline};
 pub use immediate::{
     FieldLook, FieldResponse, LineIcon, PixelPerfect, TextRec, UI, clip_half_plane,
 };
@@ -33,7 +35,11 @@ pub use input::{CursorInput, EditInput};
 pub use layout::{Dir, Layout};
 pub use nest::Nest;
 pub use pan_zoom::PanZoom;
+pub use pixel_font::{PIXEL_ROWS, pixel_glyph, pixel_text_size};
 pub use rect::Rect;
+pub use screen_power::{
+    PowerLook, PowerStyle, ScreenPower, draw_bounds, inert, power_screen, slide_draws,
+};
 pub use sprite::{ClipRound, DrawRect, RoundGradient, RoundShape, Sprite, SpriteDraw};
 pub use style::{ComputedStyle, LinearGradient, Stateful, Style, StyleStates, Styled, Transition};
 pub use theme::Theme;
