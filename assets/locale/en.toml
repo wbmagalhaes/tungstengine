@@ -1,4 +1,6 @@
 [menus]
+confirm_quit = "Quit?"
+confirm_quit_game = "Quit the game?"
 pause = "Paused"
 resume = "Resume"
 settings = "Settings"
