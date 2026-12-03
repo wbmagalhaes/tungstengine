@@ -91,6 +91,17 @@ impl Input {
         self.keys_pressed.contains(&key)
     }
 
+    pub fn key_struck(&self, key: KeyCode) -> bool {
+        self.keys_struck.contains(&key)
+    }
+
+    pub fn confirm_struck(&self) -> bool {
+        [KeyCode::Space, KeyCode::Enter, KeyCode::NumpadEnter]
+            .into_iter()
+            .any(|k| self.key_struck(k))
+            || self.pad_pressed(PadButton::South)
+    }
+
     pub fn consume_key(&mut self, key: KeyCode) {
         self.keys_pressed.remove(&key);
         self.keys_struck.remove(&key);

@@ -26,6 +26,7 @@ pub struct AppControl {
     pub should_exit: bool,
     pub fullscreen: Option<bool>,
     pub cursor_lock: Option<bool>,
+    pub lock_lost: bool,
 }
 
 #[derive(Resource)]
@@ -54,6 +55,7 @@ pub struct App {
     last: Instant,
     pads: Option<PadBackend>,
     cursor_locked: bool,
+    pointer_held: bool,
     motion: crate::input::MotionFilter,
     #[cfg(target_arch = "wasm32")]
     pending: std::rc::Rc<std::cell::RefCell<Option<GpuContext>>>,
@@ -385,6 +387,50 @@ fn lock_raw_pointer(window: &Window) -> bool {
     true
 }
 
+#[cfg(target_arch = "wasm32")]
+fn pointer_locked() -> bool {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .is_some_and(|d| d.pointer_lock_element().is_some())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn pointer_locked() -> bool {
+    true
+}
+
+#[cfg(target_arch = "wasm32")]
+fn browser_key(e: &web_sys::KeyboardEvent) -> bool {
+    let key = e.key().to_ascii_lowercase();
+    let command = e.ctrl_key() || e.meta_key();
+    matches!(key.as_str(), "f5" | "f11" | "f12")
+        || (command && key == "r")
+        || (command && (e.shift_key() || e.alt_key()) && matches!(key.as_str(), "i" | "j" | "c"))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn pass_browser_keys() {
+    use wasm_bindgen::JsCast;
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let pass = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(
+        |e: web_sys::KeyboardEvent| {
+            if browser_key(&e) {
+                e.stop_immediate_propagation();
+            }
+        },
+    );
+    for kind in ["keydown", "keyup"] {
+        let _ = window.add_event_listener_with_callback_and_bool(
+            kind,
+            pass.as_ref().unchecked_ref(),
+            true,
+        );
+    }
+    pass.forget();
+}
+
 fn update_cursor_ray(world: &mut World, cursor: (f32, f32), w: f32, h: f32) {
     let Some((cam_world, fov, near, far)) = main_camera(world) else {
         return;
@@ -432,6 +478,7 @@ impl App {
             last: Instant::now(),
             pads: PadBackend::new(),
             cursor_locked: false,
+            pointer_held: false,
             motion: crate::input::MotionFilter::default(),
             #[cfg(target_arch = "wasm32")]
             pending: Default::default(),
@@ -518,6 +565,8 @@ impl ApplicationHandler for App {
             attributes.with_canvas(canvas).with_prevent_default(true)
         };
         let window = Arc::new(event_loop.create_window(attributes).unwrap());
+        #[cfg(target_arch = "wasm32")]
+        pass_browser_keys();
         #[cfg(target_arch = "wasm32")]
         {
             let slot = self.pending.clone();
@@ -624,6 +673,16 @@ impl ApplicationHandler for App {
                     }
                 }
 
+                let held = pointer_locked();
+                if cfg!(target_arch = "wasm32") {
+                    if self.pointer_held && !held && self.cursor_locked {
+                        if let Ok(c) = self.world.resource_mut::<AppControl>() {
+                            c.lock_lost = true;
+                        }
+                        self.with_input(Input::release_all);
+                    }
+                    self.pointer_held = held;
+                }
                 let (w, h) = self.gfx.as_ref().map(Gfx::size).unwrap_or((0.0, 0.0));
                 let started = Instant::now();
                 tick(&mut self.world, &mut self.ui, self.frame_ui, w, h, dt);
@@ -770,7 +829,7 @@ impl ApplicationHandler for App {
     ) {
         if let winit::event::DeviceEvent::MouseMotion { delta } = event {
             let (dx, dy) = (delta.0 as f32, delta.1 as f32);
-            if cfg!(target_arch = "wasm32") && !self.motion.accept(dx, dy) {
+            if cfg!(target_arch = "wasm32") && (!pointer_locked() || !self.motion.accept(dx, dy)) {
                 return;
             }
             self.with_input(|input| input.add_mouse_motion(dx, dy));

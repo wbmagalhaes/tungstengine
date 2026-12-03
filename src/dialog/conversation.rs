@@ -157,6 +157,9 @@ pub fn conversation(world: &mut World, ui: &mut UI) -> bool {
     }
     let portrait = portrait(world);
     let name = spoken_name(world);
+    let struck = world
+        .resource::<crate::input::Input>()
+        .is_ok_and(|i| i.confirm_struck());
     let Ok(dialog) = world.resource_mut::<Dialog>() else {
         return false;
     };
@@ -166,7 +169,7 @@ pub fn conversation(world: &mut World, ui: &mut UI) -> bool {
     let full_screen = Rect::new(0.0, 0.0, ui.width, ui.height).with_z(Z - 0.5);
     let edit = ui.edit_input();
     let settled = dialog.elapsed > 0.0;
-    let confirm = settled && (edit.enter || edit.typed.contains(' '));
+    let confirm = settled && struck;
     let click = settled && ui.clicked || confirm;
     ui.block_pointer(full_screen);
 
