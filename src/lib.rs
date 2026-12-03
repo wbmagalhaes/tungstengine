@@ -7,6 +7,7 @@ pub mod assets;
 pub mod audio;
 pub mod clipboard;
 pub mod color;
+pub mod doors;
 #[cfg(feature = "dialog")]
 pub mod dialog;
 pub mod ecs;
