@@ -1,6 +1,6 @@
 use crate::animation::Curve;
 use crate::ecs::prelude::*;
-use crate::math::Vec3;
+use crate::math::{Quat, Vec3};
 
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct ProximityDoor {
@@ -45,6 +45,11 @@ pub struct DoorLeaf {
     pub open: Vec3,
     pub closed_scale: Vec3,
     pub open_scale: Vec3,
+    pub rotation: Quat,
+    pub pivot: Vec3,
+    pub axis: Vec3,
+    pub angle: f32,
+    pub phase: (f32, f32),
 }
 
 impl DoorLeaf {
@@ -55,13 +60,50 @@ impl DoorLeaf {
             open: closed + travel,
             closed_scale: scale,
             open_scale: scale,
+            rotation: Quat::IDENTITY,
+            pivot: closed,
+            axis: Vec3::Y,
+            angle: 0.0,
+            phase: (0.0, 1.0),
         }
     }
 
+    pub fn rotated(mut self, rotation: Quat) -> Self {
+        self.rotation = rotation;
+        self
+    }
+
+    pub fn swing(mut self, pivot: Vec3, axis: Vec3, angle: f32) -> Self {
+        self.pivot = pivot;
+        self.axis = axis.normalize_or(Vec3::Y);
+        self.angle = angle;
+        self
+    }
+
+    pub fn during(mut self, from: f32, to: f32) -> Self {
+        self.phase = (from, to);
+        self
+    }
+
+    pub fn local(&self, t: f32) -> f32 {
+        let (a, b) = self.phase;
+        ((t - a) / (b - a).max(1e-4)).clamp(0.0, 1.0)
+    }
+
     pub fn shown(&self, t: f32) -> (Vec3, Vec3) {
+        let (p, s, _) = self.pose(t);
+        (p, s)
+    }
+
+    pub fn pose(&self, t: f32) -> (Vec3, Vec3, Quat) {
+        let k = self.local(t);
+        let turn = Quat::from_axis_angle(self.axis, self.angle * k);
+        let slid = self.closed.lerp(self.open, k);
+        let position = self.pivot + turn * (slid - self.pivot);
         (
-            self.closed.lerp(self.open, t),
-            self.closed_scale.lerp(self.open_scale, t),
+            position,
+            self.closed_scale.lerp(self.open_scale, k),
+            turn * self.rotation,
         )
     }
 }
@@ -102,9 +144,10 @@ pub fn drive(
     }
     for (_, t, leaf) in world.query_mut::<(&mut Transform, &DoorLeaf)>() {
         if let Some(&k) = shown.get(&leaf.door) {
-            let (position, scale) = leaf.shown(k);
+            let (position, scale, rotation) = leaf.pose(k);
             t.position = position;
             t.scale = scale;
+            t.rotation = rotation;
         }
     }
     events
@@ -147,6 +190,21 @@ mod tests {
         let far = run(&mut world, Vec3::new(0.0, 0.0, 5.0), 10);
         assert_eq!(far, vec![DoorEvent::Closing(door)]);
         assert_eq!(world.get::<Transform>(leaf).unwrap().position.x, 0.0);
+    }
+
+    #[test]
+    fn a_leaf_moves_only_inside_its_phase_and_swings_round_its_pivot() {
+        let door = World::new().spawn();
+        let turn = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let leaf = DoorLeaf::slide(door, Vec3::new(-1.0, 0.0, 0.0), Vec3::ZERO, Vec3::ONE)
+            .swing(Vec3::ZERO, Vec3::Y, std::f32::consts::FRAC_PI_2)
+            .during(0.5, 1.0);
+        assert_eq!(leaf.pose(0.4).0, Vec3::new(-1.0, 0.0, 0.0));
+        let (p, _, r) = leaf.pose(1.0);
+        assert!((p - Vec3::new(0.0, 0.0, 1.0)).length() < 1e-5, "{p:?}");
+        assert!(r.angle_between(turn) < 1e-3);
+        let spin = leaf.swing(Vec3::ZERO, Vec3::Z, std::f32::consts::TAU);
+        assert!(spin.pose(0.75).2.angle_between(Quat::from_rotation_z(std::f32::consts::PI)) < 1e-3);
     }
 
     #[test]
