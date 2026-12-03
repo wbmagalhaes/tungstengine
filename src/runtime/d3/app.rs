@@ -105,6 +105,15 @@ fn for_each_slot(
     }
 }
 
+#[derive(Resource, Default, Clone, Copy, Debug)]
+pub struct FrameCost {
+    pub tick: f32,
+    pub scene: f32,
+    pub sync: f32,
+    pub render: f32,
+    pub work: f32,
+}
+
 fn set_aspect(world: &mut World, width: u32, height: u32) {
     if width > 0 && height > 0 {
         world.insert_resource(crate::render::d3::ViewAspect(width as f32 / height as f32));
@@ -567,7 +576,9 @@ impl ApplicationHandler for App {
                 }
 
                 let (w, h) = self.gfx.as_ref().map(Gfx::size).unwrap_or((0.0, 0.0));
+                let started = Instant::now();
                 tick(&mut self.world, &mut self.ui, self.frame_ui, w, h, dt);
+                let ticked = Instant::now();
 
                 let exit = self
                     .world
@@ -633,6 +644,8 @@ impl ApplicationHandler for App {
                     }
                 }
 
+                let gathered = Instant::now();
+                let mut synced = gathered;
                 if let Some(gfx) = self.gfx.as_mut() {
                     if let Ok(shaders) = self.world.resource::<ShaderRegistry>() {
                         gfx.ensure_programs(shaders);
@@ -646,6 +659,7 @@ impl ApplicationHandler for App {
                     if let Ok(meshes) = self.world.resource_mut::<MeshRegistry>() {
                         gfx.sync_meshes(meshes);
                     }
+                    synced = Instant::now();
                     gfx.render(
                         &scene,
                         examine.as_ref(),
@@ -655,6 +669,15 @@ impl ApplicationHandler for App {
                     );
                     self.world.insert_resource(gfx.stats());
                 }
+                let ms = |a: Instant, b: Instant| (b - a).as_secs_f32() * 1000.0;
+                let done = Instant::now();
+                self.world.insert_resource(FrameCost {
+                    tick: ms(started, ticked),
+                    scene: ms(ticked, gathered),
+                    sync: ms(gathered, synced),
+                    render: ms(synced, done),
+                    work: ms(now, done),
+                });
             }
             _ => {}
         }

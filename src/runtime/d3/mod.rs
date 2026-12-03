@@ -4,7 +4,7 @@ mod headless;
 #[cfg(target_arch = "wasm32")]
 pub use app::run_web;
 pub use app::{
-    App, AppControl, FrameUi, SetupFn, WindowConfig, gather_scene, install_core, run, tick,
+    App, AppControl, FrameCost, FrameUi, SetupFn, WindowConfig, gather_scene, install_core, run, tick,
 };
 pub use headless::Headless;
 
