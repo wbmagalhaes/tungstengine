@@ -139,8 +139,8 @@ impl<'w, T: Component> QueryParam<'w> for With<T> {
         Some(set.index())
     }
 
-    fn drive(_: &Self::Column) -> Option<&'w [Entity]> {
-        None
+    fn drive(column: &Self::Column) -> Option<&'w [Entity]> {
+        Some(column.entities())
     }
 
     fn at(_: &mut Self::Column, _: usize) -> Self::Item {}
@@ -251,6 +251,20 @@ impl World {
 
     pub fn query_mut<'w, Q: QueryMut<'w>>(&'w mut self) -> impl Iterator<Item = Q::Item> {
         Q::run(self)
+    }
+
+    pub fn single<'w, Q: Query<'w>>(&'w self) -> Option<Q::Item> {
+        let mut found = Q::run(self);
+        let first = found.next();
+        debug_assert!(found.next().is_none(), "single query matched more than one entity");
+        first
+    }
+
+    pub fn single_mut<'w, Q: QueryMut<'w>>(&'w mut self) -> Option<Q::Item> {
+        let mut found = Q::run(self);
+        let first = found.next();
+        debug_assert!(found.next().is_none(), "single query matched more than one entity");
+        first
     }
 }
 
@@ -398,12 +412,30 @@ mod tests {
     }
 
     #[test]
-    fn filters_alone_never_drive() {
+    fn without_never_drives_but_with_does() {
         let mut world = World::new();
         let e = world.spawn();
         world.insert(e, A(1));
-        assert_eq!(world.query::<(With<A>,)>().count(), 0);
-        assert_eq!(world.query_mut::<(With<A>, Without<B>)>().count(), 0);
+        assert_eq!(world.query::<(Without<B>,)>().count(), 0);
+        assert_eq!(world.query::<(With<A>,)>().count(), 1);
+        assert_eq!(world.query_mut::<(With<A>, Without<B>)>().count(), 1);
+    }
+
+    #[test]
+    fn a_rare_marker_drives_and_single_finds_it() {
+        let mut world = World::new();
+        for i in 0..100 {
+            let e = world.spawn();
+            world.insert(e, A(i));
+        }
+        let cam = world.spawn();
+        world.insert(cam, A(7));
+        world.insert(cam, C(0));
+        let (e, a, ()) = world.single::<(&A, With<C>)>().unwrap();
+        assert_eq!((e, a.0), (cam, 7));
+        world.single_mut::<(&mut A, With<C>)>().unwrap().1.0 = 9;
+        assert_eq!(world.get::<A>(cam).unwrap().0, 9);
+        assert!(world.single::<(&A, With<B>)>().is_none());
     }
 
     #[test]

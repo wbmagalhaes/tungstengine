@@ -4,7 +4,7 @@ use winit::window::Window;
 
 use crate::color::Color;
 use crate::ecs::Resource;
-use crate::ui::{atlas_pixels, atlas_size, take_dirty_rows};
+use crate::ui::{atlas_pixels, atlas_size};
 
 #[derive(Resource, Clone, Copy)]
 pub struct ClearColor(pub Color);
@@ -136,7 +136,7 @@ impl GpuContext {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
+            format: wgpu::TextureFormat::Rg8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -147,10 +147,10 @@ impl GpuContext {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &atlas_pixels(),
+            atlas_pixels(),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(w as u32),
+                bytes_per_row: Some((w * 2) as u32),
                 rows_per_image: Some(h as u32),
             },
             extent,
@@ -158,33 +158,5 @@ impl GpuContext {
         atlas
     }
 
-    pub fn sync_ui_atlas(&self, atlas: &wgpu::Texture) {
-        let Some((y0, y1, rows)) = take_dirty_rows() else {
-            return;
-        };
-        let (w, _) = atlas_size();
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: atlas,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: 0,
-                    y: y0 as u32,
-                    z: 0,
-                },
-                aspect: wgpu::TextureAspect::All,
-            },
-            &rows,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(w as u32),
-                rows_per_image: Some((y1 - y0) as u32),
-            },
-            wgpu::Extent3d {
-                width: w as u32,
-                height: (y1 - y0) as u32,
-                depth_or_array_layers: 1,
-            },
-        );
-    }
+    pub fn sync_ui_atlas(&self, _atlas: &wgpu::Texture) {}
 }

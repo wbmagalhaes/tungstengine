@@ -9,16 +9,21 @@ use crate::ecs::prelude::*;
 use crate::render::ui::UiRenderer;
 use crate::ui::DrawRect;
 
-use super::post::{FULLSCREEN_VERTEX, PASSTHROUGH_FRAGMENT, PostRegistry};
+use super::post::{
+    FULLSCREEN_VERTEX, PASSTHROUGH_FRAGMENT, PostRegistry, PostResolution, output_split,
+};
+pub use super::resolution::{RenderResolution, UpscaleFilter};
 use super::shader::{MATERIAL_FLOATS, SKY_DEPTH, ShaderRegistry};
 use super::transition::TransitionView;
 use super::view::{self, CameraView, Scene};
 use crate::texture::Texture2D;
 
-#[derive(Resource)]
+#[derive(Resource, Clone, Copy, Debug)]
 pub struct GfxConfig {
     pub shadow_size: u32,
     pub msaa: u32,
+    pub render_resolution: RenderResolution,
+    pub upscale_filter: UpscaleFilter,
 }
 
 impl Default for GfxConfig {
@@ -26,6 +31,8 @@ impl Default for GfxConfig {
         GfxConfig {
             shadow_size: 2048,
             msaa: 1,
+            render_resolution: RenderResolution::Native,
+            upscale_filter: UpscaleFilter::default(),
         }
     }
 }
@@ -313,6 +320,73 @@ fn make_post_bind_group(
     })
 }
 
+fn make_upscale_sampler(device: &wgpu::Device, filter: UpscaleFilter) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("upscale-sampler"),
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        mag_filter: filter.filter_mode(),
+        min_filter: filter.filter_mode(),
+        ..Default::default()
+    })
+}
+
+fn copy_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+    label: &str,
+) -> wgpu::RenderPipeline {
+    let vs = glsl_module(
+        device,
+        "glsl",
+        FULLSCREEN_VERTEX,
+        wgpu::naga::ShaderStage::Vertex,
+    );
+    let fs = glsl_module(
+        device,
+        "glsl",
+        PASSTHROUGH_FRAGMENT,
+        wgpu::naga::ShaderStage::Fragment,
+    );
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &vs,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &fs,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+struct OutputTargets {
+    _textures: [wgpu::Texture; 2],
+    views: [wgpu::TextureView; 2],
+    bgs: [wgpu::BindGroup; 2],
+}
+
 struct ShaderProgram {
     pipelines: Vec<wgpu::RenderPipeline>,
     additive: Vec<wgpu::RenderPipeline>,
@@ -399,12 +473,12 @@ fn mesh_buf(device: &wgpu::Device, verts: &[view::Vertex], indices: &[u32]) -> M
     }
 }
 
-fn make_depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::TextureView {
+fn make_depth(device: &wgpu::Device, size: (u32, u32)) -> wgpu::TextureView {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("depth"),
         size: wgpu::Extent3d {
-            width: config.width.max(1),
-            height: config.height.max(1),
+            width: size.0.max(1),
+            height: size.1.max(1),
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
@@ -503,11 +577,7 @@ struct MsTargets {
     textures: Vec<wgpu::Texture>,
 }
 
-fn make_msaa(
-    device: &wgpu::Device,
-    config: &wgpu::SurfaceConfiguration,
-    samples: u32,
-) -> MsTargets {
+fn make_msaa(device: &wgpu::Device, size: (u32, u32), samples: u32) -> MsTargets {
     if samples <= 1 {
         return MsTargets::default();
     }
@@ -516,8 +586,8 @@ fn make_msaa(
         let tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("msaa"),
             size: wgpu::Extent3d {
-                width: config.width.max(1),
-                height: config.height.max(1),
+                width: size.0.max(1),
+                height: size.1.max(1),
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -546,14 +616,14 @@ fn make_msaa(
 
 fn make_offscreen(
     device: &wgpu::Device,
-    config: &wgpu::SurfaceConfiguration,
+    size: (u32, u32),
     format: wgpu::TextureFormat,
 ) -> (wgpu::Texture, wgpu::TextureView) {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("offscreen"),
         size: wgpu::Extent3d {
-            width: config.width.max(1),
-            height: config.height.max(1),
+            width: size.0.max(1),
+            height: size.1.max(1),
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
@@ -567,12 +637,12 @@ fn make_offscreen(
     (tex, view)
 }
 
-fn make_mask(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::TextureView {
+fn make_mask(device: &wgpu::Device, size: (u32, u32)) -> wgpu::TextureView {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("outline-mask"),
         size: wgpu::Extent3d {
-            width: config.width.max(1),
-            height: config.height.max(1),
+            width: size.0.max(1),
+            height: size.1.max(1),
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
@@ -699,6 +769,15 @@ pub struct Gfx {
     post_globals: wgpu::Buffer,
     post_bgs: [wgpu::BindGroup; 2],
     post_programs: Vec<PostProgram>,
+    post_resolution: Vec<PostResolution>,
+    render_resolution: RenderResolution,
+    upscale_filter: UpscaleFilter,
+    scene_size: (u32, u32),
+    upscale_sampler: wgpu::Sampler,
+    upscale_bgs: [wgpu::BindGroup; 2],
+    upscale_pipeline: wgpu::RenderPipeline,
+    out_globals: wgpu::Buffer,
+    output: Option<OutputTargets>,
     passthrough_pipeline: wgpu::RenderPipeline,
     examine_pipeline: wgpu::RenderPipeline,
 
@@ -1223,10 +1302,12 @@ impl Gfx {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let (offscreen_a, offscreen_a_view) = make_offscreen(device, config, HDR_FORMAT);
-        let (offscreen_b, offscreen_b_view) = make_offscreen(device, config, HDR_FORMAT);
-        let (offscreen_depth, offscreen_depth_view) = make_offscreen(device, config, DEPTH_TARGET);
-        let ms = make_msaa(device, config, samples);
+        let scene_size = (config.width.max(1), config.height.max(1));
+        let (offscreen_a, offscreen_a_view) = make_offscreen(device, scene_size, HDR_FORMAT);
+        let (offscreen_b, offscreen_b_view) = make_offscreen(device, scene_size, HDR_FORMAT);
+        let (offscreen_depth, offscreen_depth_view) =
+            make_offscreen(device, scene_size, DEPTH_TARGET);
+        let ms = make_msaa(device, scene_size, samples);
         let post_bgs = [&offscreen_a_view, &offscreen_b_view].map(|src| {
             make_post_bind_group(
                 device,
@@ -1238,50 +1319,26 @@ impl Gfx {
             )
         });
 
-        let passthrough_pipeline = {
-            let vs = glsl_module(
+        let passthrough_pipeline = copy_pipeline(device, &post_bgl, config.format, "passthrough");
+        let upscale_pipeline = copy_pipeline(device, &post_bgl, HDR_FORMAT, "upscale");
+        let upscale_filter = UpscaleFilter::default();
+        let upscale_sampler = make_upscale_sampler(device, upscale_filter);
+        let upscale_bgs = [&offscreen_a_view, &offscreen_b_view].map(|src| {
+            make_post_bind_group(
                 device,
-                "glsl",
-                FULLSCREEN_VERTEX,
-                wgpu::naga::ShaderStage::Vertex,
-            );
-            let fs = glsl_module(
-                device,
-                "glsl",
-                PASSTHROUGH_FRAGMENT,
-                wgpu::naga::ShaderStage::Fragment,
-            );
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("passthrough-layout"),
-                bind_group_layouts: &[Some(&post_bgl)],
-                immediate_size: 0,
-            });
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("passthrough-pipeline"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &vs,
-                    entry_point: Some("main"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &fs,
-                    entry_point: Some("main"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: config.format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
+                &post_bgl,
+                &upscale_sampler,
+                &post_globals,
+                src,
+                &offscreen_depth_view,
+            )
+        });
+        let out_globals = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("post-out-globals"),
+            size: 32,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let post_programs: Vec<PostProgram> = Vec::new();
 
         let examine_pipeline = {
@@ -1419,9 +1476,9 @@ impl Gfx {
                 .map(|t| t.rgba.len() as u64)
                 .sum::<u64>();
 
-        let depth_view = make_depth(device, config);
+        let depth_view = make_depth(device, scene_size);
 
-        let outline_mask_view = make_mask(device, config);
+        let outline_mask_view = make_mask(device, scene_size);
         let outline_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("outline-sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -1694,6 +1751,15 @@ impl Gfx {
             post_globals,
             post_bgs,
             post_programs,
+            post_resolution: Vec::new(),
+            render_resolution: RenderResolution::Native,
+            upscale_filter,
+            scene_size,
+            upscale_sampler,
+            upscale_bgs,
+            upscale_pipeline,
+            out_globals,
+            output: None,
             passthrough_pipeline,
             examine_pipeline,
             meshes,
@@ -2070,6 +2136,9 @@ impl Gfx {
             let program = self.build_post_program(post.fragment_source(i), post.has_params(i));
             self.post_programs.push(program);
         }
+        self.post_resolution.clear();
+        self.post_resolution
+            .extend((0..post.len()).map(|i| post.resolution(i as u32)));
     }
 
     pub fn reload_post_program(&mut self, i: usize, post: &PostRegistry) {
@@ -2104,16 +2173,17 @@ impl Gfx {
             .collect();
 
         let keys = &self.mesh_texture_keys;
-        let ordered = order_groups(groups, |mesh| {
-            keys.get(mesh).copied().unwrap_or(NO_TEXTURE)
-        });
+        let ordered = order_groups(groups, |mesh| keys.get(mesh).copied().unwrap_or(NO_TEXTURE));
         let (packed, ranges) = pack_instances(ordered.iter().map(|(_, insts)| insts.as_slice()));
         let (buffer, base) = self.upload_instances(&packed);
         let scene_draws: Vec<SceneDraw> = ordered
             .iter()
             .zip(ranges)
             .map(
-                |(&((blend, prog, mesh, face, layer, pid, cast, occlude, shown), _), (offset, count))| {
+                |(
+                    &((blend, prog, mesh, face, layer, pid, cast, occlude, shown), _),
+                    (offset, count),
+                )| {
                     SceneDraw {
                         blend,
                         prog,
@@ -2124,7 +2194,11 @@ impl Gfx {
                         cast,
                         occlude,
                         shown,
-                        tex: self.mesh_texture_keys.get(mesh).copied().unwrap_or(NO_TEXTURE),
+                        tex: self
+                            .mesh_texture_keys
+                            .get(mesh)
+                            .copied()
+                            .unwrap_or(NO_TEXTURE),
                         buffer: buffer.clone(),
                         offset: base + offset,
                         count,
@@ -2156,12 +2230,7 @@ impl Gfx {
             ambient: [amb[0], amb[1], amb[2], lt.specular],
             sky: [sky[0], sky[1], sky[2], lt.fresnel],
             cam_pos: [cam_pos.x, cam_pos.y, cam_pos.z, scene.time],
-            screen: [
-                self.gpu.config.width as f32,
-                self.gpu.config.height as f32,
-                0.0,
-                0.0,
-            ],
+            screen: [self.scene_size.0 as f32, self.scene_size.1 as f32, 0.0, 0.0],
         };
         self.gpu
             .queue
@@ -2377,31 +2446,113 @@ impl Gfx {
         self.gpu.size()
     }
 
+    pub fn scene_size(&self) -> (u32, u32) {
+        self.scene_size
+    }
+
+    pub fn set_render_resolution(&mut self, resolution: RenderResolution, filter: UpscaleFilter) {
+        if resolution == self.render_resolution && filter == self.upscale_filter {
+            return;
+        }
+        self.render_resolution = resolution;
+        if filter != self.upscale_filter {
+            self.upscale_filter = filter;
+            self.upscale_sampler = make_upscale_sampler(&self.gpu.device, filter);
+        }
+        self.rebuild_targets();
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) {
         if self.gpu.resize(width, height) {
-            self.depth_view = make_depth(&self.gpu.device, &self.gpu.config);
-            self.outline_mask_view = make_mask(&self.gpu.device, &self.gpu.config);
-            self.outline_bind_group = make_outline_bind_group(
-                &self.gpu.device,
-                &self.outline_bgl,
-                &self.outline_uniform,
-                &self.outline_mask_view,
-                &self.outline_sampler,
-            );
-            let (a, av) = make_offscreen(&self.gpu.device, &self.gpu.config, HDR_FORMAT);
-            let (b, bv) = make_offscreen(&self.gpu.device, &self.gpu.config, HDR_FORMAT);
-            let (d, dv) = make_offscreen(&self.gpu.device, &self.gpu.config, DEPTH_TARGET);
-            self.offscreen = [a, b];
-            self.offscreen_views = [av, bv];
-            self.offscreen_depth = d;
-            self.offscreen_depth_view = dv;
-            let ms = make_msaa(&self.gpu.device, &self.gpu.config, self.samples);
-            self.ms_color = ms.color;
-            self.ms_depth_target = ms.depth_target;
-            self.ms_depth = ms.depth;
-            self.ms_mask = ms.mask;
-            self._ms_textures = ms.textures;
+            self.rebuild_targets();
         }
+    }
+
+    fn rebuild_targets(&mut self) {
+        let device = &self.gpu.device;
+        let size = self.render_resolution.target_size(
+            self.gpu.config.width,
+            self.gpu.config.height,
+            device.limits().max_texture_dimension_2d,
+        );
+        self.scene_size = size;
+        self.depth_view = make_depth(device, size);
+        self.outline_mask_view = make_mask(device, size);
+        self.outline_bind_group = make_outline_bind_group(
+            device,
+            &self.outline_bgl,
+            &self.outline_uniform,
+            &self.outline_mask_view,
+            &self.outline_sampler,
+        );
+        let (a, av) = make_offscreen(device, size, HDR_FORMAT);
+        let (b, bv) = make_offscreen(device, size, HDR_FORMAT);
+        let (d, dv) = make_offscreen(device, size, DEPTH_TARGET);
+        self.offscreen = [a, b];
+        self.offscreen_views = [av, bv];
+        self.offscreen_depth = d;
+        self.offscreen_depth_view = dv;
+        let views = [&self.offscreen_views[0], &self.offscreen_views[1]];
+        self.post_bgs = views.map(|src| {
+            make_post_bind_group(
+                device,
+                &self.post_bgl,
+                &self.post_sampler,
+                &self.post_globals,
+                src,
+                &self.offscreen_depth_view,
+            )
+        });
+        self.upscale_bgs = views.map(|src| {
+            make_post_bind_group(
+                device,
+                &self.post_bgl,
+                &self.upscale_sampler,
+                &self.post_globals,
+                src,
+                &self.offscreen_depth_view,
+            )
+        });
+        self.output = None;
+        let ms = make_msaa(device, size, self.samples);
+        self.ms_color = ms.color;
+        self.ms_depth_target = ms.depth_target;
+        self.ms_depth = ms.depth;
+        self.ms_mask = ms.mask;
+        self._ms_textures = ms.textures;
+    }
+
+    fn window_size(&self) -> (u32, u32) {
+        (self.gpu.config.width.max(1), self.gpu.config.height.max(1))
+    }
+
+    fn upscaled(&self) -> bool {
+        self.scene_size != self.window_size()
+    }
+
+    fn ensure_output_targets(&mut self) {
+        if self.output.is_some() {
+            return;
+        }
+        let device = &self.gpu.device;
+        let size = self.window_size();
+        let (a, av) = make_offscreen(device, size, HDR_FORMAT);
+        let (b, bv) = make_offscreen(device, size, HDR_FORMAT);
+        let bgs = [&av, &bv].map(|src| {
+            make_post_bind_group(
+                device,
+                &self.post_bgl,
+                &self.post_sampler,
+                &self.out_globals,
+                src,
+                &self.offscreen_depth_view,
+            )
+        });
+        self.output = Some(OutputTargets {
+            _textures: [a, b],
+            views: [av, bv],
+            bgs,
+        });
     }
 
     pub fn stats(&self) -> view::RenderStats {
@@ -2445,12 +2596,7 @@ impl Gfx {
             ambient: [amb[0], amb[1], amb[2], lt.specular],
             sky: [sky[0], sky[1], sky[2], lt.fresnel],
             cam_pos: [cam_pos.x, cam_pos.y, cam_pos.z, scene.time],
-            screen: [
-                self.gpu.config.width as f32,
-                self.gpu.config.height as f32,
-                0.0,
-                0.0,
-            ],
+            screen: [self.scene_size.0 as f32, self.scene_size.1 as f32, 0.0, 0.0],
         };
         self.gpu
             .queue
@@ -2531,21 +2677,24 @@ impl Gfx {
                     cell: item.cell,
                 });
         }
-        let outline_draws: Vec<(usize, usize, usize, wgpu::BindGroup, wgpu::Buffer, u32)> =
-            outline_groups
-                .iter()
-                .map(|(&(prog, mesh, layer, bits), insts)| {
-                    let params: [f32; MATERIAL_FLOATS] = bits.map(f32::from_bits);
-                    (
-                        prog,
-                        mesh,
-                        layer,
-                        self.pooled_params(bytemuck::cast_slice(&params)),
-                        self.pooled_instances(bytemuck::cast_slice(insts)),
-                        insts.len() as u32,
-                    )
-                })
-                .collect();
+        let (outline_packed, outline_ranges) =
+            pack_instances(outline_groups.values().map(|insts| insts.as_slice()));
+        let (outline_buffer, outline_base) = self.upload_instances(&outline_packed);
+        let outline_draws: Vec<(usize, usize, usize, wgpu::BindGroup, u64, u32)> = outline_groups
+            .keys()
+            .zip(outline_ranges)
+            .map(|(&(prog, mesh, layer, bits), (offset, count))| {
+                let params: [f32; MATERIAL_FLOATS] = bits.map(f32::from_bits);
+                (
+                    prog,
+                    mesh,
+                    layer,
+                    self.pooled_params(bytemuck::cast_slice(&params)),
+                    outline_base + offset,
+                    count,
+                )
+            })
+            .collect();
         let draw_outline = scene.outline_width > 0.0 && !outline_draws.is_empty();
         if draw_outline {
             let u = [
@@ -2553,9 +2702,9 @@ impl Gfx {
                 scene.outline_color[1],
                 scene.outline_color[2],
                 scene.outline_color[3],
-                1.0 / self.gpu.config.width.max(1) as f32,
-                1.0 / self.gpu.config.height.max(1) as f32,
-                scene.outline_width,
+                1.0 / self.scene_size.0 as f32,
+                1.0 / self.scene_size.1 as f32,
+                scene.outline_width * self.scene_size.1 as f32 / self.window_size().1 as f32,
                 0.0,
             ];
             self.gpu
@@ -2620,22 +2769,21 @@ impl Gfx {
             if self.shadow_enabled {
                 pass.set_pipeline(&self.shadow_pipeline);
                 pass.set_bind_group(0, &self.shadow_pass_bg, &[]);
-                for SceneDraw {
-                    mesh: mesh_idx,
-                    cast,
-                    buffer: inst,
-                    count,
-                    ..
-                } in &scene_draws
-                {
-                    if *cast == 0 {
-                        continue;
+                let mut casters: Vec<&SceneDraw> =
+                    scene_draws.iter().filter(|d| d.cast != 0).collect();
+                casters.sort_by_key(|d| d.mesh);
+                let mut geometry = Bound::new();
+                for draw in casters {
+                    let mesh = &self.meshes[draw.mesh];
+                    if geometry.change(draw.mesh) {
+                        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                        pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                     }
-                    let mesh = &self.meshes[*mesh_idx];
-                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                    pass.set_vertex_buffer(1, inst.slice(..));
-                    pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..mesh.count, 0, 0..*count);
+                    pass.set_vertex_buffer(
+                        1,
+                        instance_slice(&draw.buffer, draw.offset, draw.count),
+                    );
+                    pass.draw_indexed(0..mesh.count, 0, 0..draw.count);
                 }
             }
         }
@@ -2696,39 +2844,7 @@ impl Gfx {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
-            for SceneDraw {
-                prog,
-                mesh: mesh_idx,
-                face,
-                layer,
-                pid,
-                occlude,
-                blend,
-                shown,
-                buffer: inst,
-                count,
-                ..
-            } in &scene_draws
-            {
-                if !shown {
-                    continue;
-                }
-                let program = &self.programs[*prog];
-                let mesh = &self.meshes[*mesh_idx];
-                pass.set_pipeline(program.pipeline(*layer, *face, *occlude != 0, *blend));
-                if program.has_params && *pid >= 1 {
-                    pass.set_bind_group(1, &param_bgs[*pid - 1], &[]);
-                } else {
-                    pass.set_bind_group(1, &self.default_material_bg, &[]);
-                }
-                if let Some(tex_bg) = self.mesh_textures.get(*mesh_idx) {
-                    pass.set_bind_group(2, tex_bg, &[]);
-                }
-                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                pass.set_vertex_buffer(1, inst.slice(..));
-                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.count, 0, 0..*count);
-            }
+            self.draw_scene(&mut pass, &scene_draws, &param_bgs);
         }
 
         // outline: render hovered silhouettes into a mask, then composite a rim over the scene
@@ -2763,7 +2879,7 @@ impl Gfx {
                     multiview_mask: None,
                 });
                 pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                for (prog, mesh_idx, layer, params, inst, count) in &outline_draws {
+                for (prog, mesh_idx, layer, params, offset, count) in &outline_draws {
                     let mesh = &self.meshes[*mesh_idx];
                     pass.set_pipeline(&self.programs[*prog].mask[*layer]);
                     if self.programs[*prog].has_params {
@@ -2779,7 +2895,7 @@ impl Gfx {
                         &[],
                     );
                     pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                    pass.set_vertex_buffer(1, inst.slice(..));
+                    pass.set_vertex_buffer(1, instance_slice(&outline_buffer, *offset, *count));
                     pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..mesh.count, 0, 0..*count);
                 }
@@ -2811,8 +2927,8 @@ impl Gfx {
         // pass resolves the final HDR offscreen to the swapchain.
         {
             let globals = [
-                self.gpu.config.width as f32,
-                self.gpu.config.height as f32,
+                self.scene_size.0 as f32,
+                self.scene_size.1 as f32,
                 scene.time,
                 0.0,
                 cam.near,
@@ -2830,19 +2946,49 @@ impl Gfx {
                 .filter(|p| (p.shader as usize) < self.post_programs.len())
                 .collect();
 
-            let mut src = 0usize;
-            for p in &active {
-                let prog = &self.post_programs[p.shader as usize];
-                let src_bg = self.post_bind_group(&self.offscreen_views[src]);
-                let param_bg = prog.has_params.then(|| self.param_bind_group(&p.params));
+            let param_bgs: Vec<Option<wgpu::BindGroup>> = active
+                .iter()
+                .map(|p| {
+                    self.post_programs[p.shader as usize]
+                        .has_params
+                        .then(|| self.pooled_params(bytemuck::cast_slice(&p.params)))
+                })
+                .collect();
+
+            let upscaled = self.upscaled();
+            let split = if upscaled {
+                output_split(active.iter().map(|p| {
+                    self.post_resolution
+                        .get(p.shader as usize)
+                        .copied()
+                        .unwrap_or_default()
+                }))
+            } else {
+                active.len()
+            };
+            if split < active.len() {
+                self.ensure_output_targets();
+                let (w, h) = self.window_size();
+                let out_globals = [w as f32, h as f32, scene.time, 0.0, cam.near, cam.far, 0.0, 0.0];
+                self.gpu
+                    .queue
+                    .write_buffer(&self.out_globals, 0, bytemuck::cast_slice(&out_globals));
+            }
+
+            let post_pass = |encoder: &mut wgpu::CommandEncoder,
+                             pipeline: &wgpu::RenderPipeline,
+                             target: &wgpu::TextureView,
+                             source: &wgpu::BindGroup,
+                             params: Option<&wgpu::BindGroup>,
+                             label: &str| {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("post-pass"),
+                    label: Some(label),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &self.offscreen_views[1 - src],
+                        view: target,
                         resolve_target: None,
                         depth_slice: None,
                         ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                             store: wgpu::StoreOp::Store,
                         },
                     })],
@@ -2851,17 +2997,55 @@ impl Gfx {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                pass.set_pipeline(&prog.pipeline);
-                pass.set_bind_group(0, &src_bg, &[]);
-                if let Some(pb) = &param_bg {
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, source, &[]);
+                if let Some(pb) = params {
                     pass.set_bind_group(1, pb, &[]);
                 }
                 pass.draw(0..3, 0..1);
-                drop(pass);
+            };
+
+            let mut src = 0usize;
+            for (p, param_bg) in active[..split].iter().zip(&param_bgs) {
+                post_pass(
+                    &mut encoder,
+                    &self.post_programs[p.shader as usize].pipeline,
+                    &self.offscreen_views[1 - src],
+                    &self.post_bgs[src],
+                    param_bg.as_ref(),
+                    "post-pass",
+                );
                 src = 1 - src;
             }
 
-            let present_bg = self.post_bind_group(&self.offscreen_views[src]);
+            let present_source = match &self.output {
+                Some(out) if split < active.len() => {
+                    post_pass(
+                        &mut encoder,
+                        &self.upscale_pipeline,
+                        &out.views[0],
+                        &self.upscale_bgs[src],
+                        None,
+                        "upscale",
+                    );
+                    let mut out_src = 0usize;
+                    for (p, param_bg) in active[split..].iter().zip(&param_bgs[split..]) {
+                        post_pass(
+                            &mut encoder,
+                            &self.post_programs[p.shader as usize].pipeline,
+                            &out.views[1 - out_src],
+                            &out.bgs[out_src],
+                            param_bg.as_ref(),
+                            "post-pass-output",
+                        );
+                        out_src = 1 - out_src;
+                    }
+                    &out.bgs[out_src]
+                }
+                _ if upscaled => &self.upscale_bgs[src],
+                _ => &self.post_bgs[src],
+            };
+
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("present"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2869,7 +3053,7 @@ impl Gfx {
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -2879,7 +3063,7 @@ impl Gfx {
                 multiview_mask: None,
             });
             pass.set_pipeline(&self.passthrough_pipeline);
-            pass.set_bind_group(0, &present_bg, &[]);
+            pass.set_bind_group(0, present_source, &[]);
             pass.draw(0..3, 0..1);
         }
 
@@ -2899,7 +3083,6 @@ impl Gfx {
             self.gpu
                 .queue
                 .write_buffer(&self.post_globals, 0, bytemuck::cast_slice(&g));
-            let comp_bg = self.post_bind_group(&self.offscreen_views[0]);
             let mut enc = self
                 .gpu
                 .device
@@ -2922,7 +3105,12 @@ impl Gfx {
                     multiview_mask: None,
                 });
                 pass.set_pipeline(&self.examine_pipeline);
-                pass.set_bind_group(0, &comp_bg, &[]);
+                let source = if self.upscaled() {
+                    &self.upscale_bgs[0]
+                } else {
+                    &self.post_bgs[0]
+                };
+                pass.set_bind_group(0, source, &[]);
                 pass.draw(0..3, 0..1);
             }
             self.gpu.queue.submit([enc.finish()]);
@@ -3101,5 +3289,107 @@ mod tests {
         assert_eq!(cells.get(3, 1), [1.0, 2.0, 3.0, 4.0]);
         assert_eq!(view::CellParams::row(None), 0);
         assert_eq!(view::CellParams::row(Some(view::MAX_CELLS as u32)), 0);
+    }
+
+    fn mixed_items() -> Vec<view::RenderItem> {
+        let mut items = Vec::new();
+        for mesh in 0..4 {
+            for shader in 0..2 {
+                for blend in [Blend::Additive, Blend::Opaque] {
+                    for occlude in [false, true] {
+                        let mut it = item(mesh, 0);
+                        it.shader = Shader(shader);
+                        it.blend = blend;
+                        it.outline_occlude = occlude;
+                        it.params[0] = (mesh % 2) as f32;
+                        items.push(it);
+                    }
+                }
+            }
+        }
+        items
+    }
+
+    fn runs<T: PartialEq + Clone>(values: impl IntoIterator<Item = T>) -> usize {
+        let mut bound = Bound::new();
+        values
+            .into_iter()
+            .filter(|v| bound.change(v.clone()))
+            .count()
+    }
+
+    #[test]
+    fn draw_order_keeps_blend_and_occluders_first() {
+        let (_, groups) = group_items(&mixed_items(), 4, &[true, true]);
+        let ordered = order_groups(groups, |mesh| (mesh % 2, 0));
+        let blends: Vec<usize> = ordered.iter().map(|(k, _)| k.0).collect();
+        assert!(blends.is_sorted());
+        for blend in [Blend::Opaque.index(), Blend::Additive.index()] {
+            let occluders: Vec<usize> = ordered
+                .iter()
+                .filter(|(k, _)| k.0 == blend)
+                .map(|(k, _)| k.7)
+                .collect();
+            assert!(occluders.is_sorted_by(|a, b| a >= b));
+        }
+    }
+
+    #[test]
+    fn draw_order_groups_state_so_skips_hit() {
+        let (_, groups) = group_items(&mixed_items(), 4, &[true, true]);
+        let tex_of = |mesh: usize| (mesh % 2, 0);
+        let ordered = order_groups(groups, tex_of);
+        let pipelines: Vec<_> = ordered
+            .iter()
+            .map(|(k, _)| (k.0, k.7, k.1, k.4, k.3))
+            .collect();
+        let distinct: std::collections::HashSet<_> = pipelines.iter().collect();
+        assert_eq!(runs(pipelines.iter()), distinct.len());
+        let textures: Vec<_> = ordered
+            .iter()
+            .map(|(k, _)| (k.0, k.7, k.1, k.4, k.3, tex_of(k.2)))
+            .collect();
+        let distinct: std::collections::HashSet<_> = textures.iter().collect();
+        assert_eq!(runs(textures.iter()), distinct.len());
+    }
+
+    #[test]
+    fn bound_skips_repeated_state() {
+        let mut bound = Bound::new();
+        assert!(bound.change(3));
+        assert!(!bound.change(3));
+        assert!(bound.change(4));
+        assert!(bound.change(3));
+        assert_eq!(runs([1, 1, 2, 2, 2, 1]), 3);
+    }
+
+    #[test]
+    fn packed_instances_are_contiguous_per_group() {
+        let a = vec![<Instance as bytemuck::Zeroable>::zeroed(); 3];
+        let b: Vec<Instance> = Vec::new();
+        let c = vec![<Instance as bytemuck::Zeroable>::zeroed(); 2];
+        let (packed, ranges) = pack_instances([a.as_slice(), b.as_slice(), c.as_slice()]);
+        assert_eq!(packed.len(), 5);
+        assert_eq!(
+            ranges,
+            vec![(0, 3), (3 * INSTANCE_STRIDE, 0), (3 * INSTANCE_STRIDE, 2)]
+        );
+        assert_eq!(INSTANCE_STRIDE % 4, 0);
+    }
+
+    #[test]
+    fn arena_grows_geometrically() {
+        assert_eq!(arena_capacity(0, 0), 256);
+        assert_eq!(arena_capacity(0, 300), 512);
+        assert_eq!(arena_capacity(512, 600), 1024);
+        assert_eq!(arena_capacity(1024, 5000), 8192);
+    }
+
+    #[test]
+    fn texture_key_matches_the_bound_views() {
+        assert_eq!(texture_key(None, None, 4), (0, 0));
+        assert_eq!(texture_key(Some(1), None, 4), (2, 0));
+        assert_eq!(texture_key(Some(0), Some(2), 4), (1, 3));
+        assert_eq!(texture_key(Some(3), None, 4), (0, 0));
     }
 }

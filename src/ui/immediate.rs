@@ -1041,7 +1041,7 @@ impl UI {
     }
 
     pub fn text_width_font(&self, f: font::Font, px: f32, s: &str) -> f32 {
-        s.chars().map(|ch| font::advance(f, px, ch)).sum()
+        font::text_width(f, px, s)
     }
 
     pub fn wrap(&self, f: font::Font, px: f32, text: &str, max_w: f32) -> Vec<(usize, usize)> {
@@ -1923,33 +1923,30 @@ impl UI {
             }
         }
         let mut pen = x;
-        let mut run = font::glyph_run(f, px);
+        let run = font::glyph_run(f, px);
+        let clip_round = self.clip_round();
         for ch in s.chars() {
-            match run.get(ch) {
-                Some(g) => {
-                    if g.size[0] > 0.0 && g.size[1] > 0.0 {
-                        let gx = (pen + g.bearing[0]).round();
-                        let gy = baseline - g.bearing[1];
-                        self.draws.push(DrawRect {
-                            min: [gx, gy],
-                            max: [gx + g.size[0], gy + g.size[1]],
-                            uv_min: g.uv_min,
-                            uv_max: g.uv_max,
-                            color: c,
-                            z,
-                            tex: 0,
-                            clip,
-                            quad: None,
-                            uvs: None,
-                            silhouette: false,
-                            clip_round: self.clip_round(),
-                            round: None,
-                        });
-                    }
-                    pen += g.advance;
-                }
-                None => pen += font::advance(f, px, ch),
+            let g = run.get(ch);
+            if g.visible() {
+                let gx = (pen + g.bearing[0]).round();
+                let gy = baseline - g.bearing[1];
+                self.draws.push(DrawRect {
+                    min: [gx, gy],
+                    max: [gx + g.size[0], gy + g.size[1]],
+                    uv_min: g.uv_min,
+                    uv_max: g.uv_max,
+                    color: c,
+                    z,
+                    tex: 0,
+                    clip,
+                    quad: None,
+                    uvs: None,
+                    silhouette: false,
+                    clip_round,
+                    round: None,
+                });
             }
+            pen += g.advance;
         }
     }
 

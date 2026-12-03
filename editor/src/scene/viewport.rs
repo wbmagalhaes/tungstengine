@@ -115,11 +115,8 @@ fn draw_colliders(world: &World, ui: &mut UI, selected: Option<Entity>) {
     let Some(view) = View::of(world, ui.width, ui.height) else {
         return;
     };
-    let boxes: Vec<(Entity, [Vec3; 8])> = world
-        .query::<(&GlobalTransform, &Collider)>()
-        .map(|(e, g, c)| (e, c.corners(g.0)))
-        .collect();
-    for (e, corners) in boxes {
+    for (e, g, c) in world.query::<(&GlobalTransform, &Collider)>() {
+        let corners = c.corners(g.0);
         let (color, thick) = if Some(e) == selected {
             (Color::GREEN_400, 2.0)
         } else {

@@ -99,8 +99,8 @@ pub struct View {
 
 impl View {
     pub fn of(world: &World, w: f32, h: f32) -> Option<View> {
-        let (_, g, c, _) = world
-            .query::<(&GlobalTransform, &Camera, &MainCam)>()
+        let (_, g, c, ()) = world
+            .query::<(&GlobalTransform, &Camera, With<MainCam>)>()
             .next()?;
         let proj =
             glam::camera::rh::proj::directx::perspective(c.fov, w / h.max(1.0), c.near, c.far);

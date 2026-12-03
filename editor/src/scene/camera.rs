@@ -39,9 +39,9 @@ impl EditorCamera {
 
 fn main_cam(world: &World) -> Option<Entity> {
     world
-        .query::<(&Transform, &MainCam)>()
+        .query::<(&Transform, With<MainCam>)>()
         .next()
-        .map(|(e, _, _)| e)
+        .map(|(e, ..)| e)
 }
 
 pub fn setup(world: &mut World) {

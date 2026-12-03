@@ -10,6 +10,7 @@ pub struct ProximityDoor {
     pub locked: bool,
     pub open: bool,
     pub progress: f32,
+    pub shown: f32,
 }
 
 impl ProximityDoor {
@@ -21,6 +22,7 @@ impl ProximityDoor {
             locked: false,
             open: false,
             progress: 0.0,
+            shown: -1.0,
         }
     }
 
@@ -123,7 +125,7 @@ pub fn drive(
 ) -> Vec<DoorEvent> {
     let rate = dt / seconds.max(0.01);
     let mut events = Vec::new();
-    let mut shown = std::collections::HashMap::new();
+    let mut live: Vec<(Entity, f32)> = Vec::new();
     for (e, d) in world.query_mut::<(&mut ProximityDoor,)>() {
         let want = d.wants_open(viewer);
         if want != d.open {
@@ -140,10 +142,17 @@ pub fn drive(
         } else {
             (d.progress - rate).max(target)
         };
-        shown.insert(e, curve.eval(d.progress).clamp(0.0, 1.0));
+        let k = curve.eval(d.progress).clamp(0.0, 1.0);
+        if k != d.shown || k > 0.0 {
+            d.shown = k;
+            live.push((e, k));
+        }
+    }
+    if live.is_empty() {
+        return events;
     }
     for (_, t, leaf) in world.query_mut::<(&mut Transform, &DoorLeaf)>() {
-        if let Some(&k) = shown.get(&leaf.door) {
+        if let Some(&(_, k)) = live.iter().find(|(d, _)| *d == leaf.door) {
             let (position, scale, rotation) = leaf.pose(k);
             t.position = position;
             t.scale = scale;

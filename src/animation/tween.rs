@@ -252,45 +252,41 @@ fn combine(c: Value, v: Value, prop: Prop) -> Value {
 
 pub fn animate(world: &mut World) -> SysResult {
     let dt = world.resource::<Time>()?.dt;
-    let ents: Vec<Entity> = world.query::<(&Animation,)>().map(|(e, _)| e).collect();
 
     let mut despawn = Vec::new();
     let mut remove = Vec::new();
+    let mut finish = |e: Entity, anim: &Animation| {
+        if !anim.finished() {
+            return;
+        }
+        if let Some(name) = &anim.finish_sound {
+            queue_sound(name);
+        }
+        match anim.on_finish {
+            OnFinish::Despawn => despawn.push(e),
+            OnFinish::Remove => remove.push(e),
+            OnFinish::Keep => {}
+        }
+    };
 
-    for e in ents {
-        let Some(mut tf) = world.get::<Transform>(e).copied() else {
-            continue;
-        };
-        let mut color = world
-            .get::<Renderer>(e)
-            .and_then(|r| r.slots.first().map(|s| s.material.color))
+    for (e, anim, tf, r) in world.query_mut::<(&mut Animation, &mut Transform, &mut Renderer)>() {
+        let mut color = r
+            .slots
+            .first()
+            .map(|s| s.material.color)
             .unwrap_or(Color::WHITE);
-
-        let (finished, on_finish, finish_sound) = {
-            let Some(anim) = world.get_mut::<Animation>(e) else {
-                continue;
-            };
-            anim.update(dt, &mut tf, &mut color);
-            (anim.finished(), anim.on_finish, anim.finish_sound.clone())
-        };
-        if let Some(t) = world.get_mut::<Transform>(e) {
-            *t = tf;
+        anim.update(dt, tf, &mut color);
+        for s in &mut r.slots {
+            s.material.color = color;
         }
-        if let Some(r) = world.get_mut::<Renderer>(e) {
-            for s in &mut r.slots {
-                s.material.color = color;
-            }
-        }
-        if finished {
-            if let Some(name) = finish_sound {
-                queue_sound(&name);
-            }
-            match on_finish {
-                OnFinish::Despawn => despawn.push(e),
-                OnFinish::Remove => remove.push(e),
-                OnFinish::Keep => {}
-            }
-        }
+        finish(e, anim);
+    }
+    for (e, anim, tf, ()) in
+        world.query_mut::<(&mut Animation, &mut Transform, Without<Renderer>)>()
+    {
+        let mut color = Color::WHITE;
+        anim.update(dt, tf, &mut color);
+        finish(e, anim);
     }
 
     for e in remove {

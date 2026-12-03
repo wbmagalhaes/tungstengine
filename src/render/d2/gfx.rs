@@ -108,7 +108,7 @@ struct Range {
 
 pub struct Gfx {
     gpu: GpuContext,
-    atlas: wgpu::Texture,
+    _atlas: wgpu::Texture,
     uniform: wgpu::Buffer,
     mask_pipeline: wgpu::RenderPipeline,
     rgba_pipeline: wgpu::RenderPipeline,
@@ -359,7 +359,7 @@ impl Gfx {
 
         Ok(Gfx {
             gpu,
-            atlas,
+            _atlas: atlas,
             uniform,
             mask_pipeline,
             rgba_pipeline,
@@ -420,10 +420,6 @@ impl Gfx {
                 },
             );
         }
-    }
-
-    fn sync_atlas(&self) {
-        self.gpu.sync_ui_atlas(&self.atlas);
     }
 
     fn scissor(&self, clip: [f32; 4]) -> [u32; 4] {
@@ -794,7 +790,6 @@ impl Gfx {
         layers: &LayerFrame,
     ) {
         self.sync_layers(layers);
-        self.sync_atlas();
         let dims = [
             self.gpu.config.width as f32,
             self.gpu.config.height as f32,

@@ -23,6 +23,13 @@ fn shade(texel: vec4<f32>, color: vec4<f32>, silhouette: f32) -> vec4<f32> {
     return mix(texel * color, vec4<f32>(color.rgb, texel.a * color.a), silhouette);
 }
 
+fn atlas_alpha(uv: vec2<f32>) -> f32 {
+    let texel = textureSample(tex, samp, uv).rg;
+    let step = max(length(vec2<f32>(dpdx(texel.r), dpdy(texel.r))), 1e-4);
+    let glyph = clamp((texel.r - 0.5) / step + 0.5, 0.0, 1.0);
+    return max(glyph, texel.g);
+}
+
 @vertex
 fn vs(in: VsIn) -> VsOut {
     var out: VsOut;
@@ -39,7 +46,7 @@ fn vs(in: VsIn) -> VsOut {
 
 @fragment
 fn fs_mask(in: VsOut) -> @location(0) vec4<f32> {
-    let a = textureSample(tex, samp, in.uv).r;
+    let a = atlas_alpha(in.uv);
     return vec4<f32>(in.color.rgb, in.color.a * a);
 }
 
@@ -52,7 +59,7 @@ fn fs_pixel(in: VsOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_mask_add(in: VsOut) -> @location(0) vec4<f32> {
-    let a = textureSample(tex, samp, in.uv).r * in.color.a;
+    let a = atlas_alpha(in.uv) * in.color.a;
     return vec4<f32>(in.color.rgb * a, a);
 }
 
@@ -123,6 +130,13 @@ struct VsOut {
 
 fn shade(texel: vec4<f32>, color: vec4<f32>, silhouette: f32) -> vec4<f32> {
     return mix(texel * color, vec4<f32>(color.rgb, texel.a * color.a), silhouette);
+}
+
+fn atlas_alpha(uv: vec2<f32>) -> f32 {
+    let texel = textureSample(tex, samp, uv).rg;
+    let step = max(length(vec2<f32>(dpdx(texel.r), dpdy(texel.r))), 1e-4);
+    let glyph = clamp((texel.r - 0.5) / step + 0.5, 0.0, 1.0);
+    return max(glyph, texel.g);
 }
 
 @vertex
@@ -223,7 +237,7 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_mask(in: VsOut) -> @location(0) vec4<f32> {
-    let a = textureSample(tex, samp, in.uv).r;
+    let a = atlas_alpha(in.uv);
     let plain = vec4<f32>(in.color.rgb, in.color.a * a);
     return clipped(in, select(plain, round_paint(in), in.half_size.x > 0.0));
 }
@@ -237,7 +251,7 @@ fn fs_pixel(in: VsOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_mask_add(in: VsOut) -> @location(0) vec4<f32> {
-    let a = textureSample(tex, samp, in.uv).r * in.color.a;
+    let a = atlas_alpha(in.uv) * in.color.a;
     return vec4<f32>(in.color.rgb * a, a) * clip_cover(in);
 }
 

@@ -9,11 +9,9 @@ use super::components::{Camera2D, LayerShaders, MainCam, PIXELS_PER_UNIT, Sprite
 
 pub fn propagate_transforms(world: &mut World) {
     let roots: Vec<(Entity, Mat4)> = world
-        .query::<(&Transform,)>()
-        .filter(|(e, _)| {
-            !world.has::<Parent>(*e) && !(world.has::<Static>(*e) && world.has::<Baked>(*e))
-        })
-        .map(|(e, t)| (e, t.matrix()))
+        .query::<(&Transform, Without<Parent>)>()
+        .filter(|(e, ..)| !(world.has::<Static>(*e) && world.has::<Baked>(*e)))
+        .map(|(e, t, ())| (e, t.matrix()))
         .collect();
     let mut stack = Vec::new();
     for (e, m) in roots {
@@ -43,9 +41,9 @@ pub fn propagate_transforms(world: &mut World) {
 
 pub fn update_view(world: &mut World, screen: Vec2) {
     let cam = world
-        .query::<(&GlobalTransform, &Camera2D, &MainCam)>()
+        .query::<(&GlobalTransform, &Camera2D, With<MainCam>)>()
         .next()
-        .map(|(_, g, c, _)| (g.position().truncate(), c.zoom * PIXELS_PER_UNIT));
+        .map(|(_, g, c, ())| (g.position().truncate(), c.zoom * PIXELS_PER_UNIT));
     if let Ok(view) = world.resource_mut::<View2D>() {
         if let Some((center, zoom)) = cam {
             view.center = if view.pixel_snap {

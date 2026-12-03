@@ -72,9 +72,9 @@ mod tests {
 
     fn hud(world: &mut World, ui: &mut UI) {
         let y = world
-            .query::<(&Body3D, &Transform)>()
+            .query::<(&Transform, With<Body3D>)>()
             .next()
-            .map_or(0.0, |(_, _, t)| t.position.y);
+            .map_or(0.0, |(_, t, ())| t.position.y);
         ui.text(0.0, 0.0, &format!("height {y:.1}"));
     }
 

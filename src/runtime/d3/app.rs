@@ -18,7 +18,7 @@ use crate::render::d3::gfx::{Gfx, GpuContext};
 use crate::render::d3::{
     Camera, CameraView, CursorRay, Faces, Hovered, Lighting, MainCam, MeshRegistry, Outline,
     OverlayHook, PostChain, PostRegistry, RenderItem, RenderSlot, Renderer, Scene, ShaderRegistry,
-    Transition, TransitionMask, propagate_transforms,
+    Transition, TransitionMask, propagate_transforms, update_sleeping,
 };
 
 #[derive(Default, Resource)]
@@ -85,8 +85,8 @@ fn main_camera(world: &World) -> Option<(Mat4, f32, f32, f32)> {
     static NO_CAM: Once = Once::new();
     static MULTI_CAM: Once = Once::new();
 
-    let mut iter = world.query::<(&GlobalTransform, &Camera, &MainCam)>();
-    let Some((_, g, c, _)) = iter.next() else {
+    let mut iter = world.query::<(&GlobalTransform, &Camera, With<MainCam>)>();
+    let Some((_, g, c, ())) = iter.next() else {
         NO_CAM.call_once(|| log::warn!("no MainCam tagged; falling back to identity camera"));
         return None;
     };
@@ -152,10 +152,9 @@ pub fn gather_scene(world: &World) -> Scene {
         .unwrap_or_default();
     let tree = world.resource::<crate::render::d3::TransformTree>().ok();
     let mut items = Vec::new();
-    for (e, g, r) in world.query::<(&GlobalTransform, &Renderer)>() {
-        if world.has::<crate::render::d3::Hidden>(e) {
-            continue;
-        }
+    for (e, g, r, ()) in
+        world.query::<(&GlobalTransform, &Renderer, Without<crate::render::d3::Hidden>)>()
+    {
         let resolved = crate::render::d3::view::resolve_cell(world, tree, e);
         if !cells.shows_resolved(resolved) {
             continue;
@@ -202,7 +201,7 @@ pub fn gather_scene(world: &World) -> Scene {
     let mut outlines = Vec::new();
     let mut outline_color = [0.0; 4];
     let mut outline_width = 0.0;
-    for (root, o, _) in world.query::<(&Outline, &Hovered)>() {
+    for (root, o, ()) in world.query::<(&Outline, With<Hovered>)>() {
         let mut stack = vec![root];
         while let Some(n) = stack.pop() {
             if let Some(c) = world.get::<Children>(n) {
@@ -310,6 +309,7 @@ pub fn tick(world: &mut World, ui: &mut UI, frame_ui: FrameUi, w: f32, h: f32, d
         input.end_frame();
     }
     propagate_transforms(world);
+    update_sleeping(world);
 }
 
 fn lock_cursor(window: &Window, on: bool) {

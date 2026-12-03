@@ -33,24 +33,86 @@ fn mix(e: Entity, extra: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-fn column_stamp<T: Component>(world: &World, value: impl Fn(&T) -> u64) -> [u64; 2] {
-    world.query::<(&T,)>().fold([0, 0], |[n, s], (e, v)| {
-        [n + 1, s.wrapping_add(mix(e, value(v)))]
-    })
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 struct Stamp([[u64; 2]; 5]);
 
 impl Stamp {
-    fn read(world: &World) -> Self {
-        Stamp([
-            column_stamp::<Transform>(world, |_| 0),
-            column_stamp::<Parent>(world, |p| mix(p.0, 1)),
-            column_stamp::<Static>(world, |_| 0),
-            column_stamp::<Baked>(world, |_| 0),
-            column_stamp::<Cell>(world, |c| c.0 as u64 + 1),
-        ])
+    fn add(&mut self, column: usize, e: Entity, value: u64) {
+        let [n, s] = &mut self.0[column];
+        *n += 1;
+        *s = s.wrapping_add(mix(e, value));
+    }
+}
+
+#[derive(Default)]
+struct Marks {
+    seen: Vec<u32>,
+    epoch: u32,
+}
+
+impl Marks {
+    fn begin(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.seen.fill(0);
+            self.epoch = 1;
+        }
+    }
+
+    fn set(&mut self, id: u32) {
+        let i = id as usize;
+        if i >= self.seen.len() {
+            self.seen.resize(i + 1, 0);
+        }
+        self.seen[i] = self.epoch;
+    }
+
+    fn has(&self, id: u32) -> bool {
+        self.seen.get(id as usize) == Some(&self.epoch)
+    }
+}
+
+#[derive(Default)]
+struct Survey {
+    tree: Stamp,
+    leaves: Stamp,
+    linked: Marks,
+    leaf: Marks,
+}
+
+impl Survey {
+    fn read(&mut self, world: &World) {
+        self.tree = Stamp::default();
+        self.leaves = Stamp::default();
+        self.linked.begin();
+        self.leaf.begin();
+        for (e, p) in world.query::<(&Parent,)>() {
+            self.linked.set(e.id);
+            self.linked.set(p.0.id);
+            self.tree.add(1, e, mix(p.0, 1));
+        }
+        for (e, _) in world.query::<(&Transform,)>() {
+            if self.linked.has(e.id) {
+                self.tree.add(0, e, 0);
+            } else {
+                self.leaf.set(e.id);
+                self.leaves.add(0, e, 0);
+            }
+        }
+        self.column::<Static>(world, 2, |_| 0);
+        self.column::<Baked>(world, 3, |_| 0);
+        self.column::<Cell>(world, 4, |c| c.0 as u64 + 1);
+    }
+
+    fn column<T: Component>(&mut self, world: &World, column: usize, value: impl Fn(&T) -> u64) {
+        for (e, v) in world.query::<(&T,)>() {
+            let stamp = if self.leaf.has(e.id) {
+                &mut self.leaves
+            } else {
+                &mut self.tree
+            };
+            stamp.add(column, e, value(v));
+        }
     }
 }
 
@@ -65,9 +127,14 @@ struct Node {
 #[derive(Resource, Default)]
 pub struct TransformTree {
     stamp: Option<Stamp>,
+    leaf_stamp: Option<Stamp>,
+    survey: Survey,
     nodes: Vec<Node>,
+    leaves: Vec<Entity>,
+    loose: Vec<Node>,
     globals: Vec<Mat4>,
     cells: Vec<Option<(u32, u32)>>,
+    generation: u64,
 }
 
 impl TransformTree {
@@ -80,15 +147,56 @@ impl TransformTree {
         }
     }
 
-    pub fn invalidate(&mut self) {
-        self.stamp = None;
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
-    fn rebuild(&mut self, world: &World, stamp: Stamp) {
+    pub fn invalidate(&mut self) {
+        self.stamp = None;
+        self.leaf_stamp = None;
+    }
+
+    fn placed_cells(&self) -> impl Iterator<Item = (Entity, u32)> + '_ {
+        self.cells.iter().enumerate().filter_map(|(id, slot)| match *slot {
+            Some((generation, cell)) if cell != u32::MAX => Some((
+                Entity {
+                    id: id as u32,
+                    generation,
+                },
+                cell,
+            )),
+            _ => None,
+        })
+    }
+
+    fn set_cell(&mut self, e: Entity, cell: u32) {
+        let i = e.id as usize;
+        if i >= self.cells.len() {
+            self.cells.resize(i + 1, None);
+        }
+        self.cells[i] = Some((e.generation, cell));
+    }
+
+    fn sync(&mut self, world: &World) -> bool {
+        self.survey.read(world);
+        let rebuilt = self.stamp != Some(self.survey.tree);
+        if rebuilt {
+            self.rebuild(world);
+        }
+        if rebuilt || self.leaf_stamp != Some(self.survey.leaves) {
+            self.refresh_leaves(world, rebuilt);
+        }
+        rebuilt
+    }
+
+    fn rebuild(&mut self, world: &World) {
         let mut kids: crate::ecs::FastMap<Entity, Vec<Entity>> = crate::ecs::FastMap::default();
         let mut roots = Vec::new();
         let mut top = 0;
         for (e, _) in world.query::<(&Transform,)>() {
+            if self.survey.leaf.has(e.id) {
+                continue;
+            }
             top = top.max(e.id as usize + 1);
             match world.get::<Parent>(e).map(|p| p.0) {
                 Some(p) if world.has::<Transform>(p) => kids.entry(p).or_default().push(e),
@@ -151,7 +259,40 @@ impl TransformTree {
             };
             self.nodes.push(Node { parent, ..node });
         }
-        self.stamp = Some(stamp);
+        self.stamp = Some(self.survey.tree);
+        self.generation += 1;
+    }
+
+    fn refresh_leaves(&mut self, world: &World, cleared: bool) {
+        if !cleared {
+            for i in 0..self.leaves.len() {
+                let e = self.leaves[i];
+                if self.resolved(e).is_some() {
+                    self.cells[e.id as usize] = None;
+                }
+            }
+        }
+        self.leaves.clear();
+        self.loose.clear();
+        for (e, _) in world.query::<(&Transform,)>() {
+            if !self.survey.leaf.has(e.id) {
+                continue;
+            }
+            self.leaves.push(e);
+            let cell = world.get::<Cell>(e).map_or(u32::MAX, |c| c.0);
+            self.set_cell(e, cell);
+            let is_static = world.has::<Static>(e);
+            if !(is_static && world.has::<Baked>(e) && world.has::<GlobalTransform>(e)) {
+                self.loose.push(Node {
+                    e,
+                    parent: NO_PARENT,
+                    frozen: false,
+                    bake: is_static,
+                });
+            }
+        }
+        self.leaf_stamp = Some(self.survey.leaves);
+        self.generation += 1;
     }
 
     fn place(&mut self, world: &mut World) -> bool {
@@ -171,33 +312,87 @@ impl TransformTree {
                 Some(m) => m,
                 None => {
                     let m = parent * local_matrix(world, node.e);
-                    match world.get_mut::<GlobalTransform>(node.e) {
-                        Some(g) => g.0 = m,
-                        None => world.insert(node.e, GlobalTransform(m)),
-                    }
-                    if node.bake {
-                        world.insert(node.e, Baked);
-                        baked = true;
-                    }
+                    write_global(world, node, m);
+                    baked |= node.bake;
                     m
                 }
             };
             self.globals.push(m);
         }
+        for node in &self.loose {
+            write_global(world, node, local_matrix(world, node.e));
+        }
         baked
     }
 }
 
+fn write_global(world: &mut World, node: &Node, m: Mat4) {
+    match world.get_mut::<GlobalTransform>(node.e) {
+        Some(g) => g.0 = m,
+        None => world.insert(node.e, GlobalTransform(m)),
+    }
+    if node.bake {
+        world.insert(node.e, Baked);
+    }
+}
+
+pub static TMP_REBUILDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub static TMP_LEAF: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub static TMP_FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 pub fn propagate_transforms(world: &mut World) {
     let mut tree = world.remove_resource::<TransformTree>().unwrap_or_default();
-    let stamp = Stamp::read(world);
-    if tree.stamp != Some(stamp) {
-        tree.rebuild(world, stamp);
+    let tmp_g = tree.generation;
+    if tree.sync(world) {
+        TMP_REBUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    TMP_LEAF.fetch_add((tree.generation - tmp_g) as u32, std::sync::atomic::Ordering::Relaxed);
+    let tmp_f = TMP_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if tmp_f % 270 == 0 {
+        eprintln!("TMPREBUILDS frames {tmp_f} rebuilds {} generations {}", TMP_REBUILDS.swap(0, std::sync::atomic::Ordering::Relaxed), TMP_LEAF.swap(0, std::sync::atomic::Ordering::Relaxed));
     }
     if tree.place(world) {
-        tree.invalidate();
+        tree.stamp = None;
     }
     world.insert_resource(tree);
+}
+
+#[derive(Resource, Default)]
+struct SleepWatch(Option<(u64, Option<CellSet>)>);
+
+pub fn update_sleeping(world: &mut World) {
+    let visible = world.resource::<VisibleCells>().ok().and_then(|v| v.0);
+    let Ok(tree) = world.resource::<TransformTree>() else {
+        return;
+    };
+    let seen = Some((tree.generation, visible));
+    if world.resource::<SleepWatch>().is_ok_and(|w| w.0 == seen) {
+        return;
+    }
+    let asleep = |e: Entity| {
+        visible.is_some_and(|set| tree.resolved(e).flatten().is_some_and(|c| !set.contains(c)))
+    };
+    let wake: Vec<Entity> = world
+        .query::<(&Sleeping,)>()
+        .map(|(e, _)| e)
+        .filter(|&e| !asleep(e))
+        .collect();
+    let sleep: Vec<Entity> = match visible {
+        Some(set) => tree
+            .placed_cells()
+            .filter(|&(e, cell)| !set.contains(cell) && !world.has::<Sleeping>(e))
+            .map(|(e, _)| e)
+            .filter(|&e| world.is_alive(e))
+            .collect(),
+        None => Vec::new(),
+    };
+    for e in wake {
+        world.remove::<Sleeping>(e);
+    }
+    for e in sleep {
+        world.insert(e, Sleeping);
+    }
+    world.insert_resource(SleepWatch(seen));
 }
 
 #[derive(Resource, Default, Clone, Copy)]
@@ -1897,6 +2092,133 @@ mod tests {
         assert!(awake.cell(200) && !awake.cell(3));
         let visible = world.resource::<VisibleCells>().unwrap();
         assert!(visible.shows_cell(1) && !visible.shows(Some(&Cell(3))) && visible.shows(None));
+    }
+
+    #[test]
+    fn leaf_roots_come_and_go_without_a_rebuild() {
+        let mut world = World::new();
+        let room = world.spawn();
+        world.insert(room, Transform::from_pos(Vec3::new(1.0, 0.0, 0.0)));
+        world.insert(room, Cell(2));
+        let prop = world.spawn();
+        world.insert(prop, Transform::from_pos(Vec3::new(1.0, 0.0, 0.0)));
+        crate::ecs::set_parent(&mut world, prop, room);
+        propagate_transforms(&mut world);
+        let stamp = world.resource::<TransformTree>().unwrap().stamp;
+        let puff = world.spawn();
+        world.insert(puff, Transform::from_pos(Vec3::new(4.0, 0.0, 0.0)));
+        world.insert(puff, Cell(7));
+        let rock = world.spawn();
+        world.insert(rock, Transform::from_pos(Vec3::new(6.0, 0.0, 0.0)));
+        world.insert(rock, Static);
+        propagate_transforms(&mut world);
+        let tree = world.resource::<TransformTree>().unwrap();
+        assert!(tree.stamp == stamp);
+        assert_eq!(tree.resolved(puff), Some(Some(7)));
+        assert_eq!(tree.resolved(rock), Some(None));
+        assert_eq!(tree.resolved(prop), Some(Some(2)));
+        assert_eq!(world.get::<GlobalTransform>(puff).unwrap().position().x, 4.0);
+        assert_eq!(world.get::<GlobalTransform>(prop).unwrap().position().x, 2.0);
+        assert!(world.has::<Baked>(rock));
+        world.get_mut::<Transform>(rock).unwrap().position.x = 9.0;
+        world.get_mut::<Transform>(puff).unwrap().position.x = 5.0;
+        propagate_transforms(&mut world);
+        assert_eq!(world.get::<GlobalTransform>(rock).unwrap().position().x, 6.0);
+        assert_eq!(world.get::<GlobalTransform>(puff).unwrap().position().x, 5.0);
+        world.despawn(puff);
+        propagate_transforms(&mut world);
+        let tree = world.resource::<TransformTree>().unwrap();
+        assert!(tree.stamp == stamp);
+        assert_eq!(tree.resolved(puff), None);
+        let late = world.spawn();
+        world.insert(late, Transform::from_pos(Vec3::new(3.0, 0.0, 0.0)));
+        crate::ecs::set_parent(&mut world, late, rock);
+        propagate_transforms(&mut world);
+        assert!(world.resource::<TransformTree>().unwrap().stamp != stamp);
+        assert_eq!(world.get::<GlobalTransform>(late).unwrap().position().x, 9.0);
+        assert_eq!(world.get::<GlobalTransform>(rock).unwrap().position().x, 6.0);
+    }
+
+    fn sleeping_world() -> (World, Entity, Entity, Entity) {
+        let mut world = World::new();
+        let room = world.spawn();
+        world.insert(room, Transform::default());
+        world.insert(room, Cell(3));
+        let prop = world.spawn();
+        world.insert(prop, Transform::default());
+        crate::ecs::set_parent(&mut world, prop, room);
+        let loose = world.spawn();
+        world.insert(loose, Transform::default());
+        (world, room, prop, loose)
+    }
+
+    fn settle(world: &mut World) {
+        propagate_transforms(world);
+        update_sleeping(world);
+    }
+
+    #[test]
+    fn hidden_cells_sleep_and_wake_with_visibility() {
+        let (mut world, room, prop, loose) = sleeping_world();
+        settle(&mut world);
+        assert!(!world.has::<Sleeping>(room) && !world.has::<Sleeping>(prop));
+        world.insert_resource(VisibleCells(Some(CellSet::from_iter([1]))));
+        settle(&mut world);
+        assert!(world.has::<Sleeping>(room) && world.has::<Sleeping>(prop));
+        assert!(!world.has::<Sleeping>(loose));
+        let hits: Vec<Entity> = world
+            .query::<(&Transform, Without<Sleeping>)>()
+            .map(|(e, ..)| e)
+            .collect();
+        assert_eq!(hits, vec![loose]);
+        world.insert_resource(VisibleCells(Some(CellSet::from_iter([1, 3]))));
+        settle(&mut world);
+        assert!(!world.has::<Sleeping>(room) && !world.has::<Sleeping>(prop));
+        world.insert_resource(VisibleCells(Some(CellSet::from_iter([1]))));
+        settle(&mut world);
+        assert!(world.has::<Sleeping>(prop));
+        world.insert_resource(VisibleCells(None));
+        settle(&mut world);
+        assert!(!world.has::<Sleeping>(room) && !world.has::<Sleeping>(prop));
+    }
+
+    #[test]
+    fn sleeping_follows_cell_changes() {
+        let (mut world, room, prop, loose) = sleeping_world();
+        world.insert_resource(VisibleCells(Some(CellSet::from_iter([3]))));
+        settle(&mut world);
+        assert!(!world.has::<Sleeping>(prop));
+        world.insert(room, Cell(5));
+        settle(&mut world);
+        assert!(world.has::<Sleeping>(room) && world.has::<Sleeping>(prop));
+        world.insert(loose, Cell(6));
+        settle(&mut world);
+        assert!(world.has::<Sleeping>(loose));
+        world.remove::<Cell>(loose);
+        settle(&mut world);
+        assert!(!world.has::<Sleeping>(loose));
+        let puff = world.spawn();
+        world.insert(puff, Transform::default());
+        world.insert(puff, Cell(9));
+        settle(&mut world);
+        assert!(world.has::<Sleeping>(puff));
+    }
+
+    #[test]
+    fn sleeping_does_nothing_when_nothing_changed() {
+        let (mut world, _, prop, loose) = sleeping_world();
+        world.insert_resource(VisibleCells(Some(CellSet::from_iter([1]))));
+        settle(&mut world);
+        let generation = world.resource::<TransformTree>().unwrap().generation();
+        world.remove::<Sleeping>(prop);
+        world.insert(loose, Sleeping);
+        world.get_mut::<Transform>(prop).unwrap().position.x = 2.0;
+        settle(&mut world);
+        assert_eq!(world.resource::<TransformTree>().unwrap().generation(), generation);
+        assert!(!world.has::<Sleeping>(prop) && world.has::<Sleeping>(loose));
+        world.insert_resource(VisibleCells(Some(CellSet::from_iter([2]))));
+        settle(&mut world);
+        assert!(world.has::<Sleeping>(prop) && !world.has::<Sleeping>(loose));
     }
 
     #[test]

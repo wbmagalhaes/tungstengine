@@ -406,9 +406,9 @@ fn part_of_body(world: &World, e: Entity) -> bool {
 
 fn solids(world: &World) -> Vec<(Entity, Placed)> {
     world
-        .query::<(&Collider2D, &Transform)>()
-        .filter(|(e, c, _)| !c.sensor && !world.has::<Body2D>(*e) && !part_of_body(world, *e))
-        .map(|(e, c, t)| (e, placed_in_world(world, e, c, t)))
+        .query::<(&Collider2D, &Transform, Without<Body2D>)>()
+        .filter(|(e, c, ..)| !c.sensor && !part_of_body(world, *e))
+        .map(|(e, c, t, ())| (e, placed_in_world(world, e, c, t)))
         .collect()
 }
 
@@ -470,24 +470,25 @@ pub fn physics2d_step(world: &mut World) -> SysResult {
 }
 
 fn interpolate(world: &mut World, alpha: f32, step: f32) {
-    let offsets: Vec<(Entity, Vec3)> = world
-        .query::<(&Body2D, &Transform)>()
-        .map(|(e, b, t)| {
-            let back = b.previous - t.position.truncate();
-            let teleported = back.length() > b.velocity.length() * step * 2.0 + 1e-4;
-            let offset = if teleported {
-                Vec2::ZERO
-            } else {
-                back * (1.0 - alpha)
-            };
-            (e, offset.extend(0.0))
-        })
+    let offset_of = |b: &Body2D, t: &Transform| {
+        let back = b.previous - t.position.truncate();
+        let teleported = back.length() > b.velocity.length() * step * 2.0 + 1e-4;
+        let offset = if teleported {
+            Vec2::ZERO
+        } else {
+            back * (1.0 - alpha)
+        };
+        offset.extend(0.0)
+    };
+    for (_, b, t, current) in world.query_mut::<(&Body2D, &Transform, &mut RenderOffset)>() {
+        current.0 = offset_of(b, t);
+    }
+    let missing: Vec<(Entity, Vec3)> = world
+        .query::<(&Body2D, &Transform, Without<RenderOffset>)>()
+        .map(|(e, b, t, ())| (e, offset_of(b, t)))
         .collect();
-    for (e, offset) in offsets {
-        match world.get_mut::<RenderOffset>(e) {
-            Some(current) => current.0 = offset,
-            None => world.insert(e, RenderOffset(offset)),
-        }
+    for (e, offset) in missing {
+        world.insert(e, RenderOffset(offset));
     }
 }
 

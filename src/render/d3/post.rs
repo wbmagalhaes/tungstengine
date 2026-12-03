@@ -53,11 +53,53 @@ void main() {
 }
 "#;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PostResolution {
+    #[default]
+    Scene,
+    Output,
+}
+
+const RESOLUTION_PRAGMA: &str = "#pragma resolution";
+
+fn split_resolution(source: &str) -> (String, Option<PostResolution>) {
+    let mut found = None;
+    let mut kept = String::with_capacity(source.len());
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix(RESOLUTION_PRAGMA) {
+            let value = rest.trim().trim_start_matches('(').trim_end_matches(')').trim();
+            match value {
+                "scene" => found = Some(PostResolution::Scene),
+                "output" => found = Some(PostResolution::Output),
+                other => log::error!("post shader: unknown resolution `{other}`"),
+            }
+            kept.push('\n');
+            continue;
+        }
+        kept.push_str(line);
+        kept.push('\n');
+    }
+    (kept, found)
+}
+
+pub fn output_split(resolutions: impl IntoIterator<Item = PostResolution>) -> usize {
+    let mut count = 0;
+    for r in resolutions {
+        if r == PostResolution::Output {
+            return count;
+        }
+        count += 1;
+    }
+    count
+}
+
 struct PostEntry {
     fragment: String,
     params: Vec<ParamField>,
     path: String,
     mtime: Option<std::time::SystemTime>,
+    resolution: PostResolution,
 }
 
 fn post_mtime(path: &str) -> Option<std::time::SystemTime> {
@@ -82,6 +124,7 @@ impl PostRegistry {
                 return None;
             }
         };
+        let (source, resolution) = split_resolution(&source);
         let fragment = format!("{POST_PRELUDE}\n{source}{POST_MAIN}");
         let params = reflect_params(&fragment);
         let handle = self.entries.len() as u32;
@@ -90,6 +133,7 @@ impl PostRegistry {
             params,
             mtime: post_mtime(path),
             path: path.to_string(),
+            resolution: resolution.unwrap_or_default(),
         });
         self.by_name.insert(path.to_string(), handle);
         Some(handle)
@@ -104,6 +148,10 @@ impl PostRegistry {
             }
             entry.mtime = mtime;
             if let Ok(source) = crate::assets::read_to_string(&entry.path) {
+                let (source, resolution) = split_resolution(&source);
+                if let Some(resolution) = resolution {
+                    entry.resolution = resolution;
+                }
                 let fragment = format!("{POST_PRELUDE}\n{source}{POST_MAIN}");
                 entry.params = reflect_params(&fragment);
                 entry.fragment = fragment;
@@ -138,6 +186,19 @@ impl PostRegistry {
 
     pub fn has_params(&self, handle: usize) -> bool {
         !self.entries[handle].params.is_empty()
+    }
+
+    pub fn resolution(&self, handle: u32) -> PostResolution {
+        self.entries
+            .get(handle as usize)
+            .map(|e| e.resolution)
+            .unwrap_or_default()
+    }
+
+    pub fn set_resolution(&mut self, handle: u32, resolution: PostResolution) {
+        if let Some(entry) = self.entries.get_mut(handle as usize) {
+            entry.resolution = resolution;
+        }
     }
 }
 
@@ -178,5 +239,48 @@ mod tests {
         let fields = reflect_params(&fragment);
         assert_eq!(fields.len(), 1);
         validate(&fragment, naga::ShaderStage::Fragment);
+    }
+
+    #[test]
+    fn resolution_pragma_is_read_and_stripped() {
+        let src = "#pragma resolution(output)\nvec4 post(vec2 uv) { return texture(scene, uv); }\n";
+        let (kept, found) = split_resolution(src);
+        assert_eq!(found, Some(PostResolution::Output));
+        assert!(!kept.contains("pragma"));
+        assert_eq!(kept.lines().count(), src.lines().count());
+        validate(
+            &format!("{POST_PRELUDE}\n{kept}{POST_MAIN}"),
+            naga::ShaderStage::Fragment,
+        );
+        let (_, found) = split_resolution("  #pragma resolution scene\n");
+        assert_eq!(found, Some(PostResolution::Scene));
+        let (kept, found) = split_resolution("vec4 post(vec2 uv) { return vec4(0.0); }\n");
+        assert_eq!(found, None);
+        assert!(kept.contains("post"));
+    }
+
+    #[test]
+    fn chain_splits_at_the_first_output_pass() {
+        use PostResolution::{Output, Scene};
+        assert_eq!(output_split([]), 0);
+        assert_eq!(output_split([Scene, Scene]), 2);
+        assert_eq!(output_split([Scene, Output, Scene]), 1);
+        assert_eq!(output_split([Output, Scene]), 0);
+    }
+
+    #[test]
+    fn resolution_defaults_to_scene_and_can_be_set() {
+        let mut reg = PostRegistry::default();
+        reg.entries.push(PostEntry {
+            fragment: String::new(),
+            params: Vec::new(),
+            path: "x".into(),
+            mtime: None,
+            resolution: PostResolution::default(),
+        });
+        assert_eq!(reg.resolution(0), PostResolution::Scene);
+        reg.set_resolution(0, PostResolution::Output);
+        assert_eq!(reg.resolution(0), PostResolution::Output);
+        assert_eq!(reg.resolution(9), PostResolution::Scene);
     }
 }

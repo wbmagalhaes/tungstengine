@@ -3,7 +3,7 @@ use std::sync::Arc;
 use glam::{Mat4, Quat, Vec3};
 
 use crate::ecs::prelude::*;
-use crate::render::d3::Renderer;
+use crate::render::d3::{Renderer, Sleeping};
 
 pub struct Joint {
     pub parent: Option<usize>,
@@ -136,7 +136,8 @@ impl Animator {
         let fade = self.fade.clamp(0.0, 1.0);
 
         let joints = &self.skeleton.joints;
-        let mut world: Vec<Mat4> = vec![Mat4::IDENTITY; joints.len()];
+        self.deltas.clear();
+        self.deltas.resize(joints.len(), Mat4::IDENTITY);
         for (i, joint) in joints.iter().enumerate() {
             let (mut tr, mut ro, mut sc) = sample_trs(&clip.joints[i], joint.bind_local, t);
             if let (Some(p), Some(pt)) = (prev, prev_t) {
@@ -146,16 +147,13 @@ impl Animator {
                 sc = psc.lerp(sc, fade);
             }
             let local = Mat4::from_scale_rotation_translation(sc, ro, tr);
-            world[i] = match joint.parent {
-                Some(p) => world[p] * local,
+            self.deltas[i] = match joint.parent {
+                Some(p) => self.deltas[p] * local,
                 None => joint.base,
             };
         }
-        if self.deltas.len() != joints.len() {
-            self.deltas.resize(joints.len(), Mat4::IDENTITY);
-        }
-        for i in 0..joints.len() {
-            self.deltas[i] = world[i] * joints[i].inv_bind_world;
+        for (delta, joint) in self.deltas.iter_mut().zip(joints) {
+            *delta *= joint.inv_bind_world;
         }
     }
 }
@@ -219,14 +217,8 @@ fn sample_quat(keys: &[(f32, Quat)], t: f32) -> Option<Quat> {
 
 pub fn animator_update(world: &mut World) -> SysResult {
     let dt = world.resource::<Time>()?.dt;
-    let ents: Vec<Entity> = world
-        .query::<(&Animator, &Renderer)>()
-        .map(|(e, _, _)| e)
-        .collect();
-    for e in ents {
-        if let Some(a) = world.get_mut::<Animator>(e) {
-            a.advance(dt);
-        }
+    for (_, a, (), ()) in world.query_mut::<(&mut Animator, With<Renderer>, Without<Sleeping>)>() {
+        a.advance(dt);
     }
     Ok(())
 }

@@ -204,7 +204,7 @@ pub fn cutscene_update(world: &mut World) -> SysResult {
     let t = scene.progress();
     if let Some(shot) = &beat.shot {
         let (at, rot, fov) = shot.pose(t);
-        for (_, tr, cam, _) in world.query_mut::<(&mut Transform, &mut Camera, &MainCam)>() {
+        for (_, tr, cam, ()) in world.query_mut::<(&mut Transform, &mut Camera, With<MainCam>)>() {
             tr.position = at;
             tr.rotation = rot;
             cam.fov = fov;

@@ -177,9 +177,9 @@ pub fn push_out(a: Placed, b: Placed) -> Option<Vec3> {
 
 fn solids(world: &World) -> Vec<Placed> {
     world
-        .query::<(&Collider3D, &Transform)>()
-        .filter(|(e, c, _)| !c.sensor && !world.has::<Body3D>(*e))
-        .map(|(_, c, t)| c.placed(t))
+        .query::<(&Collider3D, &Transform, Without<Body3D>)>()
+        .filter(|(_, c, ..)| !c.sensor)
+        .map(|(_, c, t, ())| c.placed(t))
         .collect()
 }
 
@@ -214,24 +214,25 @@ pub fn physics3d_step(world: &mut World) -> SysResult {
 }
 
 fn interpolate(world: &mut World, alpha: f32, step: f32) {
-    let offsets: Vec<(Entity, Vec3)> = world
-        .query::<(&Body3D, &Transform)>()
-        .map(|(e, b, t)| {
-            let back = b.previous - t.position;
-            let teleported = back.length() > b.velocity.length() * step * 2.0 + 1e-4;
-            let offset = if teleported {
-                Vec3::ZERO
-            } else {
-                back * (1.0 - alpha)
-            };
-            (e, offset)
-        })
+    let offset_of = |b: &Body3D, t: &Transform| {
+        let back = b.previous - t.position;
+        let teleported = back.length() > b.velocity.length() * step * 2.0 + 1e-4;
+        let offset = if teleported {
+            Vec3::ZERO
+        } else {
+            back * (1.0 - alpha)
+        };
+        offset
+    };
+    for (_, b, t, current) in world.query_mut::<(&Body3D, &Transform, &mut RenderOffset)>() {
+        current.0 = offset_of(b, t);
+    }
+    let missing: Vec<(Entity, Vec3)> = world
+        .query::<(&Body3D, &Transform, Without<RenderOffset>)>()
+        .map(|(e, b, t, ())| (e, offset_of(b, t)))
         .collect();
-    for (e, offset) in offsets {
-        match world.get_mut::<RenderOffset>(e) {
-            Some(current) => current.0 = offset,
-            None => world.insert(e, RenderOffset(offset)),
-        }
+    for (e, offset) in missing {
+        world.insert(e, RenderOffset(offset));
     }
 }
 
