@@ -288,6 +288,7 @@ impl UI {
         let seen = std::mem::take(&mut self.anims_seen);
         self.anims.retain(|id, _| seen.contains(id));
         self.transitions.retain(|id, _| seen.contains(id));
+        self.states.retain(|id, _| seen.contains(id));
         self.id_counts.clear();
         self.clip_stack.clear();
         self.clip_rounds.clear();
@@ -1000,9 +1001,11 @@ impl UI {
     }
 
     pub fn state_mut<T: Default + 'static>(&mut self, id: impl Hash) -> &mut T {
+        let id = key_hash(id);
+        self.anims_seen.insert(id);
         let slot = self
             .states
-            .entry(key_hash(id))
+            .entry(id)
             .or_insert_with(|| Box::new(T::default()));
         if !slot.is::<T>() {
             *slot = Box::new(T::default());
@@ -2430,6 +2433,23 @@ mod field_tests {
 #[cfg(test)]
 mod scope_tests {
     use super::*;
+
+    #[test]
+    fn widget_state_resets_after_a_frame_without_it() {
+        let mut ui = UI::new();
+        let idle = Pointer::default();
+        ui.begin(800.0, 600.0, 0.016, idle);
+        *ui.state_mut::<u32>("menu") = 7;
+        ui.finish();
+        ui.begin(800.0, 600.0, 0.016, idle);
+        assert_eq!(*ui.state_mut::<u32>("menu"), 7);
+        ui.finish();
+        ui.begin(800.0, 600.0, 0.016, idle);
+        ui.finish();
+        ui.begin(800.0, 600.0, 0.016, idle);
+        assert_eq!(*ui.state_mut::<u32>("menu"), 0);
+        ui.finish();
+    }
 
     #[test]
     fn only_pixel_perfect_games_snap_sprites_to_whole_scales() {

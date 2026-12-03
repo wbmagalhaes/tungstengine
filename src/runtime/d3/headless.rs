@@ -43,6 +43,10 @@ impl Headless {
         );
     }
 
+    pub fn ui(&mut self) -> &mut UI {
+        &mut self.ui
+    }
+
     pub fn frames(&mut self, n: u64) {
         for _ in 0..n {
             self.frame();

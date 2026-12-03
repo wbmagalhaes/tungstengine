@@ -5,8 +5,8 @@ use crate::input::{Binding, Input, InputWorld};
 use crate::localization::Localization;
 use crate::sprites::Sprites;
 use crate::ui::{
-    Button, Checkbox, DropState, Dropdown, Icon, IconButton, Rect, Stepper, Styled, Tabs, Text, UI,
-    Z_TOOLTIP, button,
+    Button, ButtonGroup, Checkbox, DropState, Dropdown, Icon, IconButton, Rect, Stepper, Styled,
+    Tabs, Text, UI, Z_TOOLTIP, button,
 };
 
 const BUTTON_W: f32 = 300.0;
@@ -240,16 +240,6 @@ pub fn fps_limit_index(limit: Option<u32>) -> usize {
     })
 }
 
-pub fn fps_limit_fraction(limit: Option<u32>) -> f32 {
-    fps_limit_index(limit) as f32 / (FPS_LIMITS.len() - 1) as f32
-}
-
-pub fn fps_limit_from_fraction(fraction: f32) -> Option<u32> {
-    let last = FPS_LIMITS.len() - 1;
-    let index = (fraction.clamp(0.0, 1.0) * last as f32).round() as usize;
-    FPS_LIMITS[index.min(last)]
-}
-
 fn slider_row(
     ui: &mut UI,
     card: Rect,
@@ -459,17 +449,23 @@ pub fn draw(
             y += rows(display);
             if let Some(limit) = fps_limit.as_mut() {
                 let name = tr(world, "menus.fps_limit");
-                let shown = limit.map_or_else(|| tr(world, "menus.unlimited"), |f| f.to_string());
-                let mut fraction = fps_limit_fraction(*limit);
-                if slider_row(
-                    ui,
-                    card,
-                    y,
-                    (&name, &shown),
-                    &mut fraction,
-                    ("menu-fps-limit", 0),
-                ) {
-                    *limit = fps_limit_from_fraction(fraction);
+                let unlimited = tr(world, "menus.unlimited");
+                let choices: Vec<String> = FPS_LIMITS
+                    .iter()
+                    .map(|c| c.map_or_else(|| unlimited.clone(), |f| f.to_string()))
+                    .collect();
+                let options: Vec<&str> = choices.iter().map(String::as_str).collect();
+                let mut index = fps_limit_index(*limit);
+                let (t, row_z) = (ui.theme, z + 0.02);
+                ui.label(card.x + 40.0, y, &name, t.label, 18.0, row_z);
+                let row = Rect::new(card.x + 40.0, y + 32.0, card.w - 80.0, 40.0).with_z(row_z);
+                if ui.add(ButtonGroup::new(
+                    row,
+                    &options,
+                    &mut index,
+                    "menu-fps-limit",
+                )) {
+                    *limit = FPS_LIMITS[index];
                     out.fps_limit_changed = true;
                 }
                 y += SLIDER_H;
@@ -663,16 +659,10 @@ mod tests {
     }
 
     #[test]
-    fn fps_limit_steps_cycle_through_the_choices() {
-        let shown: Vec<Option<u32>> = (0..FPS_LIMITS.len())
-            .map(|i| fps_limit_from_fraction(i as f32 / (FPS_LIMITS.len() - 1) as f32))
-            .collect();
-        assert_eq!(shown, FPS_LIMITS);
-        for limit in FPS_LIMITS {
-            assert_eq!(fps_limit_from_fraction(fps_limit_fraction(limit)), limit);
+    fn fps_limit_index_matches_every_choice() {
+        for (i, limit) in FPS_LIMITS.into_iter().enumerate() {
+            assert_eq!(fps_limit_index(limit), i);
         }
-        assert_eq!(fps_limit_fraction(None), 1.0);
-        assert_eq!(fps_limit_fraction(Some(30)), 0.0);
     }
 
     #[test]
@@ -680,26 +670,6 @@ mod tests {
         assert_eq!(FPS_LIMITS[fps_limit_index(Some(20))], Some(30));
         assert_eq!(FPS_LIMITS[fps_limit_index(Some(75))], Some(120));
         assert_eq!(FPS_LIMITS[fps_limit_index(Some(1000))], None);
-    }
-
-    #[test]
-    fn fps_limit_stepper_moves_one_choice_per_click() {
-        let mut ui = UI::new();
-        let row = Rect::new(0.0, 0.0, 380.0, 40.0);
-        let steps = (FPS_LIMITS.len() - 1) as u32;
-        let mut fraction = fps_limit_fraction(Some(60));
-        ui.begin(
-            800.0,
-            600.0,
-            0.016,
-            crate::input::Pointer {
-                pos: (370.0, 20.0),
-                released: true,
-                ..Default::default()
-            },
-        );
-        ui.add(Stepper::new(&mut fraction, steps, row).id("fps"));
-        assert_eq!(fps_limit_from_fraction(fraction), Some(120));
     }
 
     #[test]
