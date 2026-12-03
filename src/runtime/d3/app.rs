@@ -56,6 +56,8 @@ pub struct App {
     pads: Option<PadBackend>,
     cursor_locked: bool,
     pointer_held: bool,
+    held_since: Option<Instant>,
+    last_click: Option<Instant>,
     motion: crate::input::MotionFilter,
     pacer: crate::runtime::pacing::FramePacer,
     #[cfg(target_arch = "wasm32")]
@@ -326,6 +328,9 @@ pub fn tick(world: &mut World, ui: &mut UI, frame_ui: FrameUi, w: f32, h: f32, d
     update_sleeping(world);
 }
 
+const LOCK_CLICK_WINDOW: f32 = 1.0;
+const LOCK_SETTLE: f32 = 0.3;
+
 fn lock_cursor(window: &Window, on: bool) {
     use winit::window::CursorGrabMode;
     #[cfg(target_arch = "wasm32")]
@@ -480,6 +485,8 @@ impl App {
             pads: PadBackend::new(),
             cursor_locked: false,
             pointer_held: false,
+            held_since: None,
+            last_click: None,
             motion: crate::input::MotionFilter::default(),
             pacer: Default::default(),
             #[cfg(target_arch = "wasm32")]
@@ -621,11 +628,13 @@ impl ApplicationHandler for App {
                 self.with_input(|input| input.cursor = (position.x as f32, position.y as f32));
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                if state.is_pressed()
-                    && self.cursor_locked
-                    && let Some(window) = self.window.as_ref()
-                {
-                    lock_cursor(window, true);
+                if state.is_pressed() {
+                    self.last_click = Some(Instant::now());
+                    if self.cursor_locked
+                        && let Some(window) = self.window.as_ref()
+                    {
+                        lock_cursor(window, true);
+                    }
                 }
                 self.with_input(|input| input.set_mouse(button, state.is_pressed()));
             }
@@ -677,18 +686,31 @@ impl ApplicationHandler for App {
                     .and_then(|c| c.cursor_lock.take());
                 if let Some(on) = cursor_lock {
                     self.cursor_locked = on;
-                    if let Some(window) = self.window.as_ref() {
+                    let clicked = self
+                        .last_click
+                        .is_some_and(|t| t.elapsed().as_secs_f32() < LOCK_CLICK_WINDOW);
+                    let now_ok = !on || !cfg!(target_arch = "wasm32") || clicked;
+                    if now_ok && let Some(window) = self.window.as_ref() {
                         lock_cursor(window, on);
                     }
                 }
 
                 let held = pointer_locked();
                 if cfg!(target_arch = "wasm32") {
-                    if self.pointer_held && !held && self.cursor_locked {
+                    if held && !self.pointer_held {
+                        self.held_since = Some(Instant::now());
+                    }
+                    let settled = self
+                        .held_since
+                        .is_some_and(|t| t.elapsed().as_secs_f32() >= LOCK_SETTLE);
+                    if self.pointer_held && !held && self.cursor_locked && settled {
                         if let Ok(c) = self.world.resource_mut::<AppControl>() {
                             c.lock_lost = true;
                         }
                         self.with_input(Input::release_all);
+                    }
+                    if !held {
+                        self.held_since = None;
                     }
                     self.pointer_held = held;
                 }
