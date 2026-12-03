@@ -146,10 +146,13 @@ fn spatial(pool: &[Focusable], from: Rect, (dx, dy): (f32, f32)) -> Option<u64> 
             let cross = span(across(from), across(r));
             let off = ((cx - fx) * dy).abs() + ((cy - fy) * dx).abs();
             let score = gap.max(0.0) + cross * CROSS_WEIGHT + off * CENTER_WEIGHT;
-            Some((id, score))
+            Some((id, score, cross <= 0.0))
         })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(id, _)| id)
+        .fold(None, |best: Option<(u64, f32, bool)>, c| match best {
+            Some(b) if (b.2, -b.1) >= (c.2, -c.1) => Some(b),
+            _ => Some(c),
+        })
+        .map(|(id, _, _)| id)
 }
 
 pub fn start(pool: &[Focusable]) -> Option<u64> {

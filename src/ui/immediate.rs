@@ -192,6 +192,7 @@ pub struct UI {
     last_cursor: (f32, f32),
     pointer_moved: bool,
     pointer_focused: bool,
+    nav_resolved: bool,
     wrap_cache: RefCell<WrapCache>,
     wrap_scratch: Vec<(usize, usize)>,
 }
@@ -357,6 +358,7 @@ impl UI {
     }
 
     fn resolve_nav(&mut self) {
+        self.nav_resolved = true;
         if self.pointer_moved && (self.down || self.clicked) && !self.pointer_focused {
             self.nav_focus = None;
         }
@@ -424,6 +426,10 @@ impl UI {
         self.pointer_used = false;
         self.capture_z = self.block_z;
         self.block_z = 0.0;
+        if !self.nav_resolved {
+            self.resolve_nav();
+        }
+        self.nav_resolved = false;
         self.focusables.clear();
         self.nav_floor_prev = self.nav_floor;
         self.nav_floor = f32::NEG_INFINITY;
