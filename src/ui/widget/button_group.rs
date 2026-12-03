@@ -125,7 +125,11 @@ impl Widget for ButtonGroup<'_> {
             let chosen = k == next;
             let held = f32::from(u8::from(resp.pressed));
             let press = ui.transition((self.id, "press", k), held, PRESS);
-            let glow = if chosen { 0.0 } else { HOVER_TINT * resp.hover() };
+            let glow = if chosen {
+                0.0
+            } else {
+                HOVER_TINT * resp.hover()
+            };
             let tint = glow + PRESS_TINT * press;
             if tint > 0.0 {
                 ui.fill_round(

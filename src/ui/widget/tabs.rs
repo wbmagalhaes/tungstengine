@@ -65,7 +65,6 @@ impl<'a> Tabs<'a> {
     }
 }
 
-
 impl Navigable for Tabs<'_> {
     fn nav_opts(&mut self) -> &mut NavOpts {
         &mut self.nav

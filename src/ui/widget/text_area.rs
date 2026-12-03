@@ -99,7 +99,6 @@ impl Styled for TextArea<'_> {
     }
 }
 
-
 impl Navigable for TextArea<'_> {
     fn nav_opts(&mut self) -> &mut NavOpts {
         &mut self.nav

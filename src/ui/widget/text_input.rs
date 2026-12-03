@@ -41,7 +41,6 @@ impl Styled for TextInput<'_> {
     }
 }
 
-
 impl Navigable for TextInput<'_> {
     fn nav_opts(&mut self) -> &mut NavOpts {
         &mut self.nav

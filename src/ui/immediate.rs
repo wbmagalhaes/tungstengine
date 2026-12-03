@@ -2827,15 +2827,21 @@ mod nav_tests {
         };
         screen(&mut ui, down());
         assert_eq!(focused_row(&ui), Some(2));
-        screen(&mut ui, NavInput {
-            up: true,
-            ..Default::default()
-        });
+        screen(
+            &mut ui,
+            NavInput {
+                up: true,
+                ..Default::default()
+            },
+        );
         assert_eq!(focused_row(&ui), Some(1));
-        screen(&mut ui, NavInput {
-            up: true,
-            ..Default::default()
-        });
+        screen(
+            &mut ui,
+            NavInput {
+                up: true,
+                ..Default::default()
+            },
+        );
         assert_eq!(focused_row(&ui), Some(1));
     }
 

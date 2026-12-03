@@ -1,5 +1,5 @@
-use crate::ui::focus::{NavOpts, Navigable};
 use crate::color::Color;
+use crate::ui::focus::{NavOpts, Navigable};
 use std::hash::Hash;
 
 use crate::animation::Ease;
@@ -61,7 +61,6 @@ pub(crate) fn check_box(ui: &mut UI, bx: Rect, id: impl Hash, checked: bool, edg
         ui.fill_round(mark, color, (radius - inset).max(0.0));
     }
 }
-
 
 impl Navigable for Checkbox<'_> {
     fn nav_opts(&mut self) -> &mut NavOpts {

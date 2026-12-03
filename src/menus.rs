@@ -5,8 +5,8 @@ use crate::input::{Binding, Input, InputWorld};
 use crate::localization::Localization;
 use crate::sprites::Sprites;
 use crate::ui::{
-    Button, ButtonGroup, Checkbox, DropState, Dropdown, Icon, IconButton, Rect, Stepper, Styled,
-    Tabs, Text, UI, Z_TOOLTIP, button,
+    Button, ButtonGroup, Checkbox, DropState, Dropdown, Icon, IconButton, NavOpts, Navigable, Rect,
+    Slider, Styled, Tabs, Text, UI, Z_TOOLTIP,
 };
 
 const BUTTON_W: f32 = 300.0;
@@ -246,15 +246,30 @@ fn slider_row(
     y: f32,
     (name, value_text): (&str, &str),
     value: &mut f32,
-    id: (&str, usize),
+    (id, nav): ((&str, usize), NavOpts),
 ) -> bool {
     let (t, z) = (ui.theme, card.z + 0.01);
     ui.label(card.x + 40.0, y, name, t.label, 18.0, z);
     let tw = ui.text_width(18.0, value_text);
     ui.label(card.x + card.w - 40.0 - tw, y, value_text, t.value, 18.0, z);
     let row = Rect::new(card.x + 40.0, y + 32.0, card.w - 80.0, 40.0).with_z(z);
-    ui.add(Stepper::new(value, SLIDER_STEPS, row).id(id))
-        .changed()
+    let slider = Slider::new(value, row, id)
+        .step(1.0 / SLIDER_STEPS as f32)
+        .nav(nav);
+    ui.add(slider).changed()
+}
+
+fn menu_button(ui: &mut UI, r: Rect, label: &str, id: &str, nav: NavOpts) -> bool {
+    let b = Button::new(r, label).id((id, label)).z(r.z).nav(nav);
+    ui.add(b).clicked()
+}
+
+fn last() -> NavOpts {
+    NavOpts::default().nav_order(1)
+}
+
+fn first() -> NavOpts {
+    NavOpts::default().start_focus(true)
 }
 
 fn tr(world: &World, key: &str) -> String {
@@ -284,6 +299,14 @@ pub fn draw(
     };
     if !menu.open {
         return out;
+    }
+    let capturing = menu.capturing.is_some();
+    let escape = world
+        .resource::<Input>()
+        .is_ok_and(|i| i.key_struck(winit::keyboard::KeyCode::Escape));
+    let back = ui.nav().back && !escape && !capturing;
+    if capturing {
+        ui.freeze_nav();
     }
     let (page, style) = (menu.page, menu.style.clone());
     let extras = menu.extras.clone();
@@ -356,44 +379,30 @@ pub fn draw(
     match page {
         Page::Main => {
             let mut y = card.y + 84.0;
-            if button(ui, slot(y), &tr(world, "menus.resume"), true, "menu-resume") {
+            let resume = tr(world, "menus.resume");
+            if menu_button(ui, slot(y), &resume, "menu-resume", first()) {
                 close = true;
             }
             y += 66.0;
-            if button(
-                ui,
-                slot(y),
-                &tr(world, "menus.settings"),
-                true,
-                "menu-settings",
-            ) {
+            let settings = tr(world, "menus.settings");
+            if menu_button(ui, slot(y), &settings, "menu-settings", NavOpts::default()) {
                 next = Some(Page::Settings);
             }
             y += 66.0;
-            if button(
-                ui,
-                slot(y),
-                &tr(world, "menus.controls"),
-                true,
-                "menu-controls",
-            ) {
+            let controls = tr(world, "menus.controls");
+            if menu_button(ui, slot(y), &controls, "menu-controls", NavOpts::default()) {
                 next = Some(Page::Controls);
             }
             for (i, key) in extras.iter().enumerate() {
                 y += 66.0;
-                if button(
-                    ui,
-                    slot(y),
-                    &tr(world, key),
-                    true,
-                    &format!("menu-extra-{i}"),
-                ) {
+                let id = format!("menu-extra-{i}");
+                if menu_button(ui, slot(y), &tr(world, key), &id, NavOpts::default()) {
                     out.extra = Some(i);
                 }
             }
             y += 66.0;
             if cfg!(not(target_arch = "wasm32"))
-                && button(ui, slot(y), &tr(world, "menus.quit"), true, "menu-quit")
+                && menu_button(ui, slot(y), &tr(world, "menus.quit"), "menu-quit", last())
             {
                 out.quit = true;
             }
@@ -408,8 +417,9 @@ pub fn draw(
                     &mut volume.bgm
                 };
                 let pct = format!("{:.0}%", *value * 100.0);
+                let nav = if k == 0 { first() } else { NavOpts::default() };
                 out.settings_changed |=
-                    slider_row(ui, card, y, (name, &pct), value, ("menu-volume", k));
+                    slider_row(ui, card, y, (name, &pct), value, (("menu-volume", k), nav));
             }
             let mut y = card.y + 272.0;
             if let Some(s) = sensitivity.as_mut() {
@@ -422,7 +432,7 @@ pub fn draw(
                     card.y + 90.0 + 2.0 * SLIDER_H,
                     (&name, &shown),
                     &mut fraction,
-                    ("menu-sensitivity", 0),
+                    (("menu-sensitivity", 0), NavOpts::default()),
                 ) {
                     *s = sensitivity_from_fraction(fraction);
                     out.sensitivity_changed = true;
@@ -480,13 +490,8 @@ pub fn draw(
                     )
                     .changed();
             }
-            if button(
-                ui,
-                slot(card.y + card.h - 74.0),
-                &tr(world, "menus.back"),
-                true,
-                "menu-back",
-            ) {
+            let back = tr(world, "menus.back");
+            if menu_button(ui, slot(card.y + card.h - 74.0), &back, "menu-back", last()) {
                 next = Some(Page::Main);
             }
         }
@@ -516,6 +521,8 @@ pub fn draw(
         }
         if close {
             m.close();
+        } else if back && next.is_none() {
+            m.toggle();
         }
     }
     out
@@ -555,29 +562,22 @@ fn controls(
             &bound
         };
         let r = Rect::new(card.x + card.w - 260.0, y, 220.0, ROW_H - 6.0).with_z(z + 0.02);
-        if button(ui, r, text, true, &format!("menu-bind-{i}")) {
+        let nav = if i == 0 { first() } else { NavOpts::default() };
+        if menu_button(ui, r, text, &format!("menu-bind-{i}"), nav) {
             clicked = Some(name.clone());
         }
     }
     let foot = card.y + card.h - 136.0;
     let bx = card.x + (card.w - BUTTON_W) / 2.0;
-    if button(
-        ui,
-        Rect::new(bx, foot, BUTTON_W, BUTTON_H).with_z(z + 0.02),
-        &tr(world, "menus.reset"),
-        true,
-        "menu-reset",
-    ) {
+    let reset = tr(world, "menus.reset");
+    let reset_rect = Rect::new(bx, foot, BUTTON_W, BUTTON_H).with_z(z + 0.02);
+    if menu_button(ui, reset_rect, &reset, "menu-reset", NavOpts::default()) {
         world.input_mut().actions.reset_all();
         persist(world);
     }
-    if button(
-        ui,
-        Rect::new(bx, foot + 66.0, BUTTON_W, BUTTON_H).with_z(z + 0.02),
-        &tr(world, "menus.back"),
-        true,
-        "menu-back",
-    ) {
+    let back = tr(world, "menus.back");
+    let back_rect = Rect::new(bx, foot + 66.0, BUTTON_W, BUTTON_H).with_z(z + 0.02);
+    if menu_button(ui, back_rect, &back, "menu-back", last()) {
         *next = Some(Page::Main);
     }
     if let (Some(name), Ok(m)) = (clicked, world.resource_mut::<GameMenu>()) {
@@ -621,6 +621,7 @@ fn persist(world: &World) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::NavInput;
     use winit::keyboard::KeyCode;
 
     #[test]
@@ -670,6 +671,44 @@ mod tests {
         assert_eq!(FPS_LIMITS[fps_limit_index(Some(20))], Some(30));
         assert_eq!(FPS_LIMITS[fps_limit_index(Some(75))], Some(120));
         assert_eq!(FPS_LIMITS[fps_limit_index(Some(1000))], None);
+    }
+
+    fn menu_frame(world: &mut World, ui: &mut UI, volume: &mut Volume, nav: NavInput) {
+        ui.begin(1280.0, 720.0, 0.016, crate::input::Pointer::default());
+        ui.set_nav(nav);
+        draw(world, ui, volume, &mut false);
+        ui.finish();
+    }
+
+    #[test]
+    fn pad_and_keys_walk_the_menu_adjust_a_slider_and_back_out() {
+        let mut world = World::new();
+        world.insert_resource(Input::default());
+        let mut menu = GameMenu::default();
+        menu.toggle();
+        world.insert_resource(menu);
+        let mut ui = UI::new();
+        let mut volume = Volume { sfx: 0.5, bgm: 0.5 };
+        let nav = |f: fn(&mut NavInput)| {
+            let mut n = NavInput::default();
+            f(&mut n);
+            n
+        };
+        menu_frame(&mut world, &mut ui, &mut volume, nav(|n| n.down = true));
+        menu_frame(&mut world, &mut ui, &mut volume, nav(|n| n.down = true));
+        menu_frame(&mut world, &mut ui, &mut volume, nav(|n| n.confirm = true));
+        let page = |w: &World| w.resource::<GameMenu>().unwrap().page;
+        assert!(page(&world) == Page::Settings);
+        menu_frame(&mut world, &mut ui, &mut volume, NavInput::default());
+        menu_frame(&mut world, &mut ui, &mut volume, nav(|n| n.right = true));
+        assert!((volume.sfx - 0.6).abs() < 1e-4);
+        menu_frame(&mut world, &mut ui, &mut volume, nav(|n| n.down = true));
+        menu_frame(&mut world, &mut ui, &mut volume, nav(|n| n.left = true));
+        assert!((volume.bgm - 0.4).abs() < 1e-4);
+        menu_frame(&mut world, &mut ui, &mut volume, nav(|n| n.back = true));
+        assert!(page(&world) == Page::Main);
+        menu_frame(&mut world, &mut ui, &mut volume, nav(|n| n.back = true));
+        assert!(!world.resource::<GameMenu>().unwrap().is_open());
     }
 
     #[test]

@@ -45,7 +45,6 @@ impl<'a> Stepper<'a> {
     }
 }
 
-
 impl Navigable for Stepper<'_> {
     fn nav_opts(&mut self) -> &mut NavOpts {
         &mut self.nav

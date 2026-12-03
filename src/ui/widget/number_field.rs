@@ -55,7 +55,6 @@ impl<'a> NumberField<'a> {
     }
 }
 
-
 impl Navigable for NumberField<'_> {
     fn nav_opts(&mut self) -> &mut NavOpts {
         &mut self.nav

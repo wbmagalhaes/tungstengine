@@ -1,6 +1,6 @@
-use crate::ui::focus::{NavOpts, Navigable};
 use crate::animation::Ease;
 use crate::ui::animation::Anim;
+use crate::ui::focus::{NavOpts, Navigable};
 use crate::ui::style::Styled;
 use crate::ui::style::Transition;
 use crate::ui::widget::Group;
@@ -322,7 +322,6 @@ impl<'a> Dropdown<'a> {
     }
 }
 
-
 impl Navigable for Dropdown<'_> {
     fn nav_opts(&mut self) -> &mut NavOpts {
         &mut self.nav
@@ -439,7 +438,6 @@ impl<'a> MultiSelect<'a> {
         self
     }
 }
-
 
 impl Navigable for MultiSelect<'_> {
     fn nav_opts(&mut self) -> &mut NavOpts {

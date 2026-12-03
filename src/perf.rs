@@ -99,6 +99,7 @@ struct Panel {
 pub struct PerfOverlay {
     pub visible: bool,
     pub style: PerfStyle,
+    pub hint: Option<String>,
     lines: Vec<PerfLine>,
     fps: f32,
     worst_ms: f32,
@@ -118,6 +119,7 @@ impl Default for PerfOverlay {
         PerfOverlay {
             visible: true,
             style: PerfStyle::default(),
+            hint: None,
             lines: Vec::new(),
             fps: 0.0,
             worst_ms: 0.0,
@@ -284,6 +286,7 @@ pub fn draw(world: &World, ui: &mut UI) {
         .stats
         .iter()
         .chain(std::iter::once(&panel.title))
+        .chain(p.hint.as_ref())
         .map(|t| ui.text_width(s.size, t))
         .fold(grid_w.max(HISTORY as f32), f32::max);
     let x = s.pad;
@@ -294,7 +297,12 @@ pub fn draw(world: &World, ui: &mut UI) {
         + 6.0
         + s.graph_height
         + 8.0
-        + panel.stats.len() as f32 * s.line;
+        + panel.stats.len() as f32 * s.line
+        + if p.hint.is_some() {
+            s.small_line + 4.0
+        } else {
+            0.0
+        };
     ui.fill(
         Rect::new(x - 8.0, y - 6.0, width + 16.0, height + 10.0).with_z(s.z),
         s.background,
@@ -339,6 +347,10 @@ pub fn draw(world: &World, ui: &mut UI) {
 
     for (i, text) in panel.stats.iter().enumerate() {
         ui.label(x, y + i as f32 * s.line, text, s.text, s.size, text_z);
+    }
+    if let Some(hint) = &p.hint {
+        let y = y + panel.stats.len() as f32 * s.line + 4.0;
+        ui.label(x, y, hint, s.dim, s.small, text_z);
     }
 }
 

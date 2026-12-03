@@ -103,7 +103,6 @@ impl Stateful for Button<'_> {
     }
 }
 
-
 impl Navigable for Button<'_> {
     fn nav_opts(&mut self) -> &mut NavOpts {
         &mut self.nav

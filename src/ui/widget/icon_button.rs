@@ -46,7 +46,6 @@ impl IconButton {
     }
 }
 
-
 impl Navigable for IconButton {
     fn nav_opts(&mut self) -> &mut NavOpts {
         &mut self.nav

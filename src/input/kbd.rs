@@ -74,8 +74,7 @@ impl Input {
             }
         }
         for (i, (key, button, axis, dir)) in NAV_DIRS.into_iter().enumerate() {
-            let held =
-                self.key_held(key) || self.pad_held(button) || self.pad_tilted(axis, dir);
+            let held = self.key_held(key) || self.pad_held(button) || self.pad_tilted(axis, dir);
             let (time, fire) = match (held, self.nav_held[i]) {
                 (false, _) => (None, false),
                 (true, None) => (Some(0.0), false),

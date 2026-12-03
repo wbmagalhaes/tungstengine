@@ -49,7 +49,6 @@ impl<'a> Switch<'a> {
     }
 }
 
-
 impl Navigable for Switch<'_> {
     fn nav_opts(&mut self) -> &mut NavOpts {
         &mut self.nav
