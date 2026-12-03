@@ -18,7 +18,7 @@ pub use shader::{MATERIAL_FLOATS, ParamSpec, SKY_DEPTH, ShaderRegistry};
 pub use transition::{Transition, TransitionDef, TransitionMask, TransitionView};
 pub use view::{
     CELL_VEC4S, CameraView, Cell, CellParams, CursorRay, Lighting, MeshRegistry, OverlayHook, RenderItem, RenderStats,
-    MAX_CELLS, ParamCell, Scene, SceneOverride, SizeCull, Vertex, VisibleCells, propagate_transforms,
+    MAX_CELLS, ParamCell, Scene, SceneOverride, SizeCull, Vertex, ViewAspect, VisibleCells, propagate_transforms,
 };
 
 pub mod prelude {

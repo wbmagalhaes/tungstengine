@@ -114,7 +114,11 @@ fn for_each_slot(
     }
 }
 
-const CULL_ASPECT: f32 = 2.5;
+fn set_aspect(world: &mut World, width: u32, height: u32) {
+    if width > 0 && height > 0 {
+        world.insert_resource(crate::render::d3::ViewAspect(width as f32 / height as f32));
+    }
+}
 
 pub fn gather_scene(world: &World) -> Scene {
     let camera = main_camera(world)
@@ -131,7 +135,9 @@ pub fn gather_scene(world: &World) -> Scene {
         camera.fov,
         camera.near,
         camera.far,
-        CULL_ASPECT,
+        world
+            .resource::<crate::render::d3::ViewAspect>()
+            .map_or(16.0 / 9.0, |a| a.0),
     );
     let meshes = world.resource::<MeshRegistry>().ok();
     let size_cull = world
@@ -150,9 +156,8 @@ pub fn gather_scene(world: &World) -> Scene {
         }
         let cell = crate::render::d3::view::param_cell_of(world, e);
         for_each_slot(world, e, g, r, |model, s| {
-            if !r.cast_shadows
-                && let Some((center, radius)) = meshes.and_then(|m| m.bounds(s.mesh))
-            {
+            let mut visible = true;
+            if let Some((center, radius)) = meshes.and_then(|m| m.bounds(s.mesh)) {
                 let scale = model
                     .x_axis
                     .truncate()
@@ -160,12 +165,11 @@ pub fn gather_scene(world: &World) -> Scene {
                     .max(model.y_axis.truncate().length())
                     .max(model.z_axis.truncate().length());
                 let center = model.transform_point3(center);
-                if !frustum.sees(center, radius * scale) {
-                    return;
-                }
-                if size_cull.is_some_and(|c| !c.keeps(eye, center, radius * scale)) {
-                    return;
-                }
+                visible = frustum.sees(center, radius * scale)
+                    && !size_cull.is_some_and(|c| !c.keeps(eye, center, radius * scale));
+            }
+            if !visible && !r.cast_shadows {
+                return;
             }
             items.push(RenderItem {
                 mesh: s.mesh,
@@ -184,6 +188,7 @@ pub fn gather_scene(world: &World) -> Scene {
                 cast_shadows: r.cast_shadows,
                 outline_occlude: r.outline_occlude,
                 cell,
+                visible,
             });
         });
     }
@@ -223,6 +228,7 @@ pub fn gather_scene(world: &World) -> Scene {
                     cast_shadows: false,
                     outline_occlude: true,
                     cell,
+                    visible: true,
                 });
             });
         }
@@ -413,6 +419,7 @@ impl App {
         if let Some(window) = self.window.as_ref() {
             let size = window.inner_size();
             gfx.resize(size.width, size.height);
+            set_aspect(&mut self.world, size.width, size.height);
         }
         self.gfx = Some(gfx);
         self.last = Instant::now();
@@ -493,6 +500,7 @@ impl ApplicationHandler for App {
                 if let Some(gfx) = self.gfx.as_mut() {
                     gfx.resize(size.width, size.height);
                 }
+                set_aspect(&mut self.world, size.width, size.height);
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.with_input(|input| input.cursor = (position.x as f32, position.y as f32));

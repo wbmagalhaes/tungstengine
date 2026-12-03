@@ -617,6 +617,7 @@ fn item(mesh: Mesh, model: Mat4, color: Color, shader: Shader, layer: DepthLayer
         cast_shadows: false,
         outline_occlude: true,
         cell: 0,
+        visible: true,
     }
 }
 

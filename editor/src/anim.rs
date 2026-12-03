@@ -393,6 +393,7 @@ fn items_of(world: &World, root: Entity) -> Vec<RenderItem> {
                 cast_shadows: r.cast_shadows,
                 outline_occlude: r.outline_occlude,
                 cell: 0,
+                visible: true,
             });
         }
     }

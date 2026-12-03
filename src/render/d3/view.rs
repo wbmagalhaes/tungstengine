@@ -122,6 +122,7 @@ pub struct RenderItem {
     pub cast_shadows: bool,
     pub outline_occlude: bool,
     pub cell: u32,
+    pub visible: bool,
 }
 
 pub struct CameraView {
@@ -688,6 +689,15 @@ pub fn param_cell_of(world: &World, e: Entity) -> u32 {
         .map(|c| c.0)
         .or_else(|| cell_of(world, e).map(|c| c.0));
     CellParams::row(cell)
+}
+
+#[derive(Resource, Clone, Copy)]
+pub struct ViewAspect(pub f32);
+
+impl Default for ViewAspect {
+    fn default() -> Self {
+        ViewAspect(16.0 / 9.0)
+    }
 }
 
 #[derive(Resource, Default, Clone)]

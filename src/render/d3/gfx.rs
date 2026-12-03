@@ -175,7 +175,8 @@ struct LightUniform {
     screen: [f32; 4],
 }
 
-type DrawKey = (usize, usize, usize, usize, usize, usize, usize, usize);
+type DrawKey = (usize, usize, usize, usize, usize, usize, usize, usize, bool);
+
 struct SceneDraw {
     blend: usize,
     prog: usize,
@@ -185,6 +186,7 @@ struct SceneDraw {
     pid: usize,
     cast: usize,
     occlude: usize,
+    shown: bool,
     buffer: wgpu::Buffer,
     count: u32,
 }
@@ -637,6 +639,7 @@ fn group_items(
                 param_id,
                 item.cast_shadows as usize,
                 item.outline_occlude as usize,
+                item.visible,
             ))
             .or_default()
             .push(Instance {
@@ -1947,7 +1950,7 @@ impl Gfx {
         let mut scene_draws: Vec<SceneDraw> = groups
             .iter()
             .map(
-                |(&(blend, prog, mesh, face, layer, pid, cast, occlude), insts)| {
+                |(&(blend, prog, mesh, face, layer, pid, cast, occlude, shown), insts)| {
                     let buf = self.pooled_instances(bytemuck::cast_slice(insts));
                     SceneDraw {
                         blend,
@@ -1958,6 +1961,7 @@ impl Gfx {
                         pid,
                         cast,
                         occlude,
+                        shown,
                         buffer: buf,
                         count: insts.len() as u32,
                     }
@@ -2104,11 +2108,15 @@ impl Gfx {
             pid,
             occlude,
             blend,
+            shown,
             buffer: inst,
             count,
             ..
         } in scene_draws
         {
+            if !shown {
+                continue;
+            }
             let program = &self.programs[*prog];
             let mesh = &self.meshes[*mesh_idx];
             pass.set_pipeline(program.pipeline(*layer, *face, *occlude != 0, *blend));
@@ -2356,10 +2364,11 @@ impl Gfx {
         let (param_bgs, scene_draws) = self.prepare_draws(scene);
 
         self.last_stats = view::RenderStats {
-            draw_calls: scene_draws.len() as u32,
-            instances: scene_draws.iter().map(|d| d.count).sum(),
+            draw_calls: scene_draws.iter().filter(|d| d.shown).count() as u32,
+            instances: scene_draws.iter().filter(|d| d.shown).map(|d| d.count).sum(),
             triangles: scene_draws
                 .iter()
+                .filter(|d| d.shown)
                 .map(|d| self.meshes[d.mesh].count / 3 * d.count)
                 .sum(),
             vram_bytes: self.vram_bytes,
@@ -2568,11 +2577,15 @@ impl Gfx {
                 pid,
                 occlude,
                 blend,
+                shown,
                 buffer: inst,
                 count,
                 ..
             } in &scene_draws
             {
+                if !shown {
+                    continue;
+                }
                 let program = &self.programs[*prog];
                 let mesh = &self.meshes[*mesh_idx];
                 pass.set_pipeline(program.pipeline(*layer, *face, *occlude != 0, *blend));
@@ -2920,6 +2933,7 @@ mod tests {
             cast_shadows: true,
             outline_occlude: false,
             cell,
+            visible: true,
         }
     }
 
