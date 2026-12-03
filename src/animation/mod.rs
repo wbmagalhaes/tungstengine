@@ -20,7 +20,9 @@ pub use ease::{Ease, Lerp, Tween};
 pub use frames::frame_at;
 #[cfg(feature = "3d")]
 pub use skeletal::{Animator, Clip, Joint, JointAnim, Skeleton, animator_update};
-pub use tunable::{Binding, DurationRef, PREVIEW_KEY, Param, Tunable, Tunables, tunables_hot_reload};
+pub use tunable::{
+    Binding, DurationRef, PREVIEW_KEY, Param, Tunable, Tunables, tunables_hot_reload,
+};
 #[cfg(feature = "3d")]
 pub use tween::{Animation, OnFinish, animate};
 

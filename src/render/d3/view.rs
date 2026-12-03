@@ -157,16 +157,19 @@ impl TransformTree {
     }
 
     fn placed_cells(&self) -> impl Iterator<Item = (Entity, u32)> + '_ {
-        self.cells.iter().enumerate().filter_map(|(id, slot)| match *slot {
-            Some((generation, cell)) if cell != u32::MAX => Some((
-                Entity {
-                    id: id as u32,
-                    generation,
-                },
-                cell,
-            )),
-            _ => None,
-        })
+        self.cells
+            .iter()
+            .enumerate()
+            .filter_map(|(id, slot)| match *slot {
+                Some((generation, cell)) if cell != u32::MAX => Some((
+                    Entity {
+                        id: id as u32,
+                        generation,
+                    },
+                    cell,
+                )),
+                _ => None,
+            })
     }
 
     fn set_cell(&mut self, e: Entity, cell: u32) {
@@ -2003,11 +2006,17 @@ mod tests {
         world.get_mut::<GlobalTransform>(root).unwrap().0 =
             Mat4::from_translation(Vec3::new(7.0, 0.0, 0.0));
         propagate_transforms(&mut world);
-        assert_eq!(world.get::<GlobalTransform>(child).unwrap().position().x, 9.0);
+        assert_eq!(
+            world.get::<GlobalTransform>(child).unwrap().position().x,
+            9.0
+        );
         world.remove::<Baked>(root);
         world.get_mut::<Transform>(root).unwrap().position.x = 0.0;
         propagate_transforms(&mut world);
-        assert_eq!(world.get::<GlobalTransform>(root).unwrap().position().x, 0.0);
+        assert_eq!(
+            world.get::<GlobalTransform>(root).unwrap().position().x,
+            0.0
+        );
         assert!(world.has::<Baked>(root));
     }
 
@@ -2021,12 +2030,18 @@ mod tests {
         world.insert(late, Transform::from_pos(Vec3::new(2.0, 0.0, 0.0)));
         crate::ecs::set_parent(&mut world, late, root);
         propagate_transforms(&mut world);
-        assert_eq!(world.get::<GlobalTransform>(late).unwrap().position().x, 3.0);
+        assert_eq!(
+            world.get::<GlobalTransform>(late).unwrap().position().x,
+            3.0
+        );
         world.despawn(root);
         let other = world.spawn();
         world.insert(other, Transform::from_pos(Vec3::new(5.0, 0.0, 0.0)));
         propagate_transforms(&mut world);
-        assert_eq!(world.get::<GlobalTransform>(other).unwrap().position().x, 5.0);
+        assert_eq!(
+            world.get::<GlobalTransform>(other).unwrap().position().x,
+            5.0
+        );
     }
 
     #[test]
@@ -2104,14 +2119,26 @@ mod tests {
         assert_eq!(tree.resolved(puff), Some(Some(7)));
         assert_eq!(tree.resolved(rock), Some(None));
         assert_eq!(tree.resolved(prop), Some(Some(2)));
-        assert_eq!(world.get::<GlobalTransform>(puff).unwrap().position().x, 4.0);
-        assert_eq!(world.get::<GlobalTransform>(prop).unwrap().position().x, 2.0);
+        assert_eq!(
+            world.get::<GlobalTransform>(puff).unwrap().position().x,
+            4.0
+        );
+        assert_eq!(
+            world.get::<GlobalTransform>(prop).unwrap().position().x,
+            2.0
+        );
         assert!(world.has::<Baked>(rock));
         world.get_mut::<Transform>(rock).unwrap().position.x = 9.0;
         world.get_mut::<Transform>(puff).unwrap().position.x = 5.0;
         propagate_transforms(&mut world);
-        assert_eq!(world.get::<GlobalTransform>(rock).unwrap().position().x, 6.0);
-        assert_eq!(world.get::<GlobalTransform>(puff).unwrap().position().x, 5.0);
+        assert_eq!(
+            world.get::<GlobalTransform>(rock).unwrap().position().x,
+            6.0
+        );
+        assert_eq!(
+            world.get::<GlobalTransform>(puff).unwrap().position().x,
+            5.0
+        );
         world.despawn(puff);
         propagate_transforms(&mut world);
         let tree = world.resource::<TransformTree>().unwrap();
@@ -2122,8 +2149,14 @@ mod tests {
         crate::ecs::set_parent(&mut world, late, rock);
         propagate_transforms(&mut world);
         assert!(world.resource::<TransformTree>().unwrap().stamp != stamp);
-        assert_eq!(world.get::<GlobalTransform>(late).unwrap().position().x, 9.0);
-        assert_eq!(world.get::<GlobalTransform>(rock).unwrap().position().x, 6.0);
+        assert_eq!(
+            world.get::<GlobalTransform>(late).unwrap().position().x,
+            9.0
+        );
+        assert_eq!(
+            world.get::<GlobalTransform>(rock).unwrap().position().x,
+            6.0
+        );
     }
 
     fn sleeping_world() -> (World, Entity, Entity, Entity) {
@@ -2202,7 +2235,10 @@ mod tests {
         world.insert(loose, Sleeping);
         world.get_mut::<Transform>(prop).unwrap().position.x = 2.0;
         settle(&mut world);
-        assert_eq!(world.resource::<TransformTree>().unwrap().generation(), generation);
+        assert_eq!(
+            world.resource::<TransformTree>().unwrap().generation(),
+            generation
+        );
         assert!(!world.has::<Sleeping>(prop) && world.has::<Sleeping>(loose));
         world.insert_resource(VisibleCells(Some(CellSet::from_iter([2]))));
         settle(&mut world);

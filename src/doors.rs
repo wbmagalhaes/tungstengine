@@ -190,7 +190,10 @@ pub fn drive(world: &mut World, dt: f32, seconds: f32, curve: &Curve) -> Vec<Doo
     for (e, d) in world.query_mut::<&mut ProximityDoor>().with::<Occupied>() {
         advance((e, d), true, rate, curve, &mut events, &mut live);
     }
-    for (e, d) in world.query_mut::<&mut ProximityDoor>().without::<Occupied>() {
+    for (e, d) in world
+        .query_mut::<&mut ProximityDoor>()
+        .without::<Occupied>()
+    {
         advance((e, d), false, rate, curve, &mut events, &mut live);
     }
     if live.is_empty() {

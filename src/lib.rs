@@ -7,10 +7,10 @@ pub mod assets;
 pub mod audio;
 pub mod clipboard;
 pub mod color;
-#[cfg(feature = "3d")]
-pub mod doors;
 #[cfg(feature = "dialog")]
 pub mod dialog;
+#[cfg(feature = "3d")]
+pub mod doors;
 pub mod ecs;
 pub mod fixed_step;
 pub mod flags;

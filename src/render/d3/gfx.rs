@@ -2969,10 +2969,14 @@ impl Gfx {
             if split < active.len() {
                 self.ensure_output_targets();
                 let (w, h) = self.window_size();
-                let out_globals = [w as f32, h as f32, scene.time, 0.0, cam.near, cam.far, 0.0, 0.0];
-                self.gpu
-                    .queue
-                    .write_buffer(&self.out_globals, 0, bytemuck::cast_slice(&out_globals));
+                let out_globals = [
+                    w as f32, h as f32, scene.time, 0.0, cam.near, cam.far, 0.0, 0.0,
+                ];
+                self.gpu.queue.write_buffer(
+                    &self.out_globals,
+                    0,
+                    bytemuck::cast_slice(&out_globals),
+                );
             }
 
             let post_pass = |encoder: &mut wgpu::CommandEncoder,

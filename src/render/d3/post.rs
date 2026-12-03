@@ -68,7 +68,11 @@ fn split_resolution(source: &str) -> (String, Option<PostResolution>) {
     for line in source.lines() {
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix(RESOLUTION_PRAGMA) {
-            let value = rest.trim().trim_start_matches('(').trim_end_matches(')').trim();
+            let value = rest
+                .trim()
+                .trim_start_matches('(')
+                .trim_end_matches(')')
+                .trim();
             match value {
                 "scene" => found = Some(PostResolution::Scene),
                 "output" => found = Some(PostResolution::Output),

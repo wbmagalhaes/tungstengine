@@ -39,10 +39,10 @@ pub use tooltip::{Tip, TipAt, TipPart, Z_TOOLTIP};
 pub use widget::{
     Accordion, AccordionState, Backdrop, Badge, Button, Checkbox, Chip, ColorList, ColorPicker,
     Delivery, Divider, DropState, Dropdown, Frame, Group, Icon, IconButton, KeybindInput,
-    MultiSelect, Panel, ProgressBar, RadioGroup, Response, RichChar, RichText, ScrollAxis,
-    NumberEdit, NumberField, ScrollView, Slider, Slot, Spinner, Stepper, Switch, Tabs, TagList, Text, TextArea, TextInput,
-    Widget, button, button_outlined, hold_button, parse_rich, repeat_button, slot_ghost, slot_pick,
-    typed_count, typing_time,
+    MultiSelect, NumberEdit, NumberField, Panel, ProgressBar, RadioGroup, Response, RichChar,
+    RichText, ScrollAxis, ScrollView, Slider, Slot, Spinner, Stepper, Switch, Tabs, TagList, Text,
+    TextArea, TextInput, Widget, button, button_outlined, hold_button, parse_rich, repeat_button,
+    slot_ghost, slot_pick, typed_count, typing_time,
 };
 pub use widget::{
     ContextMenu, ContextState, CurveEdit, CurveEditor, Dialog, DialogEvent, DirRow, DirTree,
