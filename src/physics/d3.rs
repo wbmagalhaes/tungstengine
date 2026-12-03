@@ -237,12 +237,11 @@ fn interpolate(world: &mut World, alpha: f32, step: f32) {
     let offset_of = |b: &Body3D, t: &Transform| {
         let back = b.previous - t.position;
         let teleported = back.length() > b.velocity.length() * step * 2.0 + 1e-4;
-        let offset = if teleported {
+         if teleported {
             Vec3::ZERO
         } else {
             back * (1.0 - alpha)
-        };
-        offset
+        }
     };
     for (_, b, t, current) in world.query_mut::<(&Body3D, &Transform, &mut RenderOffset)>() {
         current.0 = offset_of(b, t);
