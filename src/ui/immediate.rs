@@ -2917,4 +2917,82 @@ mod nav_tests {
         assert!(field(&mut ui, &mut value, NavInput::default(), enter).submitted);
         assert!(!ui.has_focus());
     }
+
+    fn focus_then<R>(ui: &mut UI, nav: NavInput, mut draw: impl FnMut(&mut UI) -> R) -> R {
+        let far = (790.0, 590.0);
+        begin(ui, far, down());
+        draw(ui);
+        ui.finish();
+        begin(ui, far, nav);
+        let out = draw(ui);
+        ui.finish();
+        out
+    }
+
+    #[test]
+    fn focused_slider_and_stepper_step_with_left_and_right() {
+        use crate::ui::widget::{Slider, Stepper};
+        let mut ui = UI::new();
+        let mut v = 0.5;
+        let right = NavInput {
+            right: true,
+            ..Default::default()
+        };
+        let r = Rect::new(10.0, 10.0, 200.0, 30.0);
+        focus_then(&mut ui, right, |ui| {
+            ui.add(Slider::new(&mut v, r, "s").step(0.1)).changed()
+        });
+        assert!((v - 0.6).abs() < 1e-4);
+        let mut ui = UI::new();
+        let mut w = 0.5;
+        let left = NavInput {
+            left: true,
+            ..Default::default()
+        };
+        focus_then(&mut ui, left, |ui| {
+            ui.add(Stepper::new(&mut w, 10, r).id("st")).changed()
+        });
+        assert!((w - 0.4).abs() < 1e-4);
+    }
+
+    #[test]
+    fn confirm_toggles_checkbox_switch_and_picks_a_radio_row() {
+        use crate::ui::widget::{Checkbox, RadioGroup, Switch};
+        let mut ui = UI::new();
+        let mut on = false;
+        focus_then(&mut ui, confirm(), |ui| {
+            ui.add(Checkbox::new(&mut on, "c").at(10.0, 10.0))
+        });
+        assert!(on);
+        let mut ui = UI::new();
+        let mut lit = false;
+        focus_then(&mut ui, confirm(), |ui| {
+            ui.add(Switch::new(&mut lit, "s").at(10.0, 10.0))
+        });
+        assert!(lit);
+        let mut ui = UI::new();
+        let mut pick = 1;
+        let area = Rect::new(10.0, 10.0, 200.0, 30.0);
+        let opts = ["a", "b", "c"];
+        focus_then(&mut ui, confirm(), |ui| {
+            ui.add(RadioGroup::new(area, &opts, &mut pick, "r"))
+        });
+        assert_eq!(pick, 0);
+    }
+
+    #[test]
+    fn focused_tabs_move_the_selection_with_arrows() {
+        use crate::ui::widget::Tabs;
+        let mut ui = UI::new();
+        let labels = ["a", "b", "c"];
+        let bar = Rect::new(10.0, 10.0, 300.0, 30.0);
+        let right = NavInput {
+            right: true,
+            ..Default::default()
+        };
+        let picked = focus_then(&mut ui, right, |ui| {
+            ui.add(Tabs::new(bar, &labels).width(100.0).selected(1).id("t"))
+        });
+        assert_eq!(picked, Some(2));
+    }
 }

@@ -4,8 +4,8 @@ use crate::ecs::prelude::*;
 use crate::localization::Localization;
 use crate::sprites::Sprites;
 use crate::ui::{
-    Button, Group, LineIcon, Rect, RichText, SpriteDraw, Stateful, Styled, UI, parse_rich,
-    typed_count, typing_time,
+    Button, Group, LineIcon, Navigable, Rect, RichText, SpriteDraw, Stateful, Styled, UI,
+    parse_rich, typed_count, typing_time,
 };
 
 use super::mumble::vowel_between;
@@ -94,6 +94,7 @@ fn draw(ui: &mut UI, scene: &Scene) -> (Option<usize>, Option<usize>) {
         let label = format!("{}. {option}", i + 1);
         let mut button = Button::new(area, &label)
             .id(("conversation-option", i))
+            .can_focus(false)
             .text_left()
             .pad_l(OPTION_PAD)
             .z(z)
