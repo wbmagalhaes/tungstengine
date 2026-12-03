@@ -16,7 +16,7 @@ const TOGGLE_H: f32 = 40.0;
 const SLIDER_H: f32 = 90.0;
 const SLIDER_STEPS: u32 = 10;
 const SENSITIVITY_SPAN: f32 = 4.0;
-const CHECKBOX_GAP: f32 = 24.0;
+const CHECKBOX_GAP: f32 = 16.0;
 const MENU_W: f32 = 460.0;
 
 pub const FPS_LIMITS: [Option<u32>; 6] =
@@ -306,17 +306,26 @@ pub fn draw(
     let fullscreen_label = tr(world, "menus.fullscreen");
     let vsync_label = tr(world, "menus.vsync");
     let check_size = ui.theme.font_size * 0.95;
-    let column = std::iter::once(&fullscreen_label)
-        .chain(vsync.is_some().then_some(&vsync_label))
-        .chain(toggles.iter().map(|t| &t.label))
-        .map(|label| ui.text_width(check_size, label) + 34.0 + CHECKBOX_GAP)
-        .fold((MENU_W - 80.0) / 2.0, f32::max);
+    let widths = |labels: &mut dyn Iterator<Item = &String>, side: usize| {
+        labels
+            .enumerate()
+            .filter(|(i, _)| i % 2 == side)
+            .map(|(_, label)| ui.text_width(check_size, label) + 34.0)
+            .fold(0.0, f32::max)
+    };
+    let side = |side: usize| {
+        let display = [Some(&fullscreen_label), vsync.map(|_| &vsync_label)];
+        let display = widths(&mut display.into_iter().flatten(), side);
+        display.max(widths(&mut toggles.iter().map(|t| &t.label), side))
+    };
+    let column = (side(0) + CHECKBOX_GAP).max((MENU_W - 80.0) / 2.0);
+    let settings_w = MENU_W.max(80.0 + column + side(1));
     let display = 1 + usize::from(vsync.is_some());
     let rows = |n: usize| n.div_ceil(2) as f32 * TOGGLE_H;
     let (w, h) = match page {
         Page::Main => (MENU_W, 396.0 + menu.extras.len() as f32 * 66.0),
         Page::Settings => (
-            80.0 + 2.0 * column,
+            settings_w,
             410.0 - TOGGLE_H
                 + rows(display)
                 + rows(toggles.len())

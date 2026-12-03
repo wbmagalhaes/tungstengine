@@ -60,7 +60,7 @@ impl Default for PerfStyle {
             line: 20.0,
             small_line: 15.0,
             pad: 12.0,
-            z: 30.0,
+            z: 1000.0,
             graph_height: 40.0,
             graph_ms: 1000.0 / 30.0,
             good: Color::rgb(120, 230, 170),
