@@ -40,13 +40,12 @@ impl Widget for ColorPicker<'_> {
         let sv_resp = ui.interact_id(sv, (id, 1));
         let hue_resp = ui.interact_id(hue, (id, 2));
         let (cx, cy) = ui.cursor();
-        let down = ui.pointer_down();
         let mut changed = false;
-        if down && hue_resp.hovered {
+        if hue_resp.held {
             hsv.0 = ((cy - hue.y) / hue.h).clamp(0.0, 1.0) * 359.0;
             changed = true;
         }
-        if down && sv_resp.hovered {
+        if sv_resp.held {
             hsv.1 = ((cx - sv.x) / sv.w).clamp(0.0, 1.0);
             hsv.2 = 1.0 - ((cy - sv.y) / sv.h).clamp(0.0, 1.0);
             changed = true;

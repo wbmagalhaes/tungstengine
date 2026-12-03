@@ -146,6 +146,9 @@ pub struct UI {
     pub clicked: bool,
     pub pressed: bool,
     down: bool,
+    press_owner: Option<u64>,
+    press_pick: Option<(u64, f32)>,
+    press_seen: bool,
     right: bool,
     wheel: f32,
     scroll_views: IdMap<ScrollState>,
@@ -177,7 +180,6 @@ pub struct UI {
     presence: IdMap<Presence>,
     presence_stack: Vec<(u64, usize, Anim, [f32; 4])>,
     pub pointer_used: bool,
-    pub active_slider: Option<u64>,
     block_z: f32,
     capture_z: f32,
     clip_stack: Vec<Rect>,
@@ -445,6 +447,17 @@ impl UI {
         self.clicked = cursor.released;
         self.pressed = cursor.held;
         self.down = cursor.pressed;
+        let pick = self.press_pick.take();
+        if cursor.pressed {
+            self.press_owner = None;
+            self.press_seen = true;
+        } else if let Some((id, _)) = pick {
+            self.press_owner = Some(id);
+        }
+        if !cursor.held && !cursor.released {
+            self.press_owner = None;
+            self.press_seen = false;
+        }
         self.right = cursor.right;
         self.wheel = cursor.wheel;
         self.particles.advance(dt);
@@ -925,13 +938,13 @@ impl UI {
 
     pub fn hold_progress(&mut self, id: impl Hash, rect: Rect, secs: f32) -> (f32, bool) {
         let key = key_hash(id);
-        if !self.pressed {
+        let fresh = !self.holds.contains_key(&key) && self.press_seen;
+        if !self.pressed || !rect.contains(self.cursor) || (fresh && !self.down) {
             self.holds.remove(&key);
             return (0.0, false);
         }
         let (held, done) = self.holds.get(&key).copied().unwrap_or((0.0, false));
-        if done || !rect.contains(self.cursor) {
-            self.holds.insert(key, (0.0, done));
+        if done {
             return (0.0, false);
         }
         let held = held + self.dt;
@@ -943,7 +956,8 @@ impl UI {
 
     pub fn hold_repeat(&mut self, id: impl Hash, rect: Rect, delay: f32, interval: f32) -> bool {
         let key = key_hash(id);
-        if !(self.pressed && rect.contains(self.cursor)) {
+        let fresh = !self.repeats.contains_key(&key) && self.press_seen;
+        if !(self.pressed && rect.contains(self.cursor)) || (fresh && !self.down) {
             self.repeats.remove(&key);
             return false;
         }
@@ -2285,10 +2299,15 @@ impl UI {
         let hover = if self.nav_mode { focused } else { pointed };
         let (entered, exited) = self.hover_edges(id, hover);
         let t = self.transition((id, "hover"), if hover { 1.0 } else { 0.0 }, curve);
+        if self.down && pointed && self.press_pick.is_none_or(|(_, z)| rect.z >= z) {
+            self.press_pick = Some((id, rect.z));
+        }
+        let owns = self.press_owner == Some(id) || (self.down && pointed) || !self.press_seen;
         Response {
             hovered: hover,
-            clicked: pointed && self.clicked,
-            pressed: pointed && self.pressed,
+            clicked: pointed && self.clicked && owns,
+            pressed: pointed && self.pressed && owns,
+            held: self.pressed && owns,
             hover: t,
             entered,
             exited,
@@ -2628,6 +2647,56 @@ mod field_tests {
 #[cfg(test)]
 mod scope_tests {
     use super::*;
+
+    #[test]
+    fn a_press_belongs_to_the_widget_it_started_on() {
+        let mut ui = UI::new();
+        let a = Rect::new(0.0, 0.0, 100.0, 40.0);
+        let b = Rect::new(0.0, 60.0, 100.0, 40.0);
+        let mut frame = |pos: (f32, f32), pressed: bool, held: bool, released: bool| {
+            let pointer = Pointer {
+                pos,
+                pressed,
+                held,
+                released,
+                ..Default::default()
+            };
+            ui.begin(800.0, 600.0, 0.016, pointer);
+            let ra = ui.interact_id(a, "a");
+            let rb = ui.interact_id(b, "b");
+            ui.finish();
+            (ra, rb)
+        };
+        frame((50.0, 20.0), true, true, false);
+        let (ra, rb) = frame((50.0, 80.0), false, true, false);
+        assert!(ra.held && !rb.pressed);
+        let (ra, rb) = frame((50.0, 80.0), false, false, true);
+        assert!(!rb.clicked && !ra.clicked);
+        frame((50.0, 80.0), true, true, false);
+        let (_, rb) = frame((50.0, 80.0), false, false, true);
+        assert!(rb.clicked);
+    }
+
+    #[test]
+    fn a_hold_only_counts_when_it_started_inside() {
+        let mut ui = UI::new();
+        let r = Rect::new(0.0, 0.0, 100.0, 40.0);
+        let mut frame = |pos: (f32, f32), pressed: bool| {
+            let pointer = Pointer {
+                pos,
+                pressed,
+                held: true,
+                ..Default::default()
+            };
+            ui.begin(800.0, 600.0, 0.5, pointer);
+            let out = ui.hold_progress("h", r, 1.0);
+            ui.finish();
+            out
+        };
+        frame((300.0, 300.0), true);
+        assert_eq!(frame((50.0, 20.0), false).0, 0.0);
+        assert_eq!(frame((50.0, 20.0), false).0, 0.0);
+    }
 
     #[test]
     fn widget_state_resets_after_a_frame_without_it() {

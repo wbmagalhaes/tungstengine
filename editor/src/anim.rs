@@ -538,7 +538,7 @@ fn orbit(world: &mut World, ui: &UI, view: Rect) {
     if inside && wheel != 0.0 {
         ed.zoom = (ed.zoom * (1.0 - wheel * 0.1)).clamp(0.2, 8.0);
     }
-    if ui.pointer_down() && inside {
+    if inside && ui.pointer_pressed() {
         ed.drag = Some(ui.cursor);
     }
     if !ui.pressed {
@@ -1386,7 +1386,7 @@ pub fn frame(world: &mut World, ui: &mut UI) {
     let view = a.view;
     if picking {
         crate::scene::navigate(world, ui, view);
-        if ui.pointer_down()
+        if ui.pointer_pressed()
             && view.contains(ui.cursor)
             && let Some(id) = crate::scene::pick_object(world)
         {

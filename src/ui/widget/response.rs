@@ -5,6 +5,7 @@ pub struct Response {
     pub hovered: bool,
     pub clicked: bool,
     pub pressed: bool,
+    pub held: bool,
     pub hover: f32,
     pub entered: bool,
     pub exited: bool,

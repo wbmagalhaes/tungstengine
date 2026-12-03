@@ -137,13 +137,7 @@ impl Widget for Slider<'_> {
             resp.changed = next != *self.value;
             *self.value = next;
         }
-        if resp.hovered && ui.pointer_pressed() && ui.active_slider.is_none() {
-            ui.active_slider = Some(self.id);
-        }
-        if !ui.pointer_down() && ui.active_slider == Some(self.id) {
-            ui.active_slider = None;
-        }
-        let dragging = ui.active_slider == Some(self.id);
+        let dragging = resp.held;
         if dragging {
             let share = ((ui.cursor().0 - r.x) / r.w.max(1.0)).clamp(0.0, 1.0);
             let raw = self.min + (self.max - self.min) * share;
