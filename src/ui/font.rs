@@ -728,7 +728,7 @@ mod tests {
     #[test]
     fn covers_symbols_beyond_ascii() {
         let fallback = glyph(Font::Sans, '\u{4E2D}', 14.0);
-        for ch in ['▸', '✓', '↺', 'ç', '…', '€'] {
+        for ch in ['▸', '✓', '↺', 'ç', '…', '\u{2030}'] {
             let g = glyph(Font::Sans, ch, 14.0);
             assert!(g.visible(), "{ch}");
             assert_ne!(g.uv_min, fallback.uv_min, "{ch}");

@@ -4,7 +4,10 @@ use crate::ecs::prelude::*;
 use crate::ecs::{RenderOffset, Transform};
 use crate::fixed_step::FixedStep;
 
-use super::solver3d::{ContactCache, Grid, Sim};
+use super::solver3d::{ContactCache, Grid, Sim, gap};
+pub use super::triggers3d::{
+    Occupied, TriggerEvents, TriggerSource, Triggers3D, invalidate_triggers3d, triggers3d_step,
+};
 
 const DEFAULT_SUBSTEPS: u32 = 2;
 
@@ -12,6 +15,7 @@ const DEFAULT_SUBSTEPS: u32 = 2;
 pub enum Shape3D {
     Box(Vec3),
     Sphere(f32),
+    Cylinder { radius: f32, half_height: f32 },
 }
 
 #[derive(Component, Clone, Copy, Debug)]
@@ -38,6 +42,17 @@ impl Collider3D {
         }
     }
 
+    pub fn cylinder(radius: f32, half_height: f32) -> Self {
+        Collider3D {
+            shape: Shape3D::Cylinder {
+                radius,
+                half_height,
+            },
+            offset: Vec3::ZERO,
+            sensor: false,
+        }
+    }
+
     pub fn offset(mut self, offset: Vec3) -> Self {
         self.offset = offset;
         self
@@ -48,7 +63,7 @@ impl Collider3D {
         self
     }
 
-    fn placed(&self, t: &Transform) -> Placed {
+    pub(super) fn placed(&self, t: &Transform) -> Placed {
         (self.shape, t.position + self.offset)
     }
 }
@@ -172,6 +187,10 @@ pub fn push_out(a: Placed, b: Placed) -> Option<Vec3> {
                 normal * depth
             })
         }
+        _ => {
+            let (normal, separation) = gap(a, b);
+            (separation < 0.0).then(|| normal * -separation)
+        }
     }
 }
 
@@ -244,6 +263,35 @@ pub fn overlaps3d(world: &World, shape: Shape3D, pos: Vec3) -> Vec<Entity> {
         .collect()
 }
 
+fn ray_cylinder(origin: Vec3, dir: Vec3, center: Vec3, r: f32, h: f32) -> Option<f32> {
+    let o = origin - center;
+    let (mut near, mut far) = if dir.y.abs() > 1e-8 {
+        let (a, b) = ((-h - o.y) / dir.y, (h - o.y) / dir.y);
+        (a.min(b), a.max(b))
+    } else if o.y.abs() <= h {
+        (f32::NEG_INFINITY, f32::INFINITY)
+    } else {
+        return None;
+    };
+    let a = dir.x * dir.x + dir.z * dir.z;
+    let c = o.x * o.x + o.z * o.z - r * r;
+    if a < 1e-12 {
+        if c > 0.0 {
+            return None;
+        }
+    } else {
+        let b = o.x * dir.x + o.z * dir.z;
+        let disc = b * b - a * c;
+        if disc < 0.0 {
+            return None;
+        }
+        let root = disc.sqrt();
+        near = near.max((-b - root) / a);
+        far = far.min((-b + root) / a);
+    }
+    (far >= near.max(0.0)).then_some(near.max(0.0))
+}
+
 fn ray_box(origin: Vec3, dir: Vec3, center: Vec3, half: Vec3) -> Option<f32> {
     let inv = dir.recip();
     let a = (center - half - origin) * inv;
@@ -274,6 +322,10 @@ pub fn raycast3d(world: &World, origin: Vec3, dir: Vec3, max: f32) -> Option<Ray
             let distance = match shape {
                 Shape3D::Box(size) => ray_box(origin, dir, pos, size / 2.0),
                 Shape3D::Sphere(r) => ray_sphere(origin, dir, pos, r),
+                Shape3D::Cylinder {
+                    radius,
+                    half_height,
+                } => ray_cylinder(origin, dir, pos, radius, half_height),
             }?;
             (distance <= max).then_some(RayHit3D {
                 entity,
@@ -286,7 +338,8 @@ pub fn raycast3d(world: &World, origin: Vec3, dir: Vec3, max: f32) -> Option<Ray
 
 pub mod prelude {
     pub use super::{
-        Body3D, Collider3D, Physics3D, RayHit3D, Shape3D, overlaps3d, physics3d_step, raycast3d,
+        Body3D, Collider3D, Occupied, Physics3D, RayHit3D, Shape3D, TriggerEvents, TriggerSource,
+        Triggers3D, invalidate_triggers3d, overlaps3d, physics3d_step, raycast3d, triggers3d_step,
     };
 }
 
@@ -396,5 +449,65 @@ mod tests {
         let hit = raycast3d(&w, Vec3::ZERO, Vec3::X, 20.0).unwrap();
         assert_eq!(hit.entity, near);
         assert!((hit.distance - 4.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn cylinders_overlap_boxes_spheres_and_cylinders() {
+        let cyl = Shape3D::Cylinder {
+            radius: 1.0,
+            half_height: 2.0,
+        };
+        let at = |shape, pos| push_out((cyl, Vec3::ZERO), (shape, pos));
+        assert!(at(Shape3D::Sphere(0.5), Vec3::new(1.2, 1.9, 0.0)).is_some());
+        assert!(at(Shape3D::Sphere(0.5), Vec3::new(1.2, 2.4, 1.2)).is_none());
+        assert!(at(Shape3D::Box(Vec3::ONE), Vec3::new(0.0, 2.4, 0.0)).is_some());
+        assert!(at(Shape3D::Box(Vec3::ONE), Vec3::new(1.3, 0.0, 1.3)).is_none());
+        assert!(at(Shape3D::Box(Vec3::ONE), Vec3::new(1.2, 0.0, 0.0)).is_some());
+        assert!(at(cyl, Vec3::new(1.9, 0.0, 0.0)).is_some());
+        assert!(at(cyl, Vec3::new(1.5, 4.1, 1.5)).is_none());
+        let push = at(Shape3D::Box(Vec3::splat(2.0)), Vec3::new(1.5, 0.0, 0.0)).unwrap();
+        assert!(
+            (push - Vec3::new(-0.5, 0.0, 0.0)).length() < 1e-4,
+            "{push:?}"
+        );
+        let mut w = world(Vec3::ZERO);
+        let c = spawn(
+            &mut w,
+            Vec3::X * 5.0,
+            Collider3D::cylinder(1.0, 2.0).sensor(),
+        );
+        assert_eq!(
+            overlaps3d(&w, Shape3D::Sphere(0.5), Vec3::new(4.0, 1.0, 0.4)),
+            [c]
+        );
+    }
+
+    #[test]
+    fn rays_hit_cylinder_sides_and_caps() {
+        let mut w = world(Vec3::ZERO);
+        let c = spawn(&mut w, Vec3::X * 5.0, Collider3D::cylinder(1.0, 2.0));
+        let side = raycast3d(&w, Vec3::ZERO, Vec3::X, 20.0).unwrap();
+        assert_eq!(side.entity, c);
+        assert!((side.distance - 4.0).abs() < 1e-4);
+        let cap = raycast3d(&w, Vec3::new(5.5, 10.0, 0.0), -Vec3::Y, 20.0).unwrap();
+        assert!((cap.distance - 8.0).abs() < 1e-4);
+        assert!(raycast3d(&w, Vec3::new(0.0, 2.5, 0.0), Vec3::X, 20.0).is_none());
+        assert!(raycast3d(&w, Vec3::new(5.0, 10.0, 1.5), -Vec3::Y, 20.0).is_none());
+    }
+
+    #[test]
+    fn a_solid_cylinder_holds_a_falling_body() {
+        let mut w = world(Vec3::new(0.0, -10.0, 0.0));
+        let b = body(&mut w, Vec3::new(0.0, 3.0, 0.0));
+        spawn(
+            &mut w,
+            Vec3::new(0.0, -0.5, 0.0),
+            Collider3D::cylinder(3.0, 0.5),
+        );
+        for _ in 0..40 {
+            physics3d_step(&mut w).unwrap();
+        }
+        let y = w.get::<Transform>(b).unwrap().position.y;
+        assert!((y - 0.5).abs() < 1e-2, "{y}");
     }
 }

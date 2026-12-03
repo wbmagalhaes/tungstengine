@@ -152,9 +152,11 @@ pub fn gather_scene(world: &World) -> Scene {
         .unwrap_or_default();
     let tree = world.resource::<crate::render::d3::TransformTree>().ok();
     let mut items = Vec::new();
-    for (e, g, r, ()) in
-        world.query::<(&GlobalTransform, &Renderer, Without<crate::render::d3::Hidden>)>()
-    {
+    for (e, g, r, ()) in world.query::<(
+        &GlobalTransform,
+        &Renderer,
+        Without<crate::render::d3::Hidden>,
+    )>() {
         let resolved = crate::render::d3::view::resolve_cell(world, tree, e);
         if !cells.shows_resolved(resolved) {
             continue;
@@ -646,6 +648,9 @@ impl ApplicationHandler for App {
                     }
                     if let Ok(post) = self.world.resource::<PostRegistry>() {
                         gfx.ensure_post_programs(post);
+                    }
+                    if let Ok(c) = self.world.resource::<crate::render::d3::GfxConfig>() {
+                        gfx.set_render_resolution(c.render_resolution, c.upscale_filter);
                     }
                     if let Ok(meshes) = self.world.resource_mut::<MeshRegistry>() {
                         gfx.sync_meshes(meshes);

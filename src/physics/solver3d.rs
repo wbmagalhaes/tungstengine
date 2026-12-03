@@ -1,4 +1,4 @@
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use crate::ecs::prelude::*;
 use crate::ecs::{FastMap, Transform};
@@ -24,10 +24,17 @@ type Cell = (i32, i32, i32);
 #[resource(core)]
 pub(super) struct ContactCache(FastMap<u64, [f32; 3]>);
 
-fn bounds((shape, pos): Placed) -> (Vec3, Vec3) {
+const SENSOR_CELL: f32 = 4.0;
+const MAX_SENSOR_CELLS: i64 = 512;
+
+pub(super) fn bounds((shape, pos): Placed) -> (Vec3, Vec3) {
     let half = match shape {
         Shape3D::Box(size) => size / 2.0,
         Shape3D::Sphere(r) => Vec3::splat(r),
+        Shape3D::Cylinder {
+            radius,
+            half_height,
+        } => Vec3::new(radius, half_height, radius),
     };
     (pos - half, pos + half)
 }
@@ -48,6 +55,10 @@ pub(super) struct Grid {
 impl Grid {
     pub(super) fn walls(items: Vec<Placed>) -> Self {
         Self::new(items, WALL_CELL, MAX_WALL_CELLS)
+    }
+
+    pub(super) fn sensors(items: Vec<Placed>) -> Self {
+        Self::new(items, SENSOR_CELL, MAX_SENSOR_CELLS)
     }
 
     fn new(items: Vec<Placed>, size: f32, limit: i64) -> Self {
@@ -75,7 +86,7 @@ impl Grid {
         grid
     }
 
-    fn nearby(&self, (lo, hi): (Vec3, Vec3), out: &mut Vec<u32>) {
+    pub(super) fn nearby(&self, (lo, hi): (Vec3, Vec3), out: &mut Vec<u32>) {
         out.clear();
         out.extend_from_slice(&self.large);
         if self.cells.is_empty() {
@@ -151,7 +162,79 @@ fn gap_box(d: Vec3, half: Vec3) -> (Vec3, f32) {
     }
 }
 
-fn gap((shape_a, pa): Placed, (shape_b, pb): Placed) -> (Vec3, f32) {
+#[derive(Clone, Copy)]
+enum Flat {
+    Circle(f32),
+    Rect(Vec2),
+}
+
+fn gap_rect(d: Vec2, half: Vec2) -> (Vec2, f32) {
+    let space = d.abs() - half;
+    let outside = space.max(Vec2::ZERO);
+    if outside.length_squared() > 0.0 {
+        let length = outside.length();
+        return (outside * Vec2::new(sign(d.x), sign(d.y)) / length, length);
+    }
+    if space.x >= space.y {
+        (Vec2::X * sign(d.x), space.x)
+    } else {
+        (Vec2::Y * sign(d.y), space.y)
+    }
+}
+
+fn gap_flat(d: Vec2, a: Flat, b: Flat) -> (Vec2, f32) {
+    match (a, b) {
+        (Flat::Circle(ra), Flat::Circle(rb)) => {
+            let length = d.length();
+            let normal = if length > 1e-6 { d / length } else { Vec2::X };
+            (normal, length - ra - rb)
+        }
+        (Flat::Circle(r), Flat::Rect(half)) => {
+            let (normal, separation) = gap_rect(d, half);
+            (normal, separation - r)
+        }
+        (Flat::Rect(half), Flat::Circle(r)) => {
+            let (normal, separation) = gap_rect(-d, half);
+            (-normal, separation - r)
+        }
+        (Flat::Rect(ha), Flat::Rect(hb)) => gap_rect(d, ha + hb),
+    }
+}
+
+fn prism(shape: Shape3D) -> (Flat, f32) {
+    match shape {
+        Shape3D::Box(size) => (Flat::Rect(Vec2::new(size.x, size.z) / 2.0), size.y / 2.0),
+        Shape3D::Sphere(r) => (Flat::Circle(r), r),
+        Shape3D::Cylinder {
+            radius,
+            half_height,
+        } => (Flat::Circle(radius), half_height),
+    }
+}
+
+fn gap_prism((shape_a, pa): Placed, (shape_b, pb): Placed) -> (Vec3, f32) {
+    let ((flat_a, ya), (flat_b, yb)) = (prism(shape_a), prism(shape_b));
+    let d = pa - pb;
+    let (across, h) = gap_flat(Vec2::new(d.x, d.z), flat_a, flat_b);
+    let v = d.y.abs() - ya - yb;
+    let up = sign(d.y);
+    if h > 0.0 && v > 0.0 {
+        let length = h.hypot(v);
+        let normal = Vec3::new(across.x * h, up * v, across.y * h) / length;
+        (normal, length)
+    } else if h >= v {
+        (Vec3::new(across.x, 0.0, across.y), h)
+    } else {
+        (Vec3::Y * up, v)
+    }
+}
+
+const POINT: Shape3D = Shape3D::Cylinder {
+    radius: 0.0,
+    half_height: 0.0,
+};
+
+pub(super) fn gap((shape_a, pa): Placed, (shape_b, pb): Placed) -> (Vec3, f32) {
     match (shape_a, shape_b) {
         (Shape3D::Sphere(ra), Shape3D::Sphere(rb)) => {
             let d = pa - pb;
@@ -168,6 +251,15 @@ fn gap((shape_a, pa): Placed, (shape_b, pb): Placed) -> (Vec3, f32) {
             let (normal, separation) = gap_box(pb - pa, s / 2.0);
             (-normal, separation - r)
         }
+        (Shape3D::Sphere(r), _) => {
+            let (normal, separation) = gap_prism((POINT, pa), (shape_b, pb));
+            (normal, separation - r)
+        }
+        (_, Shape3D::Sphere(r)) => {
+            let (normal, separation) = gap_prism((shape_a, pa), (POINT, pb));
+            (normal, separation - r)
+        }
+        _ => gap_prism((shape_a, pa), (shape_b, pb)),
     }
 }
 

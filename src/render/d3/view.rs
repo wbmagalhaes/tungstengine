@@ -177,7 +177,7 @@ impl TransformTree {
         self.cells[i] = Some((e.generation, cell));
     }
 
-    fn sync(&mut self, world: &World) -> bool {
+    fn sync(&mut self, world: &World) {
         self.survey.read(world);
         let rebuilt = self.stamp != Some(self.survey.tree);
         if rebuilt {
@@ -186,7 +186,6 @@ impl TransformTree {
         if rebuilt || self.leaf_stamp != Some(self.survey.leaves) {
             self.refresh_leaves(world, rebuilt);
         }
-        rebuilt
     }
 
     fn rebuild(&mut self, world: &World) {
@@ -336,21 +335,9 @@ fn write_global(world: &mut World, node: &Node, m: Mat4) {
     }
 }
 
-pub static TMP_REBUILDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-pub static TMP_LEAF: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-pub static TMP_FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
 pub fn propagate_transforms(world: &mut World) {
     let mut tree = world.remove_resource::<TransformTree>().unwrap_or_default();
-    let tmp_g = tree.generation;
-    if tree.sync(world) {
-        TMP_REBUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
-    TMP_LEAF.fetch_add((tree.generation - tmp_g) as u32, std::sync::atomic::Ordering::Relaxed);
-    let tmp_f = TMP_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-    if tmp_f % 270 == 0 {
-        eprintln!("TMPREBUILDS frames {tmp_f} rebuilds {} generations {}", TMP_REBUILDS.swap(0, std::sync::atomic::Ordering::Relaxed), TMP_LEAF.swap(0, std::sync::atomic::Ordering::Relaxed));
-    }
+    tree.sync(world);
     if tree.place(world) {
         tree.stamp = None;
     }

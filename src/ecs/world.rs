@@ -290,6 +290,10 @@ impl World {
             .remove(e)
     }
 
+    pub fn count<T: Component>(&self) -> usize {
+        self.storage::<T>().map_or(0, |s| s.values().len())
+    }
+
     pub(super) fn storage<T: Component>(&self) -> Option<&SparseSet<T>> {
         self.columns
             .get(&TypeId::of::<T>())?
