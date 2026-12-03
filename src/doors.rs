@@ -127,7 +127,7 @@ pub enum DoorEvent {
 
 pub fn sync_sensors(world: &mut World) {
     let mut bare: Vec<(Entity, Vec3)> = Vec::new();
-    for (e, d, ()) in world.query::<(&ProximityDoor, Without<Transform>)>() {
+    for (e, d) in world.query::<&ProximityDoor>().without::<Transform>() {
         bare.push((e, d.center));
     }
     for (e, at) in bare {
@@ -187,10 +187,10 @@ pub fn drive(world: &mut World, dt: f32, seconds: f32, curve: &Curve) -> Vec<Doo
     let rate = dt / seconds.max(0.01);
     let mut events = Vec::new();
     let mut live: Vec<(Entity, f32)> = Vec::new();
-    for (e, d, ()) in world.query_mut::<(&mut ProximityDoor, With<Occupied>)>() {
+    for (e, d) in world.query_mut::<&mut ProximityDoor>().with::<Occupied>() {
         advance((e, d), true, rate, curve, &mut events, &mut live);
     }
-    for (e, d, ()) in world.query_mut::<(&mut ProximityDoor, Without<Occupied>)>() {
+    for (e, d) in world.query_mut::<&mut ProximityDoor>().without::<Occupied>() {
         advance((e, d), false, rate, curve, &mut events, &mut live);
     }
     if live.is_empty() {

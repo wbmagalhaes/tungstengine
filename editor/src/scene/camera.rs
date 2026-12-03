@@ -37,13 +37,6 @@ impl EditorCamera {
     }
 }
 
-fn main_cam(world: &World) -> Option<Entity> {
-    world
-        .query::<(&Transform, With<MainCam>)>()
-        .next()
-        .map(|(e, ..)| e)
-}
-
 pub fn setup(world: &mut World) {
     let Some(e) = main_cam(world) else {
         return;

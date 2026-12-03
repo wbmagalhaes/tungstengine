@@ -196,9 +196,10 @@ pub fn push_out(a: Placed, b: Placed) -> Option<Vec3> {
 
 fn solids(world: &World) -> Vec<Placed> {
     world
-        .query::<(&Collider3D, &Transform, Without<Body3D>)>()
-        .filter(|(_, c, ..)| !c.sensor)
-        .map(|(_, c, t, ())| c.placed(t))
+        .query::<(&Collider3D, &Transform)>()
+        .without::<Body3D>()
+        .filter(|(_, c, _)| !c.sensor)
+        .map(|(_, c, t)| c.placed(t))
         .collect()
 }
 
@@ -247,8 +248,9 @@ fn interpolate(world: &mut World, alpha: f32, step: f32) {
         current.0 = offset_of(b, t);
     }
     let missing: Vec<(Entity, Vec3)> = world
-        .query::<(&Body3D, &Transform, Without<RenderOffset>)>()
-        .map(|(e, b, t, ())| (e, offset_of(b, t)))
+        .query::<(&Body3D, &Transform)>()
+        .without::<RenderOffset>()
+        .map(|(e, b, t)| (e, offset_of(b, t)))
         .collect();
     for (e, offset) in missing {
         world.insert(e, RenderOffset(offset));

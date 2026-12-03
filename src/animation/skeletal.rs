@@ -217,7 +217,11 @@ fn sample_quat(keys: &[(f32, Quat)], t: f32) -> Option<Quat> {
 
 pub fn animator_update(world: &mut World) -> SysResult {
     let dt = world.resource::<Time>()?.dt;
-    for (_, a, (), ()) in world.query_mut::<(&mut Animator, With<Renderer>, Without<Sleeping>)>() {
+    for (_, a) in world
+        .query_mut::<&mut Animator>()
+        .with::<Renderer>()
+        .without::<Sleeping>()
+    {
         a.advance(dt);
     }
     Ok(())

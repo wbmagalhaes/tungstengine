@@ -6,16 +6,6 @@ use super::marker::Component;
 use super::sparse::{Index, SparseSet};
 use super::world::World;
 
-pub trait Query<'w> {
-    type Item;
-    fn run(world: &'w World) -> impl Iterator<Item = Self::Item>;
-}
-
-pub trait QueryMut<'w> {
-    type Item;
-    fn run(world: &'w mut World) -> impl Iterator<Item = Self::Item>;
-}
-
 pub trait QueryParam<'w> {
     type Item;
     type Column;
@@ -126,8 +116,16 @@ pub struct With<T>(PhantomData<T>);
 
 pub struct Without<T>(PhantomData<T>);
 
-impl<'w, T: Component> QueryParam<'w> for With<T> {
-    type Item = ();
+pub trait FilterParam<'w> {
+    type Column;
+    fn id() -> TypeId;
+    fn column(any: Option<&'w mut dyn Any>) -> Option<Self::Column>;
+    fn read(world: &'w World) -> Option<Self::Column>;
+    fn drive(column: &Self::Column) -> Option<&'w [Entity]>;
+    fn matches(column: &Self::Column, e: Entity) -> bool;
+}
+
+impl<'w, T: Component> FilterParam<'w> for With<T> {
     type Column = Index<'w>;
 
     fn id() -> TypeId {
@@ -139,26 +137,21 @@ impl<'w, T: Component> QueryParam<'w> for With<T> {
         Some(set.index())
     }
 
+    fn read(world: &'w World) -> Option<Self::Column> {
+        Some(world.storage::<T>()?.index())
+    }
+
     fn drive(column: &Self::Column) -> Option<&'w [Entity]> {
         Some(column.entities())
     }
 
-    fn at(_: &mut Self::Column, _: usize) -> Self::Item {}
-
     #[inline]
-    fn fetch(column: &mut Self::Column, e: Entity) -> Option<Self::Item> {
-        column.of(e).map(|_| ())
+    fn matches(column: &Self::Column, e: Entity) -> bool {
+        column.of(e).is_some()
     }
 }
 
-impl<'w, T: Component> ReadParam<'w> for With<T> {
-    fn read(world: &'w World) -> Option<Self::Column> {
-        Some(world.storage::<T>()?.index())
-    }
-}
-
-impl<'w, T: Component> QueryParam<'w> for Without<T> {
-    type Item = ();
+impl<'w, T: Component> FilterParam<'w> for Without<T> {
     type Column = Option<Index<'w>>;
 
     fn id() -> TypeId {
@@ -166,105 +159,439 @@ impl<'w, T: Component> QueryParam<'w> for Without<T> {
     }
 
     fn column(any: Option<&'w mut dyn Any>) -> Option<Self::Column> {
-        let set: Option<&'w SparseSet<T>> = any.and_then(|a| a.downcast_mut::<SparseSet<T>>().map(|s| &*s));
+        let set: Option<&'w SparseSet<T>> =
+            any.and_then(|a| a.downcast_mut::<SparseSet<T>>().map(|s| &*s));
         Some(set.map(|s| s.index()))
+    }
+
+    fn read(world: &'w World) -> Option<Self::Column> {
+        Some(world.storage::<T>().map(|s| s.index()))
     }
 
     fn drive(_: &Self::Column) -> Option<&'w [Entity]> {
         None
     }
 
-    fn at(_: &mut Self::Column, _: usize) -> Self::Item {}
+    #[inline]
+    fn matches(column: &Self::Column, e: Entity) -> bool {
+        column.is_none_or(|index| index.of(e).is_none())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Driver<'w> {
+    slot: usize,
+    entities: &'w [Entity],
+}
+
+#[inline]
+fn offer<'w>(best: &mut Option<Driver<'w>>, slot: usize, entities: Option<&'w [Entity]>) {
+    if let Some(entities) = entities
+        && best.is_none_or(|b| entities.len() < b.entities.len())
+    {
+        *best = Some(Driver { slot, entities });
+    }
+}
+
+pub trait QueryData<'w> {
+    type Item;
+    type Columns;
+    const LEN: usize;
+    fn ids(out: &mut [TypeId]);
+    fn take(slots: &mut [Option<&'w mut dyn Any>]) -> Option<Self::Columns>;
+    fn drive(columns: &Self::Columns, best: &mut Option<Driver<'w>>);
+    fn get(columns: &mut Self::Columns, driver: usize, i: usize, e: Entity) -> Option<Self::Item>;
+}
+
+pub trait ReadData<'w>: QueryData<'w> {
+    fn read(world: &'w World) -> Option<Self::Columns>;
+}
+
+impl<'w> QueryData<'w> for () {
+    type Item = Entity;
+    type Columns = ();
+    const LEN: usize = 0;
+
+    fn ids(_: &mut [TypeId]) {}
+
+    fn take(_: &mut [Option<&'w mut dyn Any>]) -> Option<Self::Columns> {
+        Some(())
+    }
+
+    fn drive(_: &Self::Columns, _: &mut Option<Driver<'w>>) {}
 
     #[inline]
-    fn fetch(column: &mut Self::Column, e: Entity) -> Option<Self::Item> {
-        match column {
-            Some(index) if index.of(e).is_some() => None,
-            _ => Some(()),
+    fn get(_: &mut Self::Columns, _: usize, _: usize, e: Entity) -> Option<Self::Item> {
+        Some(e)
+    }
+}
+
+impl<'w> ReadData<'w> for () {
+    fn read(_: &'w World) -> Option<Self::Columns> {
+        Some(())
+    }
+}
+
+macro_rules! impl_bare_data {
+    ($($m:tt)?) => {
+        impl<'w, T: Component> QueryData<'w> for &'w $($m)? T {
+            type Item = (Entity, &'w $($m)? T);
+            type Columns = <&'w $($m)? T as QueryParam<'w>>::Column;
+            const LEN: usize = 1;
+
+            fn ids(out: &mut [TypeId]) {
+                out[0] = <&'w $($m)? T as QueryParam<'w>>::id();
+            }
+
+            fn take(slots: &mut [Option<&'w mut dyn Any>]) -> Option<Self::Columns> {
+                <&'w $($m)? T as QueryParam<'w>>::column(slots[0].take())
+            }
+
+            fn drive(columns: &Self::Columns, best: &mut Option<Driver<'w>>) {
+                offer(best, 0, <&'w $($m)? T as QueryParam<'w>>::drive(columns));
+            }
+
+            #[inline]
+            fn get(columns: &mut Self::Columns, driver: usize, i: usize, e: Entity) -> Option<Self::Item> {
+                let item = if driver == 0 {
+                    <&'w $($m)? T as QueryParam<'w>>::at(columns, i)
+                } else {
+                    <&'w $($m)? T as QueryParam<'w>>::fetch(columns, e)?
+                };
+                Some((e, item))
+            }
         }
-    }
-}
-
-impl<'w, T: Component> ReadParam<'w> for Without<T> {
-    fn read(world: &'w World) -> Option<Self::Column> {
-        Some(world.storage::<T>().map(|s| s.index()))
-    }
-}
-
-macro_rules! drive {
-    ($cols:expr; $($i:tt $p:ident),+) => {
-        $cols.into_iter().flat_map(|mut cols| {
-            let drivers = [$($p::drive(&cols.$i)),+];
-            let (k, entities) = drivers
-                .iter()
-                .enumerate()
-                .filter_map(|(k, d)| d.map(|d| (k, d)))
-                .min_by_key(|(_, d)| d.len())
-                .unwrap_or((usize::MAX, &[]));
-            entities.iter().enumerate().filter_map(move |(i, &e)| {
-                Some((e, $(
-                    if k == $i { $p::at(&mut cols.$i, i) } else { $p::fetch(&mut cols.$i, e)? },
-                )+))
-            })
-        })
     };
 }
 
-macro_rules! impl_query {
+impl_bare_data!();
+impl_bare_data!(mut);
+
+impl<'w, T: Component> ReadData<'w> for &'w T {
+    fn read(world: &'w World) -> Option<Self::Columns> {
+        <&'w T as ReadParam<'w>>::read(world)
+    }
+}
+
+macro_rules! impl_data {
     ($($i:tt $p:ident),+) => {
-        impl<'w, $($p: ReadParam<'w>),+> Query<'w> for ($($p,)+) {
+        impl<'w, $($p: QueryParam<'w>),+> QueryData<'w> for ($($p,)+) {
             type Item = (Entity, $($p::Item,)+);
+            type Columns = ($($p::Column,)+);
+            const LEN: usize = [$($i),+].len();
 
-            #[allow(non_snake_case)]
-            fn run(world: &'w World) -> impl Iterator<Item = Self::Item> {
-                let cols = (move || Some(($($p::read(world)?,)+)))();
-                drive!(cols; $($i $p),+)
+            fn ids(out: &mut [TypeId]) {
+                $(out[$i] = $p::id();)+
+            }
+
+            fn take(slots: &mut [Option<&'w mut dyn Any>]) -> Option<Self::Columns> {
+                Some(($($p::column(slots[$i].take())?,)+))
+            }
+
+            fn drive(columns: &Self::Columns, best: &mut Option<Driver<'w>>) {
+                $(offer(best, $i, $p::drive(&columns.$i));)+
+            }
+
+            #[inline]
+            fn get(columns: &mut Self::Columns, driver: usize, i: usize, e: Entity) -> Option<Self::Item> {
+                Some((e, $(
+                    if driver == $i { $p::at(&mut columns.$i, i) } else { $p::fetch(&mut columns.$i, e)? },
+                )+))
             }
         }
 
-        impl<'w, $($p: QueryParam<'w>),+> QueryMut<'w> for ($($p,)+) {
-            type Item = (Entity, $($p::Item,)+);
-
-            #[allow(non_snake_case)]
-            fn run(world: &'w mut World) -> impl Iterator<Item = Self::Item> {
-                let [$($p),+] = world.columns_disjoint_any_mut([$($p::id()),+]);
-                let cols = (move || Some(($($p::column($p)?,)+)))();
-                drive!(cols; $($i $p),+)
+        impl<'w, $($p: ReadParam<'w>),+> ReadData<'w> for ($($p,)+) {
+            fn read(world: &'w World) -> Option<Self::Columns> {
+                Some(($($p::read(world)?,)+))
             }
         }
     };
 }
 
-impl_query!(0 A);
-impl_query!(0 A, 1 B);
-impl_query!(0 A, 1 B, 2 C);
-impl_query!(0 A, 1 B, 2 C, 3 D);
-impl_query!(0 A, 1 B, 2 C, 3 D, 4 E);
-impl_query!(0 A, 1 B, 2 C, 3 D, 4 E, 5 F);
-impl_query!(0 A, 1 B, 2 C, 3 D, 4 E, 5 F, 6 G);
-impl_query!(0 A, 1 B, 2 C, 3 D, 4 E, 5 F, 6 G, 7 H);
+impl_data!(0 A);
+impl_data!(0 A, 1 B);
+impl_data!(0 A, 1 B, 2 C);
+impl_data!(0 A, 1 B, 2 C, 3 D);
+impl_data!(0 A, 1 B, 2 C, 3 D, 4 E);
+impl_data!(0 A, 1 B, 2 C, 3 D, 4 E, 5 F);
+impl_data!(0 A, 1 B, 2 C, 3 D, 4 E, 5 F, 6 G);
+impl_data!(0 A, 1 B, 2 C, 3 D, 4 E, 5 F, 6 G, 7 H);
+
+pub trait QueryFilter<'w> {
+    type Columns;
+    const LEN: usize;
+    fn ids(out: &mut [TypeId]);
+    fn take(slots: &mut [Option<&'w mut dyn Any>]) -> Option<Self::Columns>;
+    fn read(world: &'w World) -> Option<Self::Columns>;
+    fn drive(columns: &Self::Columns, best: &mut Option<Driver<'w>>, slot: usize);
+    fn matches(columns: &Self::Columns, driver: usize, slot: usize, e: Entity) -> bool;
+}
+
+impl<'w> QueryFilter<'w> for () {
+    type Columns = ();
+    const LEN: usize = 0;
+
+    fn ids(_: &mut [TypeId]) {}
+
+    fn take(_: &mut [Option<&'w mut dyn Any>]) -> Option<Self::Columns> {
+        Some(())
+    }
+
+    fn read(_: &'w World) -> Option<Self::Columns> {
+        Some(())
+    }
+
+    fn drive(_: &Self::Columns, _: &mut Option<Driver<'w>>, _: usize) {}
+
+    #[inline]
+    fn matches(_: &Self::Columns, _: usize, _: usize, _: Entity) -> bool {
+        true
+    }
+}
+
+impl<'w, P: FilterParam<'w>, R: QueryFilter<'w>> QueryFilter<'w> for (P, R) {
+    type Columns = (P::Column, R::Columns);
+    const LEN: usize = 1 + R::LEN;
+
+    fn ids(out: &mut [TypeId]) {
+        out[0] = P::id();
+        R::ids(&mut out[1..]);
+    }
+
+    fn take(slots: &mut [Option<&'w mut dyn Any>]) -> Option<Self::Columns> {
+        let column = P::column(slots[0].take())?;
+        Some((column, R::take(&mut slots[1..])?))
+    }
+
+    fn read(world: &'w World) -> Option<Self::Columns> {
+        Some((P::read(world)?, R::read(world)?))
+    }
+
+    fn drive(columns: &Self::Columns, best: &mut Option<Driver<'w>>, slot: usize) {
+        offer(best, slot, P::drive(&columns.0));
+        R::drive(&columns.1, best, slot + 1);
+    }
+
+    #[inline]
+    fn matches(columns: &Self::Columns, driver: usize, slot: usize, e: Entity) -> bool {
+        (driver == slot || P::matches(&columns.0, e)) && R::matches(&columns.1, driver, slot + 1, e)
+    }
+}
+
+struct Cursor<'w, D: QueryData<'w>, F: QueryFilter<'w>> {
+    data: D::Columns,
+    filter: F::Columns,
+    entities: &'w [Entity],
+    driver: usize,
+    at: usize,
+}
+
+impl<'w, D: QueryData<'w>, F: QueryFilter<'w>> Cursor<'w, D, F> {
+    fn start<W>(data: Option<D::Columns>, filter: Option<F::Columns>) -> State<'w, D, F, W> {
+        let (Some(data), Some(filter)) = (data, filter) else {
+            return State::Done;
+        };
+        let mut best = None;
+        D::drive(&data, &mut best);
+        F::drive(&filter, &mut best, D::LEN);
+        let Some(Driver { slot, entities }) = best else {
+            return State::Done;
+        };
+        State::Running(Self {
+            data,
+            filter,
+            entities,
+            driver: slot,
+            at: 0,
+        })
+    }
+
+    #[inline]
+    fn next(&mut self) -> Option<D::Item> {
+        while let Some(&e) = self.entities.get(self.at) {
+            let i = self.at;
+            self.at += 1;
+            if F::matches(&self.filter, self.driver, D::LEN, e)
+                && let Some(item) = D::get(&mut self.data, self.driver, i, e)
+            {
+                return Some(item);
+            }
+        }
+        None
+    }
+
+    fn remaining(&self) -> usize {
+        self.entities.len() - self.at
+    }
+}
+
+enum State<'w, D: QueryData<'w>, F: QueryFilter<'w>, W> {
+    Pending(W),
+    Running(Cursor<'w, D, F>),
+    Done,
+}
+
+impl<'w, D: QueryData<'w>, F: QueryFilter<'w>, W> State<'w, D, F, W> {
+    fn begun<G: QueryFilter<'w>>(self) -> State<'w, D, G, W> {
+        match self {
+            State::Pending(world) => State::Pending(world),
+            _ => panic!("query filters must be added before iteration starts"),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            State::Pending(_) => (0, None),
+            State::Running(cursor) => (0, Some(cursor.remaining())),
+            State::Done => (0, Some(0)),
+        }
+    }
+}
+
+const MAX_COLUMNS: usize = 16;
+
+fn borrow_columns<'w>(
+    world: &'w mut World,
+    ids: &[TypeId],
+) -> [Option<&'w mut dyn Any>; MAX_COLUMNS] {
+    let mut slots = [const { None }; MAX_COLUMNS];
+    macro_rules! disjoint {
+        ($($n:literal)+) => {
+            match ids.len() {
+                $($n => {
+                    let ids: [TypeId; $n] = ids.try_into().unwrap();
+                    for (slot, column) in slots.iter_mut().zip(world.columns_disjoint_any_mut(ids)) {
+                        *slot = column;
+                    }
+                })+
+                _ => {}
+            }
+        };
+    }
+    disjoint!(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16);
+    slots
+}
+
+pub struct Query<'w, D: ReadData<'w>, F: QueryFilter<'w> = ()> {
+    state: State<'w, D, F, &'w World>,
+}
+
+impl<'w, D: ReadData<'w>, F: QueryFilter<'w>> Query<'w, D, F> {
+    pub fn with<T: Component>(self) -> Query<'w, D, (With<T>, F)> {
+        Query {
+            state: self.state.begun(),
+        }
+    }
+
+    pub fn without<T: Component>(self) -> Query<'w, D, (Without<T>, F)> {
+        Query {
+            state: self.state.begun(),
+        }
+    }
+
+    pub fn single(mut self) -> Option<D::Item> {
+        let first = self.next();
+        debug_assert!(
+            self.next().is_none(),
+            "single query matched more than one entity"
+        );
+        first
+    }
+}
+
+impl<'w, D: ReadData<'w>, F: QueryFilter<'w>> Iterator for Query<'w, D, F> {
+    type Item = D::Item;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        if let State::Pending(world) = self.state {
+            self.state = Cursor::start(D::read(world), F::read(world));
+        }
+        match &mut self.state {
+            State::Running(cursor) => cursor.next(),
+            _ => None,
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.state.size_hint()
+    }
+}
+
+pub struct QueryMut<'w, D: QueryData<'w>, F: QueryFilter<'w> = ()> {
+    state: State<'w, D, F, &'w mut World>,
+}
+
+impl<'w, D: QueryData<'w>, F: QueryFilter<'w>> QueryMut<'w, D, F> {
+    pub fn with<T: Component>(self) -> QueryMut<'w, D, (With<T>, F)> {
+        QueryMut {
+            state: self.state.begun(),
+        }
+    }
+
+    pub fn without<T: Component>(self) -> QueryMut<'w, D, (Without<T>, F)> {
+        QueryMut {
+            state: self.state.begun(),
+        }
+    }
+
+    pub fn single(mut self) -> Option<D::Item> {
+        let first = self.next();
+        debug_assert!(
+            self.next().is_none(),
+            "single query matched more than one entity"
+        );
+        first
+    }
+
+    fn start(world: &'w mut World) -> State<'w, D, F, &'w mut World> {
+        const {
+            assert!(
+                D::LEN + F::LEN <= MAX_COLUMNS,
+                "a query takes at most 16 columns"
+            )
+        };
+        let mut ids = [TypeId::of::<()>(); MAX_COLUMNS];
+        D::ids(&mut ids[..D::LEN]);
+        F::ids(&mut ids[D::LEN..D::LEN + F::LEN]);
+        let mut slots = borrow_columns(world, &ids[..D::LEN + F::LEN]);
+        let (data, filter) = slots.split_at_mut(D::LEN);
+        Cursor::start(D::take(data), F::take(filter))
+    }
+}
+
+impl<'w, D: QueryData<'w>, F: QueryFilter<'w>> Iterator for QueryMut<'w, D, F> {
+    type Item = D::Item;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        if matches!(self.state, State::Pending(_))
+            && let State::Pending(world) = std::mem::replace(&mut self.state, State::Done)
+        {
+            self.state = Self::start(world);
+        }
+        match &mut self.state {
+            State::Running(cursor) => cursor.next(),
+            _ => None,
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.state.size_hint()
+    }
+}
 
 impl World {
-    pub fn query<'w, Q: Query<'w>>(&'w self) -> impl Iterator<Item = Q::Item> {
-        Q::run(self)
+    pub fn query<'w, D: ReadData<'w>>(&'w self) -> Query<'w, D> {
+        Query {
+            state: State::Pending(self),
+        }
     }
 
-    pub fn query_mut<'w, Q: QueryMut<'w>>(&'w mut self) -> impl Iterator<Item = Q::Item> {
-        Q::run(self)
-    }
-
-    pub fn single<'w, Q: Query<'w>>(&'w self) -> Option<Q::Item> {
-        let mut found = Q::run(self);
-        let first = found.next();
-        debug_assert!(found.next().is_none(), "single query matched more than one entity");
-        first
-    }
-
-    pub fn single_mut<'w, Q: QueryMut<'w>>(&'w mut self) -> Option<Q::Item> {
-        let mut found = Q::run(self);
-        let first = found.next();
-        debug_assert!(found.next().is_none(), "single query matched more than one entity");
-        first
+    pub fn query_mut<'w, D: QueryData<'w>>(&'w mut self) -> QueryMut<'w, D> {
+        QueryMut {
+            state: State::Pending(self),
+        }
     }
 }
 
@@ -374,12 +701,12 @@ mod tests {
         world.insert(asleep, A(1));
         world.insert(asleep, B(1));
         world.insert(asleep, C(0));
-        for (_, a, _, ()) in world.query_mut::<(&mut A, &B, Without<C>)>() {
+        for (_, a, _) in world.query_mut::<(&mut A, &B)>().without::<C>() {
             a.0 += 10;
         }
         assert_eq!(world.get::<A>(awake).unwrap().0, 11);
         assert_eq!(world.get::<A>(asleep).unwrap().0, 1);
-        let hits: Vec<Entity> = world.query::<(&A, Without<C>)>().map(|(e, ..)| e).collect();
+        let hits: Vec<Entity> = world.query::<&A>().without::<C>().map(|(e, _)| e).collect();
         assert_eq!(hits, vec![awake]);
     }
 
@@ -391,13 +718,40 @@ mod tests {
         world.insert(tagged, C(0));
         let plain = world.spawn();
         world.insert(plain, A(1));
-        for (_, a, ()) in world.query_mut::<(&mut A, With<C>)>() {
+        for (_, a) in world.query_mut::<&mut A>().with::<C>() {
             a.0 = 5;
         }
         assert_eq!(world.get::<A>(tagged).unwrap().0, 5);
         assert_eq!(world.get::<A>(plain).unwrap().0, 1);
-        let hits: Vec<Entity> = world.query::<(With<C>, &A)>().map(|(e, ..)| e).collect();
+        let hits: Vec<Entity> = world.query::<(&A,)>().with::<C>().map(|(e, _)| e).collect();
         assert_eq!(hits, vec![tagged]);
+    }
+
+    #[test]
+    fn filters_chain_and_mix() {
+        let mut world = World::new();
+        let hit = world.spawn();
+        world.insert(hit, A(1));
+        world.insert(hit, B(0));
+        let both = world.spawn();
+        world.insert(both, A(2));
+        world.insert(both, B(0));
+        world.insert(both, C(0));
+        let neither = world.spawn();
+        world.insert(neither, A(3));
+        let hits: Vec<(Entity, i32)> = world
+            .query::<&A>()
+            .with::<B>()
+            .without::<C>()
+            .map(|(e, a)| (e, a.0))
+            .collect();
+        assert_eq!(hits, vec![(hit, 1)]);
+        let n = world
+            .query_mut::<(&mut A,)>()
+            .without::<B>()
+            .without::<C>()
+            .count();
+        assert_eq!(n, 1);
     }
 
     #[test]
@@ -405,20 +759,55 @@ mod tests {
         let mut world = World::new();
         let e = world.spawn();
         world.insert(e, A(1));
-        assert_eq!(world.query::<(&A, Without<B>)>().count(), 1);
-        assert_eq!(world.query_mut::<(&mut A, Without<B>)>().count(), 1);
-        assert_eq!(world.query::<(&A, With<B>)>().count(), 0);
-        assert_eq!(world.query_mut::<(&mut A, With<B>)>().count(), 0);
+        assert_eq!(world.query::<&A>().without::<B>().count(), 1);
+        assert_eq!(world.query_mut::<&mut A>().without::<B>().count(), 1);
+        assert_eq!(world.query::<&A>().with::<B>().count(), 0);
+        assert_eq!(world.query_mut::<&mut A>().with::<B>().count(), 0);
     }
 
     #[test]
-    fn without_never_drives_but_with_does() {
+    fn filter_only_queries_yield_entities() {
         let mut world = World::new();
         let e = world.spawn();
         world.insert(e, A(1));
-        assert_eq!(world.query::<(Without<B>,)>().count(), 0);
-        assert_eq!(world.query::<(With<A>,)>().count(), 1);
-        assert_eq!(world.query_mut::<(With<A>, Without<B>)>().count(), 1);
+        let other = world.spawn();
+        world.insert(other, B(1));
+        assert_eq!(world.query::<()>().count(), 0);
+        assert_eq!(world.query::<()>().without::<B>().count(), 0);
+        assert_eq!(world.query::<()>().with::<A>().single(), Some(e));
+        assert_eq!(
+            world.query::<()>().with::<A>().without::<B>().single(),
+            Some(e)
+        );
+        assert_eq!(
+            world.query_mut::<()>().with::<B>().without::<A>().single(),
+            Some(other)
+        );
+        assert_eq!(world.query::<()>().with::<A>().with::<B>().count(), 0);
+    }
+
+    #[test]
+    fn with_drives_and_without_never_drives() {
+        let mut world = World::new();
+        let es: Vec<Entity> = (0..5).map(|_| world.spawn()).collect();
+        for (i, &e) in es.iter().enumerate() {
+            world.insert(e, A(i as i32));
+        }
+        world.insert(es[3], C(0));
+        world.insert(es[1], C(0));
+        let order: Vec<Entity> = world.query::<&A>().with::<C>().map(|(e, _)| e).collect();
+        assert_eq!(order, vec![es[3], es[1]]);
+        let order: Vec<Entity> = world
+            .query_mut::<&mut A>()
+            .with::<C>()
+            .map(|(e, _)| e)
+            .collect();
+        assert_eq!(order, vec![es[3], es[1]]);
+        let order: Vec<Entity> = world.query::<&A>().without::<C>().map(|(e, _)| e).collect();
+        assert_eq!(order, vec![es[0], es[2], es[4]]);
+        world.insert(es[0], B(0));
+        let order: Vec<Entity> = world.query::<&A>().without::<B>().map(|(e, _)| e).collect();
+        assert_eq!(order, vec![es[1], es[2], es[3], es[4]]);
     }
 
     #[test]
@@ -431,11 +820,49 @@ mod tests {
         let cam = world.spawn();
         world.insert(cam, A(7));
         world.insert(cam, C(0));
-        let (e, a, ()) = world.single::<(&A, With<C>)>().unwrap();
+        let (e, a) = world.query::<&A>().with::<C>().single().unwrap();
         assert_eq!((e, a.0), (cam, 7));
-        world.single_mut::<(&mut A, With<C>)>().unwrap().1.0 = 9;
+        world
+            .query_mut::<&mut A>()
+            .with::<C>()
+            .single()
+            .unwrap()
+            .1
+            .0 = 9;
         assert_eq!(world.get::<A>(cam).unwrap().0, 9);
-        assert!(world.single::<(&A, With<B>)>().is_none());
+        assert!(world.query::<&A>().with::<B>().single().is_none());
+    }
+
+    #[test]
+    fn a_filter_on_the_data_component_still_matches_on_shared_reads() {
+        let mut world = World::new();
+        let e = world.spawn();
+        world.insert(e, A(1));
+        assert_eq!(world.query::<&A>().with::<A>().count(), 1);
+        assert_eq!(world.query::<&A>().without::<A>().count(), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "before iteration starts")]
+    fn filters_after_iteration_started_panic() {
+        let mut world = World::new();
+        let e = world.spawn();
+        world.insert(e, A(1));
+        let mut q = world.query::<&A>();
+        q.next();
+        let _ = q.with::<B>();
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "more than one entity")]
+    fn single_asserts_a_unique_match() {
+        let mut world = World::new();
+        for _ in 0..2 {
+            let e = world.spawn();
+            world.insert(e, A(1));
+        }
+        let _ = world.query::<&A>().single();
     }
 
     #[test]
@@ -507,6 +934,8 @@ mod tests {
             }
         }
         let shared_us = start.elapsed().as_secs_f64() * 1e6 / passes as f64;
-        println!("bench 10k: query_mut (&mut A, &B, &C) {mut_us:.1} us/pass, query (&A, &B, &C) {shared_us:.1} us/pass, sum {sum}");
+        println!(
+            "bench 10k: query_mut (&mut A, &B, &C) {mut_us:.1} us/pass, query (&A, &B, &C) {shared_us:.1} us/pass, sum {sum}"
+        );
     }
 }

@@ -16,9 +16,9 @@ use crate::ui::UI;
 use crate::input::{Input, PadBackend};
 use crate::render::d3::gfx::{Gfx, GpuContext};
 use crate::render::d3::{
-    Camera, CameraView, CursorRay, Faces, Hovered, Lighting, MainCam, MeshRegistry, Outline,
+    Camera, CameraView, CursorRay, Faces, Hovered, Lighting, MeshRegistry, Outline,
     OverlayHook, PostChain, PostRegistry, RenderItem, RenderSlot, Renderer, Scene, ShaderRegistry,
-    Transition, TransitionMask, propagate_transforms, update_sleeping,
+    Transition, TransitionMask, main_cam, propagate_transforms, update_sleeping,
 };
 
 #[derive(Default, Resource)]
@@ -81,18 +81,9 @@ pub fn run_web(setup: SetupFn, frame_ui: FrameUi) {
 }
 
 fn main_camera(world: &World) -> Option<(Mat4, f32, f32, f32)> {
-    use std::sync::Once;
-    static NO_CAM: Once = Once::new();
-    static MULTI_CAM: Once = Once::new();
-
-    let mut iter = world.query::<(&GlobalTransform, &Camera, With<MainCam>)>();
-    let Some((_, g, c, ())) = iter.next() else {
-        NO_CAM.call_once(|| log::warn!("no MainCam tagged; falling back to identity camera"));
-        return None;
-    };
-    if iter.next().is_some() {
-        MULTI_CAM.call_once(|| log::warn!("multiple MainCam entities; using the first"));
-    }
+    let cam = main_cam(world)?;
+    let g = world.get::<GlobalTransform>(cam)?;
+    let c = world.get::<Camera>(cam)?;
     Some((g.matrix(), c.fov, c.near, c.far))
 }
 
@@ -152,11 +143,10 @@ pub fn gather_scene(world: &World) -> Scene {
         .unwrap_or_default();
     let tree = world.resource::<crate::render::d3::TransformTree>().ok();
     let mut items = Vec::new();
-    for (e, g, r, ()) in world.query::<(
-        &GlobalTransform,
-        &Renderer,
-        Without<crate::render::d3::Hidden>,
-    )>() {
+    for (e, g, r) in world
+        .query::<(&GlobalTransform, &Renderer)>()
+        .without::<crate::render::d3::Hidden>()
+    {
         let resolved = crate::render::d3::view::resolve_cell(world, tree, e);
         if !cells.shows_resolved(resolved) {
             continue;
@@ -203,7 +193,7 @@ pub fn gather_scene(world: &World) -> Scene {
     let mut outlines = Vec::new();
     let mut outline_color = [0.0; 4];
     let mut outline_width = 0.0;
-    for (root, o, ()) in world.query::<(&Outline, With<Hovered>)>() {
+    for (root, o) in world.query::<&Outline>().with::<Hovered>() {
         let mut stack = vec![root];
         while let Some(n) = stack.pop() {
             if let Some(c) = world.get::<Children>(n) {

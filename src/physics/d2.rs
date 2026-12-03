@@ -406,9 +406,10 @@ fn part_of_body(world: &World, e: Entity) -> bool {
 
 fn solids(world: &World) -> Vec<(Entity, Placed)> {
     world
-        .query::<(&Collider2D, &Transform, Without<Body2D>)>()
-        .filter(|(e, c, ..)| !c.sensor && !part_of_body(world, *e))
-        .map(|(e, c, t, ())| (e, placed_in_world(world, e, c, t)))
+        .query::<(&Collider2D, &Transform)>()
+        .without::<Body2D>()
+        .filter(|(e, c, _)| !c.sensor && !part_of_body(world, *e))
+        .map(|(e, c, t)| (e, placed_in_world(world, e, c, t)))
         .collect()
 }
 
@@ -484,8 +485,9 @@ fn interpolate(world: &mut World, alpha: f32, step: f32) {
         current.0 = offset_of(b, t);
     }
     let missing: Vec<(Entity, Vec3)> = world
-        .query::<(&Body2D, &Transform, Without<RenderOffset>)>()
-        .map(|(e, b, t, ())| (e, offset_of(b, t)))
+        .query::<(&Body2D, &Transform)>()
+        .without::<RenderOffset>()
+        .map(|(e, b, t)| (e, offset_of(b, t)))
         .collect();
     for (e, offset) in missing {
         world.insert(e, RenderOffset(offset));

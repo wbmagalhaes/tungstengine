@@ -18,6 +18,6 @@ pub use entity::Entity;
 pub use hash::{FastHasher, FastMap};
 pub use hierarchy::set_parent;
 pub use marker::{Component, Resource, ResourceCore};
-pub use query::{Query, QueryMut, With, Without};
+pub use query::{Query, QueryData, QueryFilter, QueryMut, ReadData, With, Without};
 pub use time::Time;
 pub use world::{Stage, SysResult, SystemTimes, World, in_state};

@@ -1,7 +1,7 @@
 use glam::Vec3;
 
 use crate::color::Color;
-use crate::ecs::Component;
+use crate::ecs::{Component, Entity, Transform, World};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Mesh(pub u32);
@@ -182,6 +182,28 @@ impl Default for Camera {
 
 #[derive(Component)]
 pub struct MainCam;
+
+pub fn main_cam(world: &World) -> Option<Entity> {
+    use std::sync::Once;
+    static NO_CAM: Once = Once::new();
+    static MULTI_CAM: Once = Once::new();
+
+    let mut iter = world.query::<()>().with::<MainCam>();
+    let Some(cam) = iter.next() else {
+        NO_CAM.call_once(|| log::warn!("no MainCam tagged"));
+        return None;
+    };
+    if iter.next().is_some() {
+        MULTI_CAM.call_once(|| log::warn!("multiple MainCam entities; using the first"));
+    }
+    Some(cam)
+}
+
+pub fn main_cam_position(world: &World) -> Option<Vec3> {
+    main_cam(world)
+        .and_then(|cam| world.get::<Transform>(cam))
+        .map(|t| t.position)
+}
 
 #[derive(Component, Clone, Copy)]
 pub struct Hidden;

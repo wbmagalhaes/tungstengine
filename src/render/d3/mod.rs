@@ -11,7 +11,7 @@ pub use view::{PristineSlot, load_models, refresh_renderers, reload_model_overri
 
 pub use components::{
     Blend, Camera, DepthLayer, Faces, Hidden, Hovered, MainCam, Material, Mesh, Outline,
-    RenderSlot, Renderer, Shader,
+    RenderSlot, Renderer, Shader, main_cam, main_cam_position,
 };
 pub use gfx::GfxConfig;
 pub use post::{PostChain, PostPass, PostRegistry, PostResolution};
@@ -27,7 +27,7 @@ pub use view::{
 pub mod prelude {
     pub use super::{
         Blend, Camera, CursorRay, DepthLayer, Faces, Hidden, Hovered, Lighting, MainCam, Material,
-        Mesh, MeshRegistry, Outline, RenderSlot, RenderStats, Renderer, Shader,
-        propagate_transforms,
+        Mesh, MeshRegistry, Outline, RenderSlot, RenderStats, Renderer, Shader, main_cam,
+        main_cam_position, propagate_transforms,
     };
 }

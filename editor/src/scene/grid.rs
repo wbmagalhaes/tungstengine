@@ -81,10 +81,9 @@ pub fn setup(world: &mut World) {
 }
 
 pub fn frame(world: &mut World) {
-    let height = world
-        .query::<(&GlobalTransform, With<MainCam>)>()
-        .next()
-        .map(|(_, g, ())| g.position().y.abs())
+    let height = main_cam(world)
+        .and_then(|cam| world.get::<GlobalTransform>(cam))
+        .map(|g| g.position().y.abs())
         .unwrap_or(f32::INFINITY);
     let show = height < MINOR_MAX_HEIGHT;
     let Ok(grid) = world.resource::<EditorGrid>() else {

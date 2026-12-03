@@ -86,8 +86,9 @@ impl Triggers3D {
             };
             note(e, at, &mut self.sources);
         }
-        for (e, _, c, t, ()) in
-            world.query::<(&Body3D, &Collider3D, &Transform, Without<TriggerSource>)>()
+        for (e, _, c, t) in world
+            .query::<(&Body3D, &Collider3D, &Transform)>()
+            .without::<TriggerSource>()
         {
             if !c.sensor {
                 note(e, c.placed(t), &mut self.sources);

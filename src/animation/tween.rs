@@ -281,8 +281,9 @@ pub fn animate(world: &mut World) -> SysResult {
         }
         finish(e, anim);
     }
-    for (e, anim, tf, ()) in
-        world.query_mut::<(&mut Animation, &mut Transform, Without<Renderer>)>()
+    for (e, anim, tf) in world
+        .query_mut::<(&mut Animation, &mut Transform)>()
+        .without::<Renderer>()
     {
         let mut color = Color::WHITE;
         anim.update(dt, tf, &mut color);

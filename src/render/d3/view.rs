@@ -2154,8 +2154,9 @@ mod tests {
         assert!(world.has::<Sleeping>(room) && world.has::<Sleeping>(prop));
         assert!(!world.has::<Sleeping>(loose));
         let hits: Vec<Entity> = world
-            .query::<(&Transform, Without<Sleeping>)>()
-            .map(|(e, ..)| e)
+            .query::<()>()
+            .with::<Transform>()
+            .without::<Sleeping>()
             .collect();
         assert_eq!(hits, vec![loose]);
         world.insert_resource(VisibleCells(Some(CellSet::from_iter([1, 3]))));
