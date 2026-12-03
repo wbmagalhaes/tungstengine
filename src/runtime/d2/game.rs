@@ -27,6 +27,8 @@ pub fn boot(world: &mut World, assets: GameAssets) {
     world.insert_resource(settings.volume());
     world.insert_resource(crate::render::d2::GfxConfig {
         vsync: settings.vsync,
+        fps_limit: settings.fps_limit,
+        ..Default::default()
     });
     world.insert_resource(crate::rng::Rng::default());
 

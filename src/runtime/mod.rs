@@ -2,6 +2,7 @@
 pub mod d2;
 #[cfg(feature = "3d")]
 pub mod d3;
+pub mod pacing;
 
 use crate::ecs::World;
 use crate::input::Input;

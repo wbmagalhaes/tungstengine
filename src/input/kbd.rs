@@ -127,4 +127,21 @@ mod tests {
         input.set_key(KeyCode::ControlLeft, true);
         assert_eq!(input.edit_input().typed, "");
     }
+
+    #[test]
+    fn holding_confirm_strikes_once_while_repeats_keep_pressing() {
+        let mut input = Input::default();
+        input.set_key(KeyCode::Space, true);
+        assert!(input.confirm_struck());
+        let mut struck = 0;
+        let mut pressed = 0;
+        for _ in 0..60 {
+            input.end_frame();
+            input.tick(1.0 / 60.0);
+            struck += input.confirm_struck() as u32;
+            pressed += input.key_pressed(KeyCode::Space) as u32;
+        }
+        assert_eq!(struck, 0);
+        assert!(pressed > 0);
+    }
 }

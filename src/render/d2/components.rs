@@ -165,10 +165,16 @@ pub struct CursorWorld(pub Vec2);
 #[derive(Resource, Clone, Copy, Debug)]
 pub struct GfxConfig {
     pub vsync: bool,
+    pub fps_limit: Option<u32>,
+    pub background_fps: Option<u32>,
 }
 
 impl Default for GfxConfig {
     fn default() -> Self {
-        GfxConfig { vsync: true }
+        GfxConfig {
+            vsync: true,
+            fps_limit: None,
+            background_fps: Some(15),
+        }
     }
 }

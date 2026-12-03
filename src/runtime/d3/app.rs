@@ -57,6 +57,7 @@ pub struct App {
     cursor_locked: bool,
     pointer_held: bool,
     motion: crate::input::MotionFilter,
+    pacer: crate::runtime::pacing::FramePacer,
     #[cfg(target_arch = "wasm32")]
     pending: std::rc::Rc<std::cell::RefCell<Option<GpuContext>>>,
 }
@@ -480,6 +481,7 @@ impl App {
             cursor_locked: false,
             pointer_held: false,
             motion: crate::input::MotionFilter::default(),
+            pacer: Default::default(),
             #[cfg(target_arch = "wasm32")]
             pending: Default::default(),
         }
@@ -596,12 +598,19 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Focused(false) => self.with_input(Input::release_all),
-            WindowEvent::Focused(true) if self.cursor_locked => {
-                if let Some(window) = self.window.as_ref() {
+            WindowEvent::Focused(false) => {
+                self.pacer.set_focused(false);
+                self.with_input(Input::release_all);
+            }
+            WindowEvent::Focused(true) => {
+                self.pacer.set_focused(true);
+                if self.cursor_locked
+                    && let Some(window) = self.window.as_ref()
+                {
                     lock_cursor(window, true);
                 }
             }
+            WindowEvent::Occluded(occluded) => self.pacer.set_occluded(occluded),
             WindowEvent::Resized(size) => {
                 if let Some(gfx) = self.gfx.as_mut() {
                     gfx.resize(size.width, size.height);
@@ -782,6 +791,11 @@ impl ApplicationHandler for App {
                 }
                 let ms = |a: Instant, b: Instant| (b - a).as_secs_f32() * 1000.0;
                 let done = Instant::now();
+                let (limit, background) = self
+                    .world
+                    .resource::<crate::render::d3::GfxConfig>()
+                    .map_or((None, None), |c| (c.fps_limit, c.background_fps));
+                self.pacer.frame_done(done, limit, background);
                 let cost = FrameCost {
                     tick: ms(started, ticked),
                     scene: ms(ticked, gathered),
@@ -836,9 +850,9 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(window) = &self.window {
-            window.request_redraw();
+            self.pacer.wait(event_loop, window);
         }
     }
 }

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::audio::Volume;
 use crate::storage;
@@ -12,12 +12,16 @@ pub struct GameSettings {
     pub bgm: f32,
     pub fullscreen: bool,
     pub vsync: bool,
+    #[serde(deserialize_with = "lenient_fps_limit")]
+    pub fps_limit: Option<u32>,
     pub mouse_sensitivity: f32,
     pub effects: BTreeMap<String, bool>,
 }
 
 pub const MOUSE_SENSITIVITY_MIN: f32 = 0.1;
 pub const MOUSE_SENSITIVITY_MAX: f32 = 4.0;
+pub const FPS_LIMIT_MIN: u32 = 20;
+pub const FPS_LIMIT_MAX: u32 = 1000;
 
 impl Default for GameSettings {
     fn default() -> Self {
@@ -26,6 +30,7 @@ impl Default for GameSettings {
             bgm: 1.0,
             fullscreen: true,
             vsync: true,
+            fps_limit: None,
             mouse_sensitivity: 1.0,
             effects: BTreeMap::new(),
         }
@@ -44,6 +49,11 @@ impl GameSettings {
 
     pub fn vsync(mut self, vsync: bool) -> Self {
         self.vsync = vsync;
+        self
+    }
+
+    pub fn fps_limit(mut self, limit: Option<u32>) -> Self {
+        self.fps_limit = clamp_fps_limit(limit.map(i64::from));
         self
     }
 
@@ -80,6 +90,24 @@ impl GameSettings {
         let text = toml::to_string(self).map_err(|e| e.to_string())?;
         storage::write(key, &text)
     }
+}
+
+pub fn clamp_fps_limit(limit: Option<i64>) -> Option<u32> {
+    match limit {
+        Some(fps) if fps > 0 => {
+            Some(fps.clamp(i64::from(FPS_LIMIT_MIN), i64::from(FPS_LIMIT_MAX)) as u32)
+        }
+        _ => None,
+    }
+}
+
+fn lenient_fps_limit<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    let fps = match Option::<toml::Value>::deserialize(d)? {
+        Some(toml::Value::Integer(fps)) => Some(fps),
+        Some(toml::Value::Float(fps)) if fps.is_finite() => Some(fps.round() as i64),
+        _ => None,
+    };
+    Ok(clamp_fps_limit(fps))
 }
 
 pub fn clamp_sensitivity(sensitivity: f32) -> f32 {
@@ -152,6 +180,44 @@ mod tests {
                 .mouse_sensitivity,
             1.0
         );
+    }
+
+    #[test]
+    fn fps_limit_round_trips() {
+        for limit in [Some(30), Some(144), None] {
+            let s = GameSettings::default().fps_limit(limit);
+            let text = toml::to_string(&s).unwrap();
+            let back = GameSettings::parse(&text);
+            assert_eq!(back.fps_limit, limit);
+            assert_eq!(back, s);
+        }
+    }
+
+    #[test]
+    fn fps_limit_clamps_to_sane_values() {
+        let limit = |text: &str| GameSettings::parse(text).fps_limit;
+        assert_eq!(limit("fps_limit = 5\n"), Some(FPS_LIMIT_MIN));
+        assert_eq!(limit("fps_limit = 100000\n"), Some(FPS_LIMIT_MAX));
+        assert_eq!(limit("fps_limit = 0\n"), None);
+        assert_eq!(limit("fps_limit = -60\n"), None);
+        assert_eq!(limit("fps_limit = 59.6\n"), Some(60));
+        assert_eq!(limit("fps_limit = \"fast\"\nsfx = 0.5\n"), None);
+        assert_eq!(
+            GameSettings::parse("fps_limit = \"x\"\nsfx = 0.5\n").sfx,
+            0.5
+        );
+        assert_eq!(
+            GameSettings::default().fps_limit(Some(2)).fps_limit,
+            Some(20)
+        );
+    }
+
+    #[test]
+    fn older_files_have_no_fps_limit() {
+        let s = GameSettings::parse("sfx = 0.5\nvsync = false\nmouse_sensitivity = 2.0\n");
+        assert_eq!(s.fps_limit, None);
+        assert!(!s.vsync);
+        assert_eq!(s.mouse_sensitivity, 2.0);
     }
 
     #[test]

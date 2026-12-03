@@ -61,6 +61,7 @@ pub struct App {
     pending: std::rc::Rc<std::cell::RefCell<Option<Gfx>>>,
     last: Instant,
     pads: Option<PadBackend>,
+    pacer: crate::runtime::pacing::FramePacer,
 }
 
 impl App {
@@ -95,6 +96,7 @@ impl App {
             pending: Default::default(),
             last: Instant::now(),
             pads: PadBackend::new(),
+            pacer: Default::default(),
         }
     }
 
@@ -198,6 +200,11 @@ impl App {
         }
         #[cfg(not(feature = "perf-overlay"))]
         let _ = (ticked, gathered);
+        let (limit, background) = self
+            .world
+            .resource::<crate::render::d2::GfxConfig>()
+            .map_or((None, None), |c| (c.fps_limit, c.background_fps));
+        self.pacer.frame_done(Instant::now(), limit, background);
     }
 }
 
@@ -328,7 +335,12 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Focused(false) => self.with_input(Input::release_all),
+            WindowEvent::Focused(false) => {
+                self.pacer.set_focused(false);
+                self.with_input(Input::release_all);
+            }
+            WindowEvent::Focused(true) => self.pacer.set_focused(true),
+            WindowEvent::Occluded(occluded) => self.pacer.set_occluded(occluded),
             WindowEvent::Resized(size) => {
                 if let Some(gfx) = self.gfx.as_mut() {
                     gfx.resize(size.width, size.height);
@@ -362,9 +374,9 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(window) = &self.window {
-            window.request_redraw();
+            self.pacer.wait(event_loop, window);
         }
     }
 }

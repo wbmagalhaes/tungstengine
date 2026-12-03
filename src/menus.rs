@@ -16,6 +16,11 @@ const TOGGLE_H: f32 = 40.0;
 const SLIDER_H: f32 = 90.0;
 const SLIDER_STEPS: u32 = 10;
 const SENSITIVITY_SPAN: f32 = 4.0;
+const CHECKBOX_GAP: f32 = 24.0;
+const MENU_W: f32 = 460.0;
+
+pub const FPS_LIMITS: [Option<u32>; 6] =
+    [Some(30), Some(60), Some(120), Some(144), Some(240), None];
 
 #[derive(Clone, Copy, PartialEq, Default)]
 enum Page {
@@ -59,6 +64,7 @@ pub struct GameMenu {
     pub extras: Vec<String>,
     pub vsync: Option<bool>,
     pub mouse_sensitivity: Option<f32>,
+    pub fps_limit: Option<Option<u32>>,
     open: bool,
     standalone: bool,
     page: Page,
@@ -72,6 +78,7 @@ pub struct MenuOutcome {
     pub toggles_changed: bool,
     pub vsync_toggled: bool,
     pub sensitivity_changed: bool,
+    pub fps_limit_changed: bool,
     pub quit: bool,
     pub extra: Option<usize>,
 }
@@ -223,6 +230,26 @@ pub fn sensitivity_from_fraction(fraction: f32) -> f32 {
     (SENSITIVITY_SPAN.powf(exponent) * 100.0).round() / 100.0
 }
 
+pub fn fps_limit_index(limit: Option<u32>) -> usize {
+    let last = FPS_LIMITS.len() - 1;
+    limit.map_or(last, |fps| {
+        FPS_LIMITS
+            .iter()
+            .position(|c| c.is_some_and(|c| c >= fps))
+            .unwrap_or(last)
+    })
+}
+
+pub fn fps_limit_fraction(limit: Option<u32>) -> f32 {
+    fps_limit_index(limit) as f32 / (FPS_LIMITS.len() - 1) as f32
+}
+
+pub fn fps_limit_from_fraction(fraction: f32) -> Option<u32> {
+    let last = FPS_LIMITS.len() - 1;
+    let index = (fraction.clamp(0.0, 1.0) * last as f32).round() as usize;
+    FPS_LIMITS[index.min(last)]
+}
+
 fn slider_row(
     ui: &mut UI,
     card: Rect,
@@ -273,15 +300,27 @@ pub fn draw(
     let mut toggles = menu.toggles.clone();
     let mut vsync = menu.vsync;
     let mut sensitivity = menu.mouse_sensitivity;
+    let mut fps_limit = menu.fps_limit.filter(|_| cfg!(not(target_arch = "wasm32")));
     let z = style.z;
     let names: Vec<String> = world.input().actions.names().map(str::to_string).collect();
+    let fullscreen_label = tr(world, "menus.fullscreen");
+    let vsync_label = tr(world, "menus.vsync");
+    let check_size = ui.theme.font_size * 0.95;
+    let column = std::iter::once(&fullscreen_label)
+        .chain(vsync.is_some().then_some(&vsync_label))
+        .chain(toggles.iter().map(|t| &t.label))
+        .map(|label| ui.text_width(check_size, label) + 34.0 + CHECKBOX_GAP)
+        .fold((MENU_W - 80.0) / 2.0, f32::max);
+    let display = 1 + usize::from(vsync.is_some());
+    let rows = |n: usize| n.div_ceil(2) as f32 * TOGGLE_H;
     let (w, h) = match page {
-        Page::Main => (460.0, 396.0 + menu.extras.len() as f32 * 66.0),
+        Page::Main => (MENU_W, 396.0 + menu.extras.len() as f32 * 66.0),
         Page::Settings => (
-            460.0,
-            410.0
-                + toggles.len() as f32 * TOGGLE_H
-                + f32::from(u8::from(vsync.is_some())) * TOGGLE_H
+            80.0 + 2.0 * column,
+            410.0 - TOGGLE_H
+                + rows(display)
+                + rows(toggles.len())
+                + f32::from(u8::from(fps_limit.is_some())) * SLIDER_H
                 + f32::from(u8::from(sensitivity.is_some())) * SLIDER_H,
         ),
         Page::Controls => (520.0, 230.0 + names.len() as f32 * ROW_H),
@@ -391,28 +430,47 @@ pub fn draw(
                 }
                 y += SLIDER_H;
             }
+            let cell = |i: usize| {
+                let x = card.x + 40.0 + (i % 2) as f32 * column;
+                (x, (i / 2) as f32 * TOGGLE_H)
+            };
             out.fullscreen_toggled = ui
                 .add(
-                    Checkbox::new(fullscreen, &tr(world, "menus.fullscreen"))
+                    Checkbox::new(fullscreen, &fullscreen_label)
                         .at(card.x + 40.0, y)
                         .z(z + 0.02),
                 )
                 .changed();
             if let Some(on) = vsync.as_mut() {
-                y += TOGGLE_H;
+                let (x, dy) = cell(1);
                 out.vsync_toggled = ui
-                    .add(
-                        Checkbox::new(on, &tr(world, "menus.vsync"))
-                            .at(card.x + 40.0, y)
-                            .z(z + 0.02),
-                    )
+                    .add(Checkbox::new(on, &vsync_label).at(x, y + dy).z(z + 0.02))
                     .changed();
             }
+            y += rows(display);
+            if let Some(limit) = fps_limit.as_mut() {
+                let name = tr(world, "menus.fps_limit");
+                let shown = limit.map_or_else(|| tr(world, "menus.unlimited"), |f| f.to_string());
+                let mut fraction = fps_limit_fraction(*limit);
+                if slider_row(
+                    ui,
+                    card,
+                    y,
+                    (&name, &shown),
+                    &mut fraction,
+                    ("menu-fps-limit", 0),
+                ) {
+                    *limit = fps_limit_from_fraction(fraction);
+                    out.fps_limit_changed = true;
+                }
+                y += SLIDER_H;
+            }
             for (i, toggle) in toggles.iter_mut().enumerate() {
+                let (x, dy) = cell(i);
                 out.toggles_changed |= ui
                     .add(
                         Checkbox::new(&mut toggle.on, &toggle.label)
-                            .at(card.x + 40.0, y + (i + 1) as f32 * TOGGLE_H)
+                            .at(x, y + dy)
                             .z(z + 0.02),
                     )
                     .changed();
@@ -439,6 +497,9 @@ pub fn draw(
         }
         if out.sensitivity_changed {
             m.mouse_sensitivity = sensitivity;
+        }
+        if out.fps_limit_changed {
+            m.fps_limit = fps_limit;
         }
         if let Some(p) = next {
             if m.standalone && p == Page::Main {
@@ -590,6 +651,46 @@ mod tests {
             let s = sensitivity_from_fraction(fraction);
             assert_eq!(sensitivity_from_fraction(sensitivity_fraction(s)), s);
         }
+    }
+
+    #[test]
+    fn fps_limit_steps_cycle_through_the_choices() {
+        let shown: Vec<Option<u32>> = (0..FPS_LIMITS.len())
+            .map(|i| fps_limit_from_fraction(i as f32 / (FPS_LIMITS.len() - 1) as f32))
+            .collect();
+        assert_eq!(shown, FPS_LIMITS);
+        for limit in FPS_LIMITS {
+            assert_eq!(fps_limit_from_fraction(fps_limit_fraction(limit)), limit);
+        }
+        assert_eq!(fps_limit_fraction(None), 1.0);
+        assert_eq!(fps_limit_fraction(Some(30)), 0.0);
+    }
+
+    #[test]
+    fn fps_limit_off_the_list_snaps_up() {
+        assert_eq!(FPS_LIMITS[fps_limit_index(Some(20))], Some(30));
+        assert_eq!(FPS_LIMITS[fps_limit_index(Some(75))], Some(120));
+        assert_eq!(FPS_LIMITS[fps_limit_index(Some(1000))], None);
+    }
+
+    #[test]
+    fn fps_limit_stepper_moves_one_choice_per_click() {
+        let mut ui = UI::new();
+        let row = Rect::new(0.0, 0.0, 380.0, 40.0);
+        let steps = (FPS_LIMITS.len() - 1) as u32;
+        let mut fraction = fps_limit_fraction(Some(60));
+        ui.begin(
+            800.0,
+            600.0,
+            0.016,
+            crate::input::Pointer {
+                pos: (370.0, 20.0),
+                released: true,
+                ..Default::default()
+            },
+        );
+        ui.add(Stepper::new(&mut fraction, steps, row).id("fps"));
+        assert_eq!(fps_limit_from_fraction(fraction), Some(120));
     }
 
     #[test]

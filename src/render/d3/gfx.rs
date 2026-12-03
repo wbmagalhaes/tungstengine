@@ -28,6 +28,8 @@ pub struct GfxConfig {
     pub render_resolution: RenderResolution,
     pub upscale_filter: UpscaleFilter,
     pub vsync: bool,
+    pub fps_limit: Option<u32>,
+    pub background_fps: Option<u32>,
 }
 
 impl Default for GfxConfig {
@@ -38,6 +40,8 @@ impl Default for GfxConfig {
             render_resolution: RenderResolution::Native,
             upscale_filter: UpscaleFilter::default(),
             vsync: true,
+            fps_limit: None,
+            background_fps: Some(15),
         }
     }
 }
