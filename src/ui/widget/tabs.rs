@@ -1,3 +1,4 @@
+use crate::ui::focus::{NavOpts, Navigable};
 use std::f32::consts::FRAC_PI_2;
 
 use crate::animation::Ease;
@@ -27,11 +28,13 @@ pub struct Tabs<'a> {
     selected: usize,
     leading: Option<Leading<'a>>,
     id: u64,
+    nav: NavOpts,
 }
 
 impl<'a> Tabs<'a> {
     pub fn new(rect: Rect, labels: &'a [&'a str]) -> Self {
         Tabs {
+            nav: NavOpts::default(),
             rect,
             labels,
             width: 160.0,
@@ -62,6 +65,13 @@ impl<'a> Tabs<'a> {
     }
 }
 
+
+impl Navigable for Tabs<'_> {
+    fn nav_opts(&mut self) -> &mut NavOpts {
+        &mut self.nav
+    }
+}
+
 impl Widget for Tabs<'_> {
     type Out = Option<usize>;
 
@@ -73,7 +83,9 @@ impl Widget for Tabs<'_> {
         let pill_w = (total - INSET * (count + 1.0)) / count;
         let stride = pill_w + INSET;
         let track = Rect::new(at.x, at.y, total, at.h).with_z(at.z);
-        ui.field_box(track, false);
+        let focused = ui.focusable((self.id, "tabs"), track, self.nav);
+        let step = if focused { ui.take_nav_x() } else { 0 };
+        ui.field_box(track, focused && ui.nav_mode());
         let target = self.selected as f32;
         let spot = ui.transition((self.id, "tabs-slide"), target, SLIDE);
         let radius = (t.border_radius - INSET).max(0.0);
@@ -140,6 +152,11 @@ impl Widget for Tabs<'_> {
             if resp.clicked && !chosen {
                 pick = Some(k);
             }
+        }
+        let last = self.labels.len().saturating_sub(1) as i32;
+        let moved = (self.selected as i32 + step).clamp(0, last) as usize;
+        if pick.is_none() && step != 0 && moved != self.selected {
+            pick = Some(moved);
         }
         pick
     }

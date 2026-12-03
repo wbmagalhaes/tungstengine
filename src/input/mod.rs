@@ -37,6 +37,8 @@ pub struct Input {
     keys_struck: HashSet<KeyCode>,
     keys_released: HashSet<KeyCode>,
     key_held_time: HashMap<KeyCode, f32>,
+    nav_held: [Option<f32>; 4],
+    nav_repeat: [bool; 4],
 }
 
 impl Input {
@@ -47,6 +49,8 @@ impl Input {
         self.keys_pressed.clear();
         self.keys_struck.clear();
         self.key_held_time.clear();
+        self.nav_held = [None; 4];
+        self.nav_repeat = [false; 4];
         self.typed.clear();
         self.scroll = 0.0;
         self.mouse_motion = (0.0, 0.0);

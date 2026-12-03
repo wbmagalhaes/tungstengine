@@ -2,10 +2,47 @@ use super::{AxisDir, PadAxis, PadButton};
 use winit::keyboard::KeyCode;
 
 use super::Input;
-use crate::ui::EditInput;
+use crate::ui::{EditInput, NavInput};
 
 const REPEAT_DELAY: f32 = 0.2;
 const REPEAT_INTERVAL: f32 = 0.025;
+const NAV_DELAY: f32 = 0.35;
+const NAV_INTERVAL: f32 = 0.1;
+
+const NAV_DIRS: [(KeyCode, PadButton, PadAxis, AxisDir); 4] = [
+    (
+        KeyCode::ArrowUp,
+        PadButton::DpadUp,
+        PadAxis::LeftY,
+        AxisDir::Positive,
+    ),
+    (
+        KeyCode::ArrowDown,
+        PadButton::DpadDown,
+        PadAxis::LeftY,
+        AxisDir::Negative,
+    ),
+    (
+        KeyCode::ArrowLeft,
+        PadButton::DpadLeft,
+        PadAxis::LeftX,
+        AxisDir::Negative,
+    ),
+    (
+        KeyCode::ArrowRight,
+        PadButton::DpadRight,
+        PadAxis::LeftX,
+        AxisDir::Positive,
+    ),
+];
+
+fn crossed(before: f32, now: f32) -> bool {
+    if before < NAV_DELAY {
+        return now >= NAV_DELAY;
+    }
+    let step = |t: f32| ((t - NAV_DELAY) / NAV_INTERVAL).floor();
+    step(now) > step(before)
+}
 
 impl Input {
     pub fn set_key(&mut self, key: KeyCode, pressed: bool) {
@@ -35,6 +72,39 @@ impl Input {
             if fired {
                 self.keys_pressed.insert(*key);
             }
+        }
+        for (i, (key, button, axis, dir)) in NAV_DIRS.into_iter().enumerate() {
+            let held =
+                self.key_held(key) || self.pad_held(button) || self.pad_tilted(axis, dir);
+            let (time, fire) = match (held, self.nav_held[i]) {
+                (false, _) => (None, false),
+                (true, None) => (Some(0.0), false),
+                (true, Some(t)) => (Some(t + dt), crossed(t, t + dt)),
+            };
+            self.nav_held[i] = time;
+            self.nav_repeat[i] = fire;
+        }
+    }
+
+    pub fn nav_input(&self) -> NavInput {
+        let dir = |i: usize| {
+            let (key, button, axis, way) = NAV_DIRS[i];
+            self.nav_repeat[i]
+                || self.key_struck(key)
+                || self.pad_pressed(button)
+                || self.pad_flicked(axis, way)
+        };
+        let shift = self.key_held(KeyCode::ShiftLeft) || self.key_held(KeyCode::ShiftRight);
+        let tab = self.key_struck(KeyCode::Tab);
+        NavInput {
+            up: dir(0),
+            down: dir(1),
+            left: dir(2),
+            right: dir(3),
+            next: (tab && !shift) || self.pad_pressed(PadButton::RightBumper),
+            prev: (tab && shift) || self.pad_pressed(PadButton::LeftBumper),
+            confirm: self.confirm_struck(),
+            back: self.key_struck(KeyCode::Escape) || self.pad_pressed(PadButton::East),
         }
     }
 
@@ -143,5 +213,42 @@ mod tests {
         }
         assert_eq!(struck, 0);
         assert!(pressed > 0);
+    }
+
+    #[test]
+    fn nav_arrows_strike_then_repeat_slower_than_typing() {
+        let mut input = Input::default();
+        input.set_key(KeyCode::ArrowDown, true);
+        assert!(input.nav_input().down);
+        let mut fired = 0;
+        for _ in 0..60 {
+            input.end_frame();
+            input.tick(1.0 / 60.0);
+            fired += input.nav_input().down as u32;
+        }
+        assert!((5..=8).contains(&fired), "{fired}");
+        input.set_key(KeyCode::ArrowDown, false);
+        input.end_frame();
+        input.tick(1.0 / 60.0);
+        assert!(!input.nav_input().down);
+    }
+
+    #[test]
+    fn nav_reads_the_pad_and_confirm_never_repeats() {
+        let mut input = Input::default();
+        input.pad_connected(0);
+        input.set_pad_button(0, PadButton::DpadRight, true);
+        input.set_pad_button(0, PadButton::South, true);
+        let nav = input.nav_input();
+        assert!(nav.right && nav.confirm && !nav.left);
+        input.end_frame();
+        input.tick(0.1);
+        let nav = input.nav_input();
+        assert!(!nav.right && !nav.confirm);
+        input.set_pad_axis(0, PadAxis::LeftY, 0.9);
+        assert!(input.nav_input().up);
+        input.set_key(KeyCode::Tab, true);
+        input.set_key(KeyCode::ShiftLeft, true);
+        assert!(input.nav_input().prev);
     }
 }

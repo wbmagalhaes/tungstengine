@@ -15,9 +15,9 @@ pub fn ui_pass(
     frame_ui: fn(&mut World, &mut UI),
     (w, h, dt): (f32, f32, f32),
 ) {
-    let (cursor, edit) = world
+    let (cursor, edit, nav) = world
         .resource::<Input>()
-        .map(|i| (i.pointer(), i.edit_input()))
+        .map(|i| (i.pointer(), i.edit_input(), i.nav_input()))
         .unwrap_or_default();
     if let Ok(sprites) = world.resource::<Sprites>() {
         ui.set_sprites(sprites.shared());
@@ -25,6 +25,7 @@ pub fn ui_pass(
     ui.pixel_perfect = world.resource::<PixelPerfect>().is_ok_and(|p| p.0);
     ui.begin(w, h, dt, cursor);
     ui.set_edit(edit);
+    ui.set_nav(nav);
     frame_ui(world, ui);
     #[cfg(feature = "perf-overlay")]
     crate::perf::draw(world, ui);

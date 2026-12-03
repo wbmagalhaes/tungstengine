@@ -1,3 +1,4 @@
+use crate::ui::focus::{NavOpts, Navigable};
 use std::hash::Hash;
 
 use crate::animation::Ease;
@@ -18,16 +19,25 @@ pub struct RadioGroup<'a> {
     options: &'a [&'a str],
     selected: &'a mut usize,
     id: u64,
+    nav: NavOpts,
 }
 
 impl<'a> RadioGroup<'a> {
     pub fn new(rect: Rect, options: &'a [&'a str], selected: &'a mut usize, id: impl Hash) -> Self {
         RadioGroup {
+            nav: NavOpts::default(),
             rect,
             options,
             selected,
             id: key_hash(id),
         }
+    }
+}
+
+
+impl Navigable for RadioGroup<'_> {
+    fn nav_opts(&mut self) -> &mut NavOpts {
+        &mut self.nav
     }
 }
 
@@ -41,7 +51,7 @@ impl Widget for RadioGroup<'_> {
         let mut changed = false;
         for (k, label) in self.options.iter().enumerate() {
             let row = Rect::new(r.x, r.y + k as f32 * r.h, r.w, r.h).with_z(r.z);
-            let resp = ui.interact_curved(row, (self.id, k), HOVER);
+            let resp = ui.interact_nav_curved(row, (self.id, k), HOVER, self.nav.start_focus(self.nav.start_focus && k == *self.selected));
             if resp.clicked && *self.selected != k {
                 *self.selected = k;
                 changed = true;

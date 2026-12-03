@@ -1,3 +1,4 @@
+use crate::ui::focus::{NavOpts, Navigable};
 use std::hash::Hash;
 
 use crate::ui::SpriteDraw;
@@ -25,11 +26,13 @@ pub struct IconButton {
     icon: Icon,
     id: u64,
     enabled: bool,
+    nav: NavOpts,
 }
 
 impl IconButton {
     pub fn new(rect: Rect, icon: Icon, id: impl Hash) -> Self {
         IconButton {
+            nav: NavOpts::default(),
             rect,
             icon,
             id: key_hash(id),
@@ -43,6 +46,13 @@ impl IconButton {
     }
 }
 
+
+impl Navigable for IconButton {
+    fn nav_opts(&mut self) -> &mut NavOpts {
+        &mut self.nav
+    }
+}
+
 impl Widget for IconButton {
     type Out = Response;
 
@@ -51,6 +61,7 @@ impl Widget for IconButton {
         let button = Button::new(r, "")
             .id(self.id)
             .enabled(self.enabled)
+            .nav(self.nav)
             .hover(STILL)
             .active(STILL)
             .z(r.z);

@@ -1,3 +1,4 @@
+use crate::ui::focus::{NavOpts, Navigable};
 use crate::color::Color;
 use std::hash::Hash;
 
@@ -20,11 +21,13 @@ pub struct Checkbox<'a> {
     x: f32,
     y: f32,
     z: f32,
+    nav: NavOpts,
 }
 
 impl<'a> Checkbox<'a> {
     pub fn new(value: &'a mut bool, label: &'a str) -> Self {
         Checkbox {
+            nav: NavOpts::default(),
             value,
             label,
             x: 0.0,
@@ -59,6 +62,13 @@ pub(crate) fn check_box(ui: &mut UI, bx: Rect, id: impl Hash, checked: bool, edg
     }
 }
 
+
+impl Navigable for Checkbox<'_> {
+    fn nav_opts(&mut self) -> &mut NavOpts {
+        &mut self.nav
+    }
+}
+
 impl Widget for Checkbox<'_> {
     type Out = Response;
 
@@ -68,7 +78,7 @@ impl Widget for Checkbox<'_> {
         let (x, y, z) = (self.x, self.y, self.z);
         let w = ui.text_width(size, self.label) + 34.0;
         let r = Rect::new(x, y, w, 24.0).with_z(z);
-        let mut resp = ui.interact_curved(r, ("checkbox", self.label), BOX_HOVER);
+        let mut resp = ui.interact_nav_curved(r, ("checkbox", self.label), BOX_HOVER, self.nav);
         if resp.clicked {
             *self.value = !*self.value;
             resp.changed = true;

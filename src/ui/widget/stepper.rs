@@ -1,3 +1,4 @@
+use crate::ui::focus::{NavOpts, Navigable};
 use std::hash::Hash;
 
 use crate::animation::Ease;
@@ -24,11 +25,13 @@ pub struct Stepper<'a> {
     steps: u32,
     rect: Rect,
     id: u64,
+    nav: NavOpts,
 }
 
 impl<'a> Stepper<'a> {
     pub fn new(value: &'a mut f32, steps: u32, rect: Rect) -> Self {
         Stepper {
+            nav: NavOpts::default(),
             value,
             steps: steps.max(1),
             rect,
@@ -42,6 +45,13 @@ impl<'a> Stepper<'a> {
     }
 }
 
+
+impl Navigable for Stepper<'_> {
+    fn nav_opts(&mut self) -> &mut NavOpts {
+        &mut self.nav
+    }
+}
+
 impl Widget for Stepper<'_> {
     type Out = Response;
 
@@ -52,7 +62,11 @@ impl Widget for Stepper<'_> {
         let level = (*self.value * steps as f32).round() as i32;
         let mut next = level;
         let side = r.h.min(44.0);
-        ui.field_box(r, false);
+        let focused = ui.focusable((self.id, "stepper"), r, self.nav);
+        if focused {
+            next += ui.take_nav_x();
+        }
+        ui.field_box(r, focused && ui.nav_mode());
 
         let end_button = |ui: &mut UI, x: f32, key: &str, enabled: bool, plus: bool| {
             let zone = Rect::new(x, r.y, side, r.h)
@@ -110,6 +124,9 @@ impl Widget for Stepper<'_> {
             }
         }
         let mut resp = ui.interact_id(r, (self.id, "stepper"));
+        if ui.nav_mode() {
+            resp.hovered = focused;
+        }
         let next = next.clamp(0, steps);
         if next != level {
             *self.value = next as f32 / steps as f32;

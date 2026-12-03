@@ -1,3 +1,4 @@
+use crate::ui::focus::{NavOpts, Navigable};
 use std::hash::Hash;
 
 use crate::ui::immediate::{FieldLook, UI, key_hash};
@@ -21,11 +22,13 @@ pub struct NumberField<'a> {
     range: (f32, f32),
     per_px: f32,
     decimals: usize,
+    nav: NavOpts,
 }
 
 impl<'a> NumberField<'a> {
     pub fn new(rect: Rect, id: impl Hash, value: &'a mut f32, state: &'a mut NumberEdit) -> Self {
         NumberField {
+            nav: NavOpts::default(),
             rect,
             id: key_hash(id),
             value,
@@ -52,6 +55,13 @@ impl<'a> NumberField<'a> {
     }
 }
 
+
+impl Navigable for NumberField<'_> {
+    fn nav_opts(&mut self) -> &mut NavOpts {
+        &mut self.nav
+    }
+}
+
 impl Widget for NumberField<'_> {
     type Out = bool;
 
@@ -64,6 +74,7 @@ impl Widget for NumberField<'_> {
             range,
             per_px,
             decimals,
+            nav,
         } = self;
         let before = *value;
         let clamp = |v: f32| v.clamp(range.0, range.1);
@@ -98,6 +109,7 @@ impl Widget for NumberField<'_> {
             px: look.font_size,
             radii: look.border_radius,
             placeholder: None,
+            nav,
         };
         let entered = ui.field_line(id, rect, &mut state.text, field).entered;
         let now_focused = ui.focused_id() == Some(id);

@@ -1,3 +1,4 @@
+use crate::ui::focus::{NavOpts, Navigable};
 use std::f32::consts::FRAC_PI_2;
 
 use crate::animation::Ease;
@@ -21,11 +22,13 @@ pub struct Switch<'a> {
     x: f32,
     y: f32,
     z: f32,
+    nav: NavOpts,
 }
 
 impl<'a> Switch<'a> {
     pub fn new(value: &'a mut bool, label: &'a str) -> Self {
         Switch {
+            nav: NavOpts::default(),
             value,
             label,
             x: 0.0,
@@ -46,6 +49,13 @@ impl<'a> Switch<'a> {
     }
 }
 
+
+impl Navigable for Switch<'_> {
+    fn nav_opts(&mut self) -> &mut NavOpts {
+        &mut self.nav
+    }
+}
+
 impl Widget for Switch<'_> {
     type Out = Response;
 
@@ -55,7 +65,7 @@ impl Widget for Switch<'_> {
         let size = t.font_size;
         let width = TRACK_WIDTH + LABEL_GAP + ui.text_width(size, self.label);
         let area = Rect::new(x, y, width, TRACK_HEIGHT).with_z(z);
-        let mut resp = ui.interact_curved(area, ("switch", self.label), HOVER);
+        let mut resp = ui.interact_nav_curved(area, ("switch", self.label), HOVER, self.nav);
         if resp.clicked {
             *self.value = !*self.value;
             resp.changed = true;

@@ -212,6 +212,16 @@ impl Input {
         self.pads.iter().any(|p| p.pressed.contains(&button))
     }
 
+    pub(super) fn pad_held(&self, button: PadButton) -> bool {
+        self.pads.iter().any(|p| p.down.contains(&button))
+    }
+
+    pub(super) fn pad_tilted(&self, axis: PadAxis, dir: AxisDir) -> bool {
+        self.pads
+            .iter()
+            .any(|p| p.axis_value(axis, dir) >= AXIS_THRESHOLD)
+    }
+
     pub(super) fn pad_flicked(&self, axis: PadAxis, dir: AxisDir) -> bool {
         self.pads.iter().any(|p| {
             p.axis_value(axis, dir) >= AXIS_THRESHOLD && p.axis_was(axis, dir) < AXIS_THRESHOLD

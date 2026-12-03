@@ -1,3 +1,4 @@
+use crate::ui::focus::{NavOpts, Navigable};
 use std::hash::Hash;
 
 use crate::animation::Ease;
@@ -19,6 +20,7 @@ pub struct KeybindInput<'a> {
     captured: Option<Binding>,
     hint: &'a str,
     id: u64,
+    nav: NavOpts,
 }
 
 impl<'a> KeybindInput<'a> {
@@ -29,6 +31,7 @@ impl<'a> KeybindInput<'a> {
         id: impl Hash,
     ) -> Self {
         KeybindInput {
+            nav: NavOpts::default(),
             rect,
             binding,
             listening,
@@ -49,13 +52,20 @@ impl<'a> KeybindInput<'a> {
     }
 }
 
+
+impl Navigable for KeybindInput<'_> {
+    fn nav_opts(&mut self) -> &mut NavOpts {
+        &mut self.nav
+    }
+}
+
 impl Widget for KeybindInput<'_> {
     type Out = Response;
 
     fn render(self, ui: &mut UI) -> Response {
         let t = ui.theme;
         let r = self.rect;
-        let mut resp = ui.interact_curved(r, (self.id, "keybind"), HOVER);
+        let mut resp = ui.interact_nav_curved(r, (self.id, "keybind"), HOVER, self.nav);
         let listening = *self.listening;
         if let (true, Some(binding)) = (listening, self.captured) {
             *self.listening = false;

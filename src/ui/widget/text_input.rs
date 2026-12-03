@@ -1,3 +1,4 @@
+use crate::ui::focus::{NavOpts, Navigable};
 use std::hash::Hash;
 
 use crate::ui::immediate::{FieldLook, UI, key_hash};
@@ -11,11 +12,13 @@ pub struct TextInput<'a> {
     id: u64,
     buffer: &'a mut String,
     style: Style,
+    nav: NavOpts,
 }
 
 impl<'a> TextInput<'a> {
     pub fn new(rect: Rect, id: impl Hash, buffer: &'a mut String) -> Self {
         TextInput {
+            nav: NavOpts::default(),
             placeholder: None,
             rect,
             id: key_hash(id),
@@ -38,6 +41,13 @@ impl Styled for TextInput<'_> {
     }
 }
 
+
+impl Navigable for TextInput<'_> {
+    fn nav_opts(&mut self) -> &mut NavOpts {
+        &mut self.nav
+    }
+}
+
 impl Widget for TextInput<'_> {
     type Out = bool;
 
@@ -47,6 +57,7 @@ impl Widget for TextInput<'_> {
             px: look.font_size,
             radii: look.border_radius,
             placeholder: self.placeholder,
+            nav: self.nav,
         };
         ui.field_line(self.id, self.rect, self.buffer, field)
             .entered

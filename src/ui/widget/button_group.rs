@@ -1,17 +1,20 @@
+use crate::ui::focus::{NavOpts, Navigable};
+use std::f32::consts::FRAC_PI_2;
 use std::hash::Hash;
 
 use crate::animation::Ease;
 use crate::ui::immediate::{UI, key_hash};
 use crate::ui::rect::Rect;
-use crate::ui::style::Transition;
+use crate::ui::style::{ComputedStyle, LinearGradient, Transition};
 use crate::ui::widget::Widget;
 
-const BORDER: f32 = 1.0;
-const DIVIDER: f32 = 1.0;
-const PRESS_TINT: f32 = 0.6;
-const SELECTED_HOVER_TINT: f32 = 0.15;
+const INSET: f32 = 3.0;
+const FILL_START_ALPHA: f32 = 0.4;
+const FILL_END_ALPHA: f32 = 0.9;
+const HOVER_TINT: f32 = 0.08;
+const PRESS_TINT: f32 = 0.06;
+const SLIDE: Transition = Transition::new(0.2, Ease::OutCubic);
 const HOVER: Transition = Transition::new(0.08, Ease::OutCubic).exit(0.18, Ease::InOutQuad);
-const SELECT: Transition = Transition::new(0.16, Ease::OutCubic).exit(0.2, Ease::InOutQuad);
 const PRESS: Transition = Transition::new(0.06, Ease::OutQuad).exit(0.2, Ease::OutCubic);
 
 pub struct ButtonGroup<'a> {
@@ -19,11 +22,13 @@ pub struct ButtonGroup<'a> {
     options: &'a [&'a str],
     selected: &'a mut usize,
     id: u64,
+    nav: NavOpts,
 }
 
 impl<'a> ButtonGroup<'a> {
     pub fn new(rect: Rect, options: &'a [&'a str], selected: &'a mut usize, id: impl Hash) -> Self {
         ButtonGroup {
+            nav: NavOpts::default(),
             rect,
             options,
             selected,
@@ -33,7 +38,7 @@ impl<'a> ButtonGroup<'a> {
 
     fn segment_widths(&self, ui: &UI) -> Vec<f32> {
         let count = self.options.len() as f32;
-        let inner = self.rect.w - 2.0 * BORDER - DIVIDER * (count - 1.0);
+        let inner = self.rect.w - INSET * (count + 1.0);
         let size = ui.theme.font_size;
         let texts: Vec<f32> = self
             .options
@@ -45,6 +50,12 @@ impl<'a> ButtonGroup<'a> {
             return vec![inner / count; self.options.len()];
         }
         texts.into_iter().map(|w| w + extra).collect()
+    }
+}
+
+impl Navigable for ButtonGroup<'_> {
+    fn nav_opts(&mut self) -> &mut NavOpts {
+        &mut self.nav
     }
 }
 
@@ -61,66 +72,73 @@ impl Widget for ButtonGroup<'_> {
         let mut next = current;
         let mut acted = false;
 
-        if ui.is_focused(self.id) {
-            let edit = ui.edit_input();
-            if edit.left || edit.right {
-                next = if edit.left {
-                    next.saturating_sub(1)
-                } else {
-                    (next + 1).min(last)
-                };
-                acted = true;
-                ui.mark_keyboard();
-            }
-            if edit.escape || (ui.clicked && !r.contains(ui.cursor)) {
-                ui.set_focus(None);
-            }
+        let focused = ui.focusable(self.id, r, self.nav);
+        let step = if focused { ui.take_nav_x() } else { 0 };
+        if step != 0 {
+            next = (next as i32 + step).clamp(0, last as i32) as usize;
+            acted = true;
         }
 
         let widths = self.segment_widths(ui);
-        let mut x = r.x + BORDER;
+        let inner_h = r.h - INSET * 2.0;
+        let mut x = r.x + INSET;
         let mut cells = Vec::with_capacity(widths.len());
         for (k, w) in widths.iter().enumerate() {
-            let cell = Rect::new(x, r.y + BORDER, *w, r.h - 2.0 * BORDER).with_z(r.z + 0.001);
-            x += w + DIVIDER;
+            let cell = Rect::new(x, r.y + INSET, *w, inner_h).with_z(r.z);
+            x += w + INSET;
             let resp = ui.interact_curved(cell, (self.id, k), HOVER);
             if resp.clicked {
                 next = k;
                 acted = true;
-                ui.focus(self.id);
             }
             cells.push((cell, resp));
         }
 
-        ui.field_box(r, ui.is_focused(self.id));
-        let radius = (t.border_radius - BORDER).max(0.0);
+        ui.field_box(r, focused && ui.nav_mode());
+        let radius = (t.border_radius - INSET).max(0.0);
+        let spot = ui.transition((self.id, "slide"), next as f32, SLIDE);
+        let below = (spot.floor().max(0.0) as usize).min(last);
+        let above = (below + 1).min(last);
+        let blend = (spot - below as f32).clamp(0.0, 1.0);
+        let (a, b) = (cells[below].0, cells[above].0);
+        let pill = Rect::new(
+            a.x + (b.x - a.x) * blend,
+            a.y,
+            a.w + (b.w - a.w) * blend,
+            a.h,
+        )
+        .with_z(r.z + 0.001);
+        let look = ComputedStyle {
+            border_radius: [radius; 4],
+            gradient: Some(LinearGradient {
+                angle: FRAC_PI_2,
+                from: t.accent.with_alpha(FILL_START_ALPHA),
+                via: None,
+                to: t.accent.with_alpha(FILL_END_ALPHA),
+            }),
+            ..ComputedStyle::BASE
+        };
+        ui.fill_styled(pill, t.accent, &look);
+
         let size = t.font_size;
         for (k, (cell, resp)) in cells.into_iter().enumerate() {
-            let target = f32::from(u8::from(k == next));
-            let chosen = ui.transition((self.id, "selected", k), target, SELECT);
+            let chosen = k == next;
             let held = f32::from(u8::from(resp.pressed));
             let press = ui.transition((self.id, "press", k), held, PRESS);
-            let idle = t
-                .button_bg
-                .lerp(t.button_hover, resp.hover())
-                .lerp(t.button_active, press * PRESS_TINT);
-            let lit = t
-                .accent
-                .lerp(t.button_fg, resp.hover() * SELECTED_HOVER_TINT)
-                .lerp(t.button_active, press * PRESS_TINT);
-            let left = if k == 0 { radius } else { 0.0 };
-            let right = if k == last { radius } else { 0.0 };
-            ui.fill_corners(
-                cell,
-                idle.lerp(lit, chosen),
-                [left, right, right, left],
-                0.0,
-                t.panel_border,
-            );
+            let glow = if chosen { 0.0 } else { HOVER_TINT * resp.hover() };
+            let tint = glow + PRESS_TINT * press;
+            if tint > 0.0 {
+                ui.fill_round(
+                    cell.with_z(r.z + 0.001),
+                    t.button_fg.with_alpha(tint),
+                    radius,
+                );
+            }
+            let ink = if chosen { t.button_fg } else { t.label };
             let label = self.options[k];
             let tx = cell.x + (cell.w - ui.text_width(size, label)) / 2.0;
             let ty = cell.y + (cell.h - size) / 2.0;
-            ui.label(tx, ty, label, t.button_fg, size, r.z + 0.002);
+            ui.label(tx, ty, label, ink, size, r.z + 0.002);
         }
 
         if acted && next != *self.selected {
@@ -135,6 +153,7 @@ impl Widget for ButtonGroup<'_> {
 mod tests {
     use super::*;
     use crate::input::Pointer;
+    use crate::ui::focus::NavInput;
     use crate::ui::input::EditInput;
 
     const OPTIONS: [&str; 3] = ["a", "b", "c"];
@@ -150,6 +169,11 @@ mod tests {
                 ..Default::default()
             },
         );
+        ui.set_nav(NavInput {
+            left: edit.left,
+            right: edit.right,
+            ..Default::default()
+        });
         ui.set_edit(edit);
     }
 

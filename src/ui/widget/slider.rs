@@ -1,3 +1,4 @@
+use crate::ui::focus::{NavOpts, Navigable};
 use std::f32::consts::FRAC_PI_2;
 use std::hash::Hash;
 
@@ -16,6 +17,7 @@ const HANDLE_ACTIVE_SCALE: f32 = 1.6;
 const HANDLE_GLOW: f32 = 7.0;
 const HANDLE_GLOW_ALPHA: f32 = 0.3;
 const HOVER_SHARE: f32 = 0.35;
+const KEY_SHARE: f32 = 0.05;
 const HANDLE_FADE: Transition = Transition::new(0.1, Ease::OutCubic).exit(0.25, Ease::InOutQuad);
 const HANDLE_LIGHT: f32 = 0.45;
 const HANDLE_TRANSITION: Transition = Transition::new(0.1, Ease::OutBack).exit(0.2, Ease::OutCubic);
@@ -29,11 +31,13 @@ pub struct Slider<'a> {
     min: f32,
     max: f32,
     step: f32,
+    nav: NavOpts,
 }
 
 impl<'a> Slider<'a> {
     pub fn new(value: &'a mut f32, rect: Rect, id: impl Hash) -> Self {
         Slider {
+            nav: NavOpts::default(),
             value,
             rect,
             id: key_hash(id),
@@ -67,13 +71,35 @@ impl<'a> Slider<'a> {
     }
 }
 
+
+impl Navigable for Slider<'_> {
+    fn nav_opts(&mut self) -> &mut NavOpts {
+        &mut self.nav
+    }
+}
+
 impl Widget for Slider<'_> {
     type Out = Response;
 
     fn render(self, ui: &mut UI) -> Response {
         let t = ui.theme;
         let r = self.rect;
+        let focused = ui.focusable((self.id, "slider"), r, self.nav);
         let mut resp = ui.interact_id(r, (self.id, "slider"));
+        if ui.nav_mode() {
+            resp.hovered = focused;
+        }
+        let step = if focused { ui.take_nav_x() } else { 0 };
+        if step != 0 {
+            let unit = if self.step > 0.0 {
+                self.step
+            } else {
+                (self.max - self.min) * KEY_SHARE
+            };
+            let next = (*self.value + unit * step as f32).clamp(self.min, self.max);
+            resp.changed = next != *self.value;
+            *self.value = next;
+        }
         if resp.pressed {
             ui.active_slider = Some(self.id);
         }
@@ -97,7 +123,12 @@ impl Widget for Slider<'_> {
         let share = ((*self.value - self.min) / span).clamp(0.0, 1.0);
         let at = r.x + r.w * share;
         let radius = t.border_radius;
-        ui.fill_bordered(r, t.field_bg, radius, 1.0, t.panel_border);
+        let edge = if focused && ui.nav_mode() {
+            t.accent
+        } else {
+            t.panel_border
+        };
+        ui.fill_bordered(r, t.field_bg, radius, 1.0, edge);
 
         let inner = r.with_padding(FILL_INSET).inner().with_z(r.z);
         ui.push_clip_round(inner, (radius - FILL_INSET).max(0.0));

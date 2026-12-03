@@ -1,3 +1,4 @@
+use crate::ui::focus::{NavOpts, Navigable};
 use std::hash::Hash;
 
 use crate::ui::font;
@@ -14,6 +15,7 @@ pub struct TextArea<'a> {
     buffer: &'a mut String,
     style: Style,
     placeholder: Option<&'a str>,
+    nav: NavOpts,
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -68,6 +70,7 @@ fn layout(chars: &[char], face: font::Font, px: f32, max_w: f32) -> Vec<Row> {
 impl<'a> TextArea<'a> {
     pub fn new(rect: Rect, id: impl Hash, buffer: &'a mut String) -> Self {
         TextArea {
+            nav: NavOpts::default(),
             rect,
             id: key_hash(id),
             buffer,
@@ -96,6 +99,13 @@ impl Styled for TextArea<'_> {
     }
 }
 
+
+impl Navigable for TextArea<'_> {
+    fn nav_opts(&mut self) -> &mut NavOpts {
+        &mut self.nav
+    }
+}
+
 impl Widget for TextArea<'_> {
     type Out = bool;
 
@@ -105,6 +115,7 @@ impl Widget for TextArea<'_> {
             px: look.font_size,
             radii: look.border_radius,
             placeholder: self.placeholder,
+            nav: self.nav,
         };
         ui.field_area(self.id, self.rect, self.buffer, field, true)
             .changed

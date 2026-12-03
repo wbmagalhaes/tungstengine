@@ -1,3 +1,4 @@
+use crate::ui::focus::{NavOpts, Navigable};
 use crate::animation::Ease;
 use crate::ui::animation::Anim;
 use crate::ui::style::Styled;
@@ -95,14 +96,19 @@ fn clear_button(ui: &mut UI, r: Rect, id: u64) -> bool {
 fn head(
     ui: &mut UI,
     r: Rect,
-    id: u64,
+    (id, nav): (u64, NavOpts),
     (text, hint, leading): (&str, Option<&str>, Option<Decorate>),
     state: &mut DropState,
 ) -> bool {
     let t = ui.theme;
     let size = t.font_size;
-    let resp = ui.interact_curved(r, (id, "head"), HEAD_HOVER);
+    let resp = ui.interact_nav_curved(r, (id, "head"), HEAD_HOVER, nav);
     ui.field_box(r, state.open || resp.hovered);
+    if state.open && ui.nav().back {
+        state.open = false;
+        ui.nav_focus((id, "head"));
+        return false;
+    }
     let empty = text.is_empty();
     let (shown, ink) = match hint.filter(|_| empty) {
         Some(hint) => (hint, t.label.with_alpha(HINT_ALPHA)),
@@ -193,8 +199,14 @@ fn popup(
         if row.y + row.h < view.y || row.y > view.y + view.h {
             continue;
         }
-        let resp = ui.interact_curved(row.intersect(view).with_z(z + 0.001), (id, *opt), ROW_HOVER);
         let m = mark(opt);
+        let row_nav = NavOpts {
+            can_focus: !matches!(m, Mark::Disabled),
+            start_focus: matches!(m, Mark::Current),
+            order: None,
+        };
+        let hit = row.intersect(view).with_z(z + 0.001);
+        let resp = ui.interact_nav_curved(hit, (id, *opt), ROW_HOVER, row_nav);
         if resp.hover() > 0.0 {
             let soft = t.button_fg.with_alpha(ROW_HOVER_TINT * resp.hover());
             ui.fill(row, soft);
@@ -264,6 +276,7 @@ pub struct Dropdown<'a> {
     placeholder: Option<&'a str>,
     clearable: bool,
     id: u64,
+    nav: NavOpts,
 }
 
 impl<'a> Dropdown<'a> {
@@ -275,6 +288,7 @@ impl<'a> Dropdown<'a> {
         id: impl Hash,
     ) -> Self {
         Dropdown {
+            nav: NavOpts::default(),
             rect,
             options,
             selected,
@@ -308,6 +322,13 @@ impl<'a> Dropdown<'a> {
     }
 }
 
+
+impl Navigable for Dropdown<'_> {
+    fn nav_opts(&mut self) -> &mut NavOpts {
+        &mut self.nav
+    }
+}
+
 impl Widget for Dropdown<'_> {
     type Out = bool;
 
@@ -328,7 +349,7 @@ impl Widget for Dropdown<'_> {
         if head(
             ui,
             self.rect,
-            self.id,
+            (self.id, self.nav),
             (&text, self.placeholder, self.leading),
             self.state,
         ) || !self.state.open
@@ -360,6 +381,7 @@ impl Widget for Dropdown<'_> {
         match picked {
             Some(p) => {
                 self.state.open = false;
+                ui.nav_focus((self.id, "head"));
                 let changed = p != *self.selected;
                 *self.selected = p;
                 changed
@@ -378,6 +400,7 @@ pub struct MultiSelect<'a> {
     placeholder: Option<&'a str>,
     clearable: bool,
     id: u64,
+    nav: NavOpts,
 }
 
 impl<'a> MultiSelect<'a> {
@@ -389,6 +412,7 @@ impl<'a> MultiSelect<'a> {
         id: impl Hash,
     ) -> Self {
         MultiSelect {
+            nav: NavOpts::default(),
             rect,
             options,
             selected,
@@ -416,6 +440,13 @@ impl<'a> MultiSelect<'a> {
     }
 }
 
+
+impl Navigable for MultiSelect<'_> {
+    fn nav_opts(&mut self) -> &mut NavOpts {
+        &mut self.nav
+    }
+}
+
 impl Widget for MultiSelect<'_> {
     type Out = bool;
 
@@ -429,7 +460,7 @@ impl Widget for MultiSelect<'_> {
         if head(
             ui,
             self.rect,
-            self.id,
+            (self.id, self.nav),
             (&summary, self.placeholder, None),
             self.state,
         ) || !self.state.open

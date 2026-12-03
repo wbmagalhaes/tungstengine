@@ -1,9 +1,10 @@
+use crate::ui::focus::{NavOpts, Navigable};
 use std::f32::consts::FRAC_PI_2;
 use std::hash::Hash;
 
 use crate::animation::Ease;
 use crate::color::Color;
-use crate::ui::immediate::{UI, key_hash};
+use crate::ui::immediate::{HOVER_TRANSITION, UI, key_hash};
 use crate::ui::rect::Rect;
 use crate::ui::style::{ComputedStyle, LinearGradient, Stateful, Style, Styled, Transition};
 use crate::ui::widget::{Response, Widget};
@@ -42,11 +43,13 @@ pub struct Button<'a> {
     enabled: bool,
     mode: Mode,
     text_left: bool,
+    nav: NavOpts,
 }
 
 impl<'a> Button<'a> {
     pub fn new(rect: Rect, label: &'a str) -> Self {
         Button {
+            nav: NavOpts::default(),
             rect,
             label,
             id: None,
@@ -100,6 +103,13 @@ impl Stateful for Button<'_> {
     }
 }
 
+
+impl Navigable for Button<'_> {
+    fn nav_opts(&mut self) -> &mut NavOpts {
+        &mut self.nav
+    }
+}
+
 impl Widget for Button<'_> {
     type Out = Response;
 
@@ -107,10 +117,21 @@ impl Widget for Button<'_> {
         let theme = ui.theme.button(self.enabled);
         let style = self.style.computed(theme.normal);
         let id = self.id.unwrap_or_else(|| key_hash(self.label));
-        let mut resp = match self.id {
-            Some(id) => ui.interact_hashed(self.rect, id),
-            None => ui.interact(self.rect, self.label),
+        let z = match self.style.z {
+            Some(z) => z,
+            None if self.rect.z != 0.0 => self.rect.z,
+            None => style.z,
         };
+        let hit = match self.id {
+            Some(id) => id,
+            None => ui.widget_id(self.label),
+        };
+        let nav = NavOpts {
+            can_focus: self.nav.can_focus && self.enabled,
+            ..self.nav
+        };
+        let mut resp = ui.interact_nav_hashed(self.rect.with_z(z), hit, HOVER_TRANSITION, nav);
+        resp.rect = self.rect;
         let own = Style {
             transition: self.style.transition,
             ..Style::NONE
@@ -135,11 +156,6 @@ impl Widget for Button<'_> {
         let (radius, size, edge) = (look.border_radius, look.border_size, look.border_color);
 
         let first_draw = ui.draws.len();
-        let z = match self.style.z {
-            Some(z) => z,
-            None if self.rect.z != 0.0 => self.rect.z,
-            None => style.z,
-        };
         let rect = self.rect.with_z(z);
         let outer = Rect::new(
             rect.x - size,

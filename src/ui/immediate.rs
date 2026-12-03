@@ -7,6 +7,7 @@ use crate::sprites::SharedSprites;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 
 use super::animation::{Anim, Presence, apply_anim, bbox_center};
+use super::focus::{self, Focusable, NavInput, NavOpts};
 use super::font;
 use super::input::{EditInput, next_word, prev_word};
 use super::layout::{Dir, Layout};
@@ -31,7 +32,7 @@ struct ScrollState {
     drag: Option<bool>,
 }
 const PLACEHOLDER_ALPHA: f32 = 0.45;
-const HOVER_TRANSITION: Transition =
+pub(crate) const HOVER_TRANSITION: Transition =
     Transition::new(0.12, Ease::OutCubic).exit(0.22, Ease::InOutQuad);
 
 #[derive(Clone, Copy)]
@@ -117,6 +118,7 @@ pub struct FieldLook<'a> {
     pub px: f32,
     pub radii: [f32; 4],
     pub placeholder: Option<&'a str>,
+    pub nav: NavOpts,
 }
 
 #[derive(Clone, Debug)]
@@ -180,6 +182,16 @@ pub struct UI {
     capture_z: f32,
     clip_stack: Vec<Rect>,
     clip_rounds: Vec<Option<ClipRound>>,
+    nav: NavInput,
+    nav_focus: Option<u64>,
+    nav_mode: bool,
+    nav_first: bool,
+    focusables: Vec<Focusable>,
+    nav_floor: f32,
+    nav_floor_prev: f32,
+    last_cursor: (f32, f32),
+    pointer_moved: bool,
+    pointer_focused: bool,
     wrap_cache: RefCell<WrapCache>,
     wrap_scratch: Vec<(usize, usize)>,
 }
@@ -259,6 +271,123 @@ impl UI {
         self.focus == Some(key_hash(id))
     }
 
+    pub fn set_nav(&mut self, nav: NavInput) {
+        if self.focus.is_some() {
+            return;
+        }
+        self.nav.merge(nav);
+        if nav.moves() {
+            self.nav_mode = true;
+        }
+    }
+
+    pub fn nav(&self) -> NavInput {
+        self.nav
+    }
+
+    pub fn freeze_nav(&mut self) {
+        self.nav = NavInput::default();
+        self.pointer_moved = false;
+    }
+
+    pub fn nav_mode(&self) -> bool {
+        self.nav_mode
+    }
+
+    pub fn nav_focused_id(&self) -> Option<u64> {
+        self.nav_focus
+    }
+
+    pub fn nav_focus(&mut self, id: impl Hash) {
+        self.nav_focus = Some(self.scoped(key_hash(id)));
+    }
+
+    pub fn focus_first(&mut self) {
+        self.nav_first = true;
+    }
+
+    pub fn nav_modal(&mut self, z: f32) {
+        self.nav_floor = self.nav_floor.max(z);
+    }
+
+    pub fn take_confirm(&mut self) -> bool {
+        std::mem::take(&mut self.nav.confirm)
+    }
+
+    pub fn take_nav_x(&mut self) -> i32 {
+        let step = i32::from(self.nav.right) - i32::from(self.nav.left);
+        self.nav.left = false;
+        self.nav.right = false;
+        step
+    }
+
+    pub fn take_nav_y(&mut self) -> i32 {
+        let step = i32::from(self.nav.down) - i32::from(self.nav.up);
+        self.nav.up = false;
+        self.nav.down = false;
+        step
+    }
+
+    fn pointer_hits(&self, rect: Rect) -> bool {
+        let blocker = self.capture_z.max(self.block_z);
+        let visible = self
+            .clip_stack
+            .last()
+            .is_none_or(|c| c.contains(self.cursor));
+        rect.contains(self.cursor) && rect.z >= blocker && visible
+    }
+
+    pub fn focusable(&mut self, id: impl Hash, rect: Rect, opts: NavOpts) -> bool {
+        let id = self.scoped(key_hash(id));
+        self.focusable_hashed(id, rect, opts)
+    }
+
+    pub fn focusable_hashed(&mut self, id: u64, rect: Rect, opts: NavOpts) -> bool {
+        if !opts.can_focus || self.clip_stack.last().is_some_and(|c| !c.overlaps(rect)) {
+            return false;
+        }
+        self.focusables.push(Focusable { id, rect, opts });
+        let hit = self.pointer_hits(rect);
+        if hit && self.pointer_moved {
+            self.nav_focus = Some(id);
+            self.pointer_focused = true;
+        }
+        let in_scope = rect.z >= self.nav_floor_prev.max(self.nav_floor);
+        self.nav_focus == Some(id) && in_scope && (self.nav_mode || hit)
+    }
+
+    fn resolve_nav(&mut self) {
+        if self.pointer_moved && (self.down || self.clicked) && !self.pointer_focused {
+            self.nav_focus = None;
+        }
+        let floor = self.nav_floor;
+        let mut pool: Vec<Focusable> = Vec::with_capacity(self.focusables.len());
+        for f in &self.focusables {
+            if f.rect.z >= floor && !pool.iter().any(|seen| seen.id == f.id) {
+                pool.push(*f);
+            }
+        }
+        focus::order_pool(&mut pool);
+        if self
+            .nav_focus
+            .is_some_and(|f| !pool.iter().any(|p| p.id == f))
+        {
+            self.nav_focus = None;
+        }
+        let first = std::mem::take(&mut self.nav_first) && self.nav_mode;
+        if first {
+            self.nav_focus = focus::start(&pool);
+        } else if self.nav_focus.is_none() {
+            if self.nav_mode {
+                self.nav_focus = focus::resolve(&pool, None, self.nav);
+            }
+        } else if self.nav.moves()
+            && let Some(next) = focus::resolve(&pool, self.nav_focus, self.nav)
+        {
+            self.nav_focus = Some(next);
+        }
+    }
+
     pub fn backdrop(&mut self) {
         self.add(Backdrop::new());
     }
@@ -295,6 +424,16 @@ impl UI {
         self.pointer_used = false;
         self.capture_z = self.block_z;
         self.block_z = 0.0;
+        self.focusables.clear();
+        self.nav_floor_prev = self.nav_floor;
+        self.nav_floor = f32::NEG_INFINITY;
+        self.nav = NavInput::default();
+        self.pointer_focused = false;
+        self.pointer_moved = cursor.pos != self.last_cursor || cursor.pressed || cursor.released;
+        self.last_cursor = cursor.pos;
+        if self.pointer_moved {
+            self.nav_mode = false;
+        }
 
         self.cursor = cursor.pos;
         self.clicked = cursor.released;
@@ -368,11 +507,13 @@ impl UI {
         key: u64,
         rect: Rect,
         value: &mut String,
-        (radii, multiline): ([f32; 4], bool),
+        (radii, multiline, nav): ([f32; 4], bool, NavOpts),
         hit: impl Fn(&Self, &str) -> usize,
         vertical: impl Fn(&Self, &str, usize, i32) -> usize,
     ) -> (FieldResponse, bool, usize, usize) {
         let hover = self.pointer_over(rect);
+        let nav_focused = self.focusable_hashed(key, rect, nav);
+        let editing_before = self.focus == Some(key);
         let edit = self.edit.clone();
         let len = value.chars().count();
         let (mut caret, mut anchor) = self.carets.get(&key).copied().unwrap_or((len, len));
@@ -508,8 +649,14 @@ impl UI {
                 self.focus = None;
             }
         }
+        if nav_focused && !editing_before && self.focus.is_none() && self.take_confirm() {
+            self.focus_text = value.clone();
+            self.focus = Some(key);
+            let end = value.chars().count();
+            (caret, anchor) = (end, end);
+        }
         self.carets.insert(key, (caret, anchor));
-        self.field_corners(rect, focused, radii);
+        self.field_corners(rect, focused || nav_focused, radii);
         out.focused = focused;
         (out, focused, caret, anchor)
     }
@@ -569,6 +716,7 @@ impl UI {
             px: (rect.h * 0.55).min(15.0),
             radii: [self.theme.border_radius; 4],
             placeholder: None,
+            nav: NavOpts::default(),
         };
         self.field_line(key_hash(id), rect, value, look)
     }
@@ -590,7 +738,7 @@ impl UI {
             key,
             rect,
             value,
-            (look.radii, false),
+            (look.radii, false, look.nav),
             |ui, v| {
                 let shift = shift_of(ui, v, prev.min(v.chars().count()));
                 ui.nearest_char(px, v, ui.cursor.0 - rect.x - FIELD_PAD + shift)
@@ -657,6 +805,7 @@ impl UI {
             px: 14.0,
             radii: [self.theme.border_radius; 4],
             placeholder: None,
+            nav: NavOpts::default(),
         };
         self.field_area(key_hash(id), rect, value, look, false)
     }
@@ -689,7 +838,7 @@ impl UI {
             key,
             rect,
             value,
-            (look.radii, multiline),
+            (look.radii, multiline, look.nav),
             |ui, v| {
                 let spans = ui.wrapped_spans(px, v, width);
                 let first = first_of(&spans, prev.min(v.chars().count()));
@@ -877,6 +1026,9 @@ impl UI {
     }
 
     pub fn block_pointer(&mut self, rect: Rect) {
+        if rect.x <= 0.0 && rect.y <= 0.0 && rect.w >= self.width && rect.h >= self.height {
+            self.nav_modal(rect.z);
+        }
         if rect.contains(self.cursor) {
             self.pointer_used = true;
             self.block_z = self.block_z.max(rect.z);
@@ -1995,6 +2147,7 @@ impl UI {
     }
 
     pub fn finish(&mut self) {
+        self.resolve_nav();
         let dt = self.dt;
         let mut replay: Vec<DrawRect> = Vec::new();
         let mut remove: Vec<u64> = Vec::new();
@@ -2080,24 +2233,56 @@ impl UI {
 
     pub fn interact_curved(&mut self, rect: Rect, id: impl Hash, curve: Transition) -> Response {
         let id = self.scoped(key_hash(id));
-        self.interact_with(rect, id, curve)
+        self.interact_with(rect, id, curve, false)
     }
 
     pub fn interact_hashed(&mut self, rect: Rect, id: u64) -> Response {
-        self.interact_with(rect, id, HOVER_TRANSITION)
+        self.interact_with(rect, id, HOVER_TRANSITION, false)
     }
 
-    fn interact_with(&mut self, rect: Rect, id: u64, curve: Transition) -> Response {
+    pub fn interact_nav(&mut self, rect: Rect, id: impl Hash, opts: NavOpts) -> Response {
+        let id = self.scoped(key_hash(id));
+        self.interact_nav_hashed(rect, id, HOVER_TRANSITION, opts)
+    }
+
+    pub fn interact_nav_curved(
+        &mut self,
+        rect: Rect,
+        id: impl Hash,
+        curve: Transition,
+        opts: NavOpts,
+    ) -> Response {
+        let id = self.scoped(key_hash(id));
+        self.interact_nav_hashed(rect, id, curve, opts)
+    }
+
+    pub fn interact_nav_hashed(
+        &mut self,
+        rect: Rect,
+        id: u64,
+        curve: Transition,
+        opts: NavOpts,
+    ) -> Response {
+        let focused = self.focusable_hashed(id, rect, opts);
+        let mut resp = self.interact_with(rect, id, curve, focused);
+        if focused && self.take_confirm() {
+            resp.clicked = true;
+        }
+        resp
+    }
+
+    fn interact_with(&mut self, rect: Rect, id: u64, curve: Transition, focused: bool) -> Response {
         if self.record_hits && self.clip_stack.last().is_none_or(|c| c.overlaps(rect)) {
             self.hits.push((id, rect));
         }
-        let hover = self.pointer_over(rect);
+        let pointed = self.pointer_over(rect);
+        let hover = if self.nav_mode { focused } else { pointed };
         let (entered, exited) = self.hover_edges(id, hover);
         let t = self.transition((id, "hover"), if hover { 1.0 } else { 0.0 }, curve);
         Response {
             hovered: hover,
-            clicked: hover && self.clicked,
-            pressed: hover && self.pressed,
+            clicked: pointed && self.clicked,
+            pressed: pointed && self.pressed,
             hover: t,
             entered,
             exited,
@@ -2487,5 +2672,237 @@ mod scope_tests {
         assert_ne!(inner, other);
         ui.begin(100.0, 100.0, 0.016, Pointer::default());
         assert_eq!(ui.widget_id("a"), plain);
+    }
+}
+
+#[cfg(test)]
+mod nav_tests {
+    use super::*;
+    use crate::ui::focus::Navigable;
+
+    fn begin(ui: &mut UI, at: (f32, f32), nav: NavInput) {
+        ui.begin(
+            800.0,
+            600.0,
+            0.016,
+            Pointer {
+                pos: at,
+                ..Default::default()
+            },
+        );
+        ui.set_nav(nav);
+    }
+
+    fn down() -> NavInput {
+        NavInput {
+            down: true,
+            ..Default::default()
+        }
+    }
+
+    fn confirm() -> NavInput {
+        NavInput {
+            confirm: true,
+            ..Default::default()
+        }
+    }
+
+    fn row(ui: &mut UI, n: usize) -> Response {
+        let r = Rect::new(10.0, 10.0 + n as f32 * 50.0, 200.0, 40.0);
+        ui.add(Button::new(r, "row").id(("row", n)))
+    }
+
+    fn rows(ui: &mut UI, count: usize) -> Vec<Response> {
+        let out = (0..count).map(|n| row(ui, n)).collect();
+        ui.finish();
+        out
+    }
+
+    fn focused_row(ui: &UI) -> Option<usize> {
+        (0..8).find(|n| ui.nav_focused_id() == Some(key_hash(("row", *n))))
+    }
+
+    #[test]
+    fn arrows_walk_a_column_and_focus_reads_as_hover() {
+        let mut ui = UI::new();
+        let far = (700.0, 500.0);
+        begin(&mut ui, far, NavInput::default());
+        rows(&mut ui, 3);
+        assert_eq!(focused_row(&ui), None);
+        begin(&mut ui, far, down());
+        rows(&mut ui, 3);
+        assert_eq!(focused_row(&ui), Some(0));
+        begin(&mut ui, far, down());
+        rows(&mut ui, 3);
+        assert_eq!(focused_row(&ui), Some(1));
+        begin(&mut ui, far, NavInput::default());
+        let out = rows(&mut ui, 3);
+        assert!(out[1].hovered() && !out[0].hovered());
+    }
+
+    #[test]
+    fn confirm_clicks_the_focused_button_only() {
+        let mut ui = UI::new();
+        let far = (700.0, 500.0);
+        begin(&mut ui, far, down());
+        rows(&mut ui, 2);
+        begin(&mut ui, far, confirm());
+        let out = rows(&mut ui, 2);
+        assert!(out[0].clicked() && !out[1].clicked());
+    }
+
+    #[test]
+    fn focus_drops_when_the_widget_disappears() {
+        let mut ui = UI::new();
+        let far = (700.0, 500.0);
+        begin(&mut ui, far, down());
+        rows(&mut ui, 1);
+        begin(&mut ui, far, NavInput::default());
+        ui.finish();
+        assert_eq!(ui.nav_focused_id(), None);
+    }
+
+    #[test]
+    fn moving_the_pointer_moves_focus_and_a_still_pointer_lets_keys_win() {
+        let mut ui = UI::new();
+        begin(&mut ui, (50.0, 75.0), NavInput::default());
+        rows(&mut ui, 3);
+        assert_eq!(focused_row(&ui), Some(1));
+        begin(&mut ui, (50.0, 75.0), down());
+        rows(&mut ui, 3);
+        assert_eq!(focused_row(&ui), Some(2));
+        begin(&mut ui, (50.0, 75.0), NavInput::default());
+        let out = rows(&mut ui, 3);
+        assert!(out[2].hovered() && !out[1].hovered());
+        begin(&mut ui, (50.0, 25.0), NavInput::default());
+        let out = rows(&mut ui, 3);
+        assert_eq!(focused_row(&ui), Some(0));
+        assert!(out[0].hovered() && !out[2].hovered());
+    }
+
+    #[test]
+    fn a_full_screen_blocker_scopes_navigation_to_its_layer() {
+        let mut ui = UI::new();
+        let far = (700.0, 500.0);
+        let modal = |ui: &mut UI, nav: NavInput| {
+            begin(ui, far, nav);
+            let under = row(ui, 0);
+            ui.block_pointer(Rect::new(0.0, 0.0, 800.0, 600.0).with_z(10.0));
+            let r = Rect::new(300.0, 300.0, 100.0, 40.0).with_z(11.0);
+            let over = ui.add(Button::new(r, "ok").id("over"));
+            ui.finish();
+            (under, over)
+        };
+        modal(&mut ui, down());
+        assert_eq!(ui.nav_focused_id(), Some(key_hash("over")));
+        modal(&mut ui, NavInput::default());
+        ui.nav_focus(("row", 0));
+        let (under, _) = modal(&mut ui, confirm());
+        assert!(!under.clicked());
+        assert_eq!(ui.nav_focused_id(), Some(key_hash("over")));
+    }
+
+    #[test]
+    fn start_focus_and_can_focus_pick_where_a_screen_opens() {
+        let mut ui = UI::new();
+        let far = (700.0, 500.0);
+        let screen = |ui: &mut UI, nav: NavInput| {
+            begin(ui, far, nav);
+            for n in 0..3 {
+                let r = Rect::new(10.0, 10.0 + n as f32 * 50.0, 200.0, 40.0);
+                ui.add(
+                    Button::new(r, "row")
+                        .id(("row", n))
+                        .can_focus(n != 0)
+                        .start_focus(n == 2),
+                );
+            }
+            ui.finish();
+        };
+        screen(&mut ui, down());
+        assert_eq!(focused_row(&ui), Some(2));
+        screen(&mut ui, NavInput {
+            up: true,
+            ..Default::default()
+        });
+        assert_eq!(focused_row(&ui), Some(1));
+        screen(&mut ui, NavInput {
+            up: true,
+            ..Default::default()
+        });
+        assert_eq!(focused_row(&ui), Some(1));
+    }
+
+    #[test]
+    fn nav_order_puts_a_widget_last_for_tab() {
+        let mut ui = UI::new();
+        let far = (700.0, 500.0);
+        let tab = NavInput {
+            next: true,
+            ..Default::default()
+        };
+        let screen = |ui: &mut UI, nav: NavInput| {
+            begin(ui, far, nav);
+            for n in 0..3 {
+                let r = Rect::new(10.0, 10.0 + n as f32 * 50.0, 200.0, 40.0);
+                let order = if n == 0 { 1 } else { 0 };
+                ui.add(Button::new(r, "row").id(("row", n)).nav_order(order));
+            }
+            ui.finish();
+        };
+        screen(&mut ui, tab);
+        assert_eq!(focused_row(&ui), Some(1));
+        screen(&mut ui, tab);
+        assert_eq!(focused_row(&ui), Some(2));
+        screen(&mut ui, tab);
+        assert_eq!(focused_row(&ui), Some(0));
+    }
+
+    #[test]
+    fn focus_first_only_applies_after_keys() {
+        let mut ui = UI::new();
+        begin(&mut ui, (50.0, 75.0), NavInput::default());
+        rows(&mut ui, 3);
+        begin(&mut ui, (50.0, 75.0), NavInput::default());
+        ui.focus_first();
+        rows(&mut ui, 3);
+        assert_eq!(focused_row(&ui), Some(1));
+        begin(&mut ui, (50.0, 75.0), down());
+        rows(&mut ui, 3);
+        begin(&mut ui, (50.0, 75.0), NavInput::default());
+        ui.focus_first();
+        rows(&mut ui, 3);
+        assert_eq!(focused_row(&ui), Some(0));
+    }
+
+    #[test]
+    fn confirm_enters_a_text_field_and_typing_stays_inside() {
+        let mut ui = UI::new();
+        let mut value = String::from("ab");
+        let far = (700.0, 500.0);
+        let field = |ui: &mut UI, value: &mut String, nav: NavInput, edit: EditInput| {
+            begin(ui, far, nav);
+            ui.set_edit(edit);
+            let r = Rect::new(10.0, 10.0, 200.0, 30.0);
+            let out = ui.text_field("f", r, value);
+            ui.finish();
+            out
+        };
+        field(&mut ui, &mut value, down(), EditInput::default());
+        let enter = EditInput {
+            enter: true,
+            ..Default::default()
+        };
+        assert!(!field(&mut ui, &mut value, confirm(), enter.clone()).submitted);
+        assert!(ui.has_focus());
+        let typed = EditInput {
+            typed: " c".into(),
+            down: true,
+            ..Default::default()
+        };
+        field(&mut ui, &mut value, down(), typed);
+        assert_eq!(value, "ab c");
+        assert!(field(&mut ui, &mut value, NavInput::default(), enter).submitted);
+        assert!(!ui.has_focus());
     }
 }

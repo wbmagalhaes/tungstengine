@@ -3,6 +3,7 @@ mod drag;
 mod effects;
 mod fan;
 mod feedback;
+mod focus;
 mod font;
 mod immediate;
 mod input;
@@ -22,6 +23,7 @@ pub use animation::Anim;
 pub use drag::{DRAG_THRESHOLD, DragDrop, DragEvent};
 pub use effects::{motes, vignette};
 pub use fan::fan_split;
+pub use focus::NavInput;
 pub use feedback::{DENY_SECS, deny_bubble, deny_shake};
 pub use font::{Font, atlas_pixels, atlas_size, configure_fonts};
 pub use immediate::{
