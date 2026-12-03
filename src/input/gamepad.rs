@@ -246,6 +246,14 @@ impl Input {
         None
     }
 
+    pub fn binding_down(&self, binding: Binding) -> bool {
+        match binding {
+            Binding::Key(_) | Binding::Mouse(_) => self.binding_held(binding),
+            Binding::Pad(button) => self.pad_held(button),
+            Binding::PadAxis(axis, dir) => self.pad_tilted(axis, dir),
+        }
+    }
+
     fn free_pad(&self) -> Option<usize> {
         (0..self.pads.len()).find(|&i| self.pads[i].connected && self.pad_owner(i).is_none())
     }
@@ -389,6 +397,22 @@ mod tests {
         i.set_pad_axis(0, PadAxis::LeftX, 0.1);
         assert!(i.released(Act::Right));
         assert_eq!(i.player(0).value(Act::Right), 0.0);
+    }
+
+    #[test]
+    fn binding_down_reads_keys_pad_buttons_and_axes() {
+        let mut i = input();
+        i.pad_connected(0);
+        i.set_key(KeyCode::Space, true);
+        i.set_pad_button(0, PadButton::East, true);
+        i.set_pad_axis(0, PadAxis::LeftY, -0.9);
+        i.end_frame();
+        assert!(i.binding_down(Binding::Key(KeyCode::Space)));
+        assert!(i.binding_down(Binding::Pad(PadButton::East)));
+        assert!(i.binding_down(Binding::PadAxis(PadAxis::LeftY, AxisDir::Negative)));
+        assert!(!i.binding_down(Binding::Pad(PadButton::South)));
+        i.set_pad_button(0, PadButton::East, false);
+        assert!(!i.binding_down(Binding::Pad(PadButton::East)));
     }
 
     #[test]

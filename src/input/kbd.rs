@@ -1,4 +1,4 @@
-use super::{AxisDir, PadAxis, PadButton};
+use super::{AxisDir, Binding, PadAxis, PadButton};
 use winit::keyboard::KeyCode;
 
 use super::Input;
@@ -8,33 +8,6 @@ const REPEAT_DELAY: f32 = 0.2;
 const REPEAT_INTERVAL: f32 = 0.025;
 const NAV_DELAY: f32 = 0.35;
 const NAV_INTERVAL: f32 = 0.1;
-
-const NAV_DIRS: [(KeyCode, PadButton, PadAxis, AxisDir); 4] = [
-    (
-        KeyCode::ArrowUp,
-        PadButton::DpadUp,
-        PadAxis::LeftY,
-        AxisDir::Positive,
-    ),
-    (
-        KeyCode::ArrowDown,
-        PadButton::DpadDown,
-        PadAxis::LeftY,
-        AxisDir::Negative,
-    ),
-    (
-        KeyCode::ArrowLeft,
-        PadButton::DpadLeft,
-        PadAxis::LeftX,
-        AxisDir::Negative,
-    ),
-    (
-        KeyCode::ArrowRight,
-        PadButton::DpadRight,
-        PadAxis::LeftX,
-        AxisDir::Positive,
-    ),
-];
 
 fn crossed(before: f32, now: f32) -> bool {
     if before < NAV_DELAY {
@@ -73,8 +46,9 @@ impl Input {
                 self.keys_pressed.insert(*key);
             }
         }
-        for (i, (key, button, axis, dir)) in NAV_DIRS.into_iter().enumerate() {
-            let held = self.key_held(key) || self.pad_held(button) || self.pad_tilted(axis, dir);
+        let dirs = self.actions.nav.dirs();
+        let downs: [bool; 4] = std::array::from_fn(|i| self.any_down(dirs[i]));
+        for (i, held) in downs.into_iter().enumerate() {
             let (time, fire) = match (held, self.nav_held[i]) {
                 (false, _) => (None, false),
                 (true, None) => (Some(0.0), false),
@@ -86,24 +60,25 @@ impl Input {
     }
 
     pub fn nav_input(&self) -> NavInput {
-        let dir = |i: usize| {
-            let (key, button, axis, way) = NAV_DIRS[i];
-            self.nav_repeat[i]
-                || self.key_struck(key)
-                || self.pad_pressed(button)
-                || self.pad_flicked(axis, way)
-        };
+        let nav = &self.actions.nav;
+        let dirs = nav.dirs();
+        let dir = |i: usize| self.nav_repeat[i] || self.any_struck(dirs[i]);
         let shift = self.key_held(KeyCode::ShiftLeft) || self.key_held(KeyCode::ShiftRight);
-        let tab = self.key_struck(KeyCode::Tab);
+        let keyed = |b: &Binding| matches!(b, Binding::Key(_)) && self.binding_struck(*b);
+        let next_keys = nav.next.iter().any(keyed);
+        let next_other = nav
+            .next
+            .iter()
+            .any(|b| !matches!(b, Binding::Key(_)) && self.binding_struck(*b));
         NavInput {
             up: dir(0),
             down: dir(1),
             left: dir(2),
             right: dir(3),
-            next: (tab && !shift) || self.pad_pressed(PadButton::RightBumper),
-            prev: (tab && shift) || self.pad_pressed(PadButton::LeftBumper),
+            next: (next_keys && !shift) || next_other,
+            prev: (next_keys && shift) || self.any_struck(&nav.prev),
             confirm: self.confirm_struck(),
-            back: self.key_struck(KeyCode::Escape) || self.pad_pressed(PadButton::East),
+            back: self.any_struck(&nav.back),
         }
     }
 
@@ -165,10 +140,7 @@ impl Input {
     }
 
     pub fn confirm_struck(&self) -> bool {
-        [KeyCode::Space, KeyCode::Enter, KeyCode::NumpadEnter]
-            .into_iter()
-            .any(|k| self.key_struck(k))
-            || self.pad_pressed(PadButton::South)
+        self.any_struck(&self.actions.nav.confirm)
     }
 
     pub fn consume_key(&mut self, key: KeyCode) {

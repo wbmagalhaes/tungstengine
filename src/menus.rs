@@ -565,8 +565,9 @@ fn controls(
             &bound
         };
         let r = Rect::new(card.x + card.w - 260.0, y, 220.0, ROW_H - 6.0).with_z(z + 0.02);
-        let nav = if i == 0 { first() } else { NavOpts::default() };
-        if menu_button(ui, r, text, &format!("menu-bind-{i}"), nav) {
+        let locked = world.input().actions.is_locked(name);
+        let nav = if i == 0 { first() } else { NavOpts::default() }.can_focus(!locked);
+        if menu_button(ui, r, text, &format!("menu-bind-{i}"), nav) && !locked {
             clicked = Some(name.clone());
         }
     }
@@ -575,7 +576,7 @@ fn controls(
     let reset = tr(world, "menus.reset");
     let reset_rect = Rect::new(bx, foot, BUTTON_W, BUTTON_H).with_z(z + 0.02);
     if menu_button(ui, reset_rect, &reset, "menu-reset", NavOpts::default()) {
-        world.input_mut().actions.reset_all();
+        world.input_mut().actions.reset_unlocked();
         persist(world);
     }
     let back = tr(world, "menus.back");
@@ -603,7 +604,9 @@ fn capture(world: &mut World) {
     else {
         return;
     };
-    world.input_mut().actions.rebind(&name, &[binding]);
+    if let Err(e) = world.input_mut().actions.try_rebind(&name, &[binding]) {
+        log::warn!("bindings: {name} {e:?}");
+    }
     if let Ok(m) = world.resource_mut::<GameMenu>() {
         m.capturing = None;
     }

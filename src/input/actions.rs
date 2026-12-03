@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 
-use super::Input;
+use super::{Input, NavBindings};
 use super::gamepad::{AxisDir, PadAxis, PadButton};
 use crate::ecs::World;
 use crate::manifest::GameFiles;
@@ -24,21 +24,32 @@ struct ActionEntry {
     name: String,
     defaults: Vec<Binding>,
     current: Vec<Binding>,
+    locked: bool,
 }
 
 pub trait Action: Copy + 'static {
     fn name(self) -> &'static str;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RebindError {
+    Locked,
+    Reserved,
+}
+
 #[derive(Default, Clone, Debug)]
 pub struct Actions {
     list: Vec<ActionEntry>,
     index: HashMap<String, usize>,
+    pub nav: NavBindings,
 }
 
 #[derive(Serialize, Deserialize, Default)]
 struct SavedBindings {
+    #[serde(default)]
     actions: HashMap<String, Vec<Binding>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    nav: Option<NavBindings>,
 }
 
 impl Actions {
@@ -48,6 +59,7 @@ impl Actions {
             name: name.to_string(),
             defaults: defaults.to_vec(),
             current: defaults.to_vec(),
+            locked: false,
         };
         match self.index.get(name) {
             Some(&i) => self.list[i] = entry,
@@ -57,6 +69,44 @@ impl Actions {
             }
         }
         self
+    }
+
+    pub fn declare_locked(self, action: impl Action, defaults: &[Binding]) -> Self {
+        self.declare(action, defaults).lock(action)
+    }
+
+    pub fn try_rebind(&mut self, name: &str, bindings: &[Binding]) -> Result<(), RebindError> {
+        if self.is_locked(name) {
+            return Err(RebindError::Locked);
+        }
+        if bindings.iter().any(|b| self.reserved(*b, name)) {
+            return Err(RebindError::Reserved);
+        }
+        self.rebind(name, bindings);
+        Ok(())
+    }
+
+    pub fn lock(mut self, action: impl Action) -> Self {
+        if let Some(&i) = self.index.get(action.name()) {
+            self.list[i].locked = true;
+        }
+        self
+    }
+
+    pub fn is_locked(&self, name: &str) -> bool {
+        self.get(name).is_some_and(|a| a.locked)
+    }
+
+    pub fn reserved(&self, binding: Binding, except: &str) -> bool {
+        self.list
+            .iter()
+            .any(|a| a.locked && a.name != except && a.current.contains(&binding))
+    }
+
+    pub fn reset_unlocked(&mut self) {
+        for a in self.list.iter_mut().filter(|a| !a.locked) {
+            a.current = a.defaults.clone();
+        }
     }
 
     pub fn merge(&mut self, other: Actions) {
@@ -121,6 +171,7 @@ impl Actions {
                 .filter(|a| a.current != a.defaults)
                 .map(|a| (a.name.clone(), a.current.clone()))
                 .collect(),
+            nav: (self.nav != NavBindings::default()).then(|| self.nav.clone()),
         };
         toml::to_string_pretty(&saved).map_err(|e| e.to_string())
     }
@@ -130,6 +181,7 @@ impl Actions {
         for (name, bindings) in saved.actions {
             self.rebind(&name, &bindings);
         }
+        self.nav = saved.nav.unwrap_or_default();
         Ok(())
     }
 
@@ -267,6 +319,24 @@ mod tests {
         assert_eq!(b.bindings("jump"), a.bindings("jump"));
         b.reset("jump");
         assert_eq!(b.bindings("jump"), &[JUMP]);
+    }
+
+    #[test]
+    fn locked_actions_reserve_their_bindings_and_survive_reset() {
+        let mut a = Actions::default()
+            .declare_locked(Act::Jump, &[JUMP])
+            .declare(Act::Fire, &[Binding::Mouse(MouseButton::Left)]);
+        assert!(a.is_locked("jump") && !a.is_locked("fire"));
+        assert_eq!(a.try_rebind("jump", &[ALT]), Err(RebindError::Locked));
+        assert_eq!(a.try_rebind("fire", &[JUMP]), Err(RebindError::Reserved));
+        assert_eq!(a.try_rebind("fire", &[ALT]), Ok(()));
+        assert!(a.reserved(JUMP, "fire"));
+        assert!(!a.reserved(JUMP, "jump"));
+        a.apply_toml("[actions]\njump = [{ key = \"KeyW\" }]\nfire = [{ key = \"KeyF\" }]\n")
+            .unwrap();
+        a.reset_unlocked();
+        assert_eq!(a.bindings("jump"), &[ALT]);
+        assert_eq!(a.bindings("fire"), &[Binding::Mouse(MouseButton::Left)]);
     }
 
     #[test]
