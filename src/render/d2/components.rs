@@ -161,3 +161,14 @@ impl View2D {
 
 #[derive(Resource, Clone, Copy, Default)]
 pub struct CursorWorld(pub Vec2);
+
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct GfxConfig {
+    pub vsync: bool,
+}
+
+impl Default for GfxConfig {
+    fn default() -> Self {
+        GfxConfig { vsync: true }
+    }
+}

@@ -400,6 +400,10 @@ impl Gfx {
         self.gpu.resize(width, height);
     }
 
+    pub fn set_vsync(&mut self, vsync: bool) {
+        self.gpu.set_vsync(vsync);
+    }
+
     pub fn sync_sprites(&self, sprites: &Sprites, dirty: &[usize]) {
         for &i in dirty {
             let (Some(tex), Some(img)) = (self.sprite_textures.get(i), sprites.images().get(i))

@@ -25,6 +25,9 @@ pub fn boot(world: &mut World, assets: GameAssets) {
     }
     world.insert_resource(PixelPerfect(manifest.pixel_perfect));
     world.insert_resource(settings.volume());
+    world.insert_resource(crate::render::d2::GfxConfig {
+        vsync: settings.vsync,
+    });
     world.insert_resource(crate::rng::Rng::default());
 
     let mut loc = Localization::new("en-US");
@@ -103,7 +106,14 @@ pub fn pause_menu(world: &mut World, ui: &mut UI, toggle: bool, allowed: bool) {
         }
     }
     if out.settings_changed || out.fullscreen_toggled {
-        if let Err(e) = GameSettings::new(volume, fullscreen).save(&key) {
+        let saved = GameSettings::load(&key);
+        let settings = GameSettings {
+            sfx: volume.sfx,
+            bgm: volume.bgm,
+            fullscreen,
+            ..saved
+        };
+        if let Err(e) = settings.save(&key) {
             log::error!("settings: {e}");
         }
         EngineSound::Pick.play();

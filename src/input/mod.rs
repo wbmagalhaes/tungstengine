@@ -5,12 +5,14 @@ use crate::ecs::Resource;
 mod actions;
 mod gamepad;
 mod kbd;
+mod motion;
 mod pad_backend;
 mod pointer;
 
 pub use actions::{Action, Actions, Binding, InputWorld};
 pub use ecs_macros::Action;
 pub use gamepad::{AxisDir, PadAxis, PadButton, PadState, PlayerInput, PlayerSlot};
+pub use motion::MotionFilter;
 pub use pad_backend::PadBackend;
 pub use pointer::Pointer;
 pub use winit::event::MouseButton;

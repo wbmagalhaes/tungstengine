@@ -154,6 +154,9 @@ impl App {
             .unwrap_or_default()
             .0;
         if let Some(gfx) = self.gfx.as_mut() {
+            if let Ok(c) = self.world.resource::<crate::render::d2::GfxConfig>() {
+                gfx.set_vsync(c.vsync);
+            }
             if let Ok(sprites) = self.world.resource_mut::<Sprites>() {
                 let dirty = sprites.take_dirty();
                 if !dirty.is_empty() {

@@ -27,6 +27,7 @@ pub struct GfxConfig {
     pub msaa: u32,
     pub render_resolution: RenderResolution,
     pub upscale_filter: UpscaleFilter,
+    pub vsync: bool,
 }
 
 impl Default for GfxConfig {
@@ -36,6 +37,7 @@ impl Default for GfxConfig {
             msaa: 1,
             render_resolution: RenderResolution::Native,
             upscale_filter: UpscaleFilter::default(),
+            vsync: true,
         }
     }
 }
@@ -2453,6 +2455,10 @@ impl Gfx {
 
     pub fn scene_size(&self) -> (u32, u32) {
         self.scene_size
+    }
+
+    pub fn set_vsync(&mut self, vsync: bool) {
+        self.gpu.set_vsync(vsync);
     }
 
     pub fn set_render_resolution(&mut self, resolution: RenderResolution, filter: UpscaleFilter) {

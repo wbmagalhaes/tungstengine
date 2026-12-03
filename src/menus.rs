@@ -13,6 +13,9 @@ const BUTTON_W: f32 = 300.0;
 const BUTTON_H: f32 = 50.0;
 const ROW_H: f32 = 40.0;
 const TOGGLE_H: f32 = 40.0;
+const SLIDER_H: f32 = 90.0;
+const SLIDER_STEPS: u32 = 10;
+const SENSITIVITY_SPAN: f32 = 4.0;
 
 #[derive(Clone, Copy, PartialEq, Default)]
 enum Page {
@@ -54,6 +57,8 @@ pub struct GameMenu {
     pub settings_key: String,
     pub toggles: Vec<MenuToggle>,
     pub extras: Vec<String>,
+    pub vsync: Option<bool>,
+    pub mouse_sensitivity: Option<f32>,
     open: bool,
     standalone: bool,
     page: Page,
@@ -65,6 +70,8 @@ pub struct MenuOutcome {
     pub settings_changed: bool,
     pub fullscreen_toggled: bool,
     pub toggles_changed: bool,
+    pub vsync_toggled: bool,
+    pub sensitivity_changed: bool,
     pub quit: bool,
     pub extra: Option<usize>,
 }
@@ -206,6 +213,33 @@ pub fn binding_label(binding: Binding) -> String {
     }
 }
 
+pub fn sensitivity_fraction(sensitivity: f32) -> f32 {
+    ((sensitivity.max(f32::MIN_POSITIVE).log(SENSITIVITY_SPAN) + 1.0) / 2.0).clamp(0.0, 1.0)
+}
+
+pub fn sensitivity_from_fraction(fraction: f32) -> f32 {
+    let level = (fraction.clamp(0.0, 1.0) * SLIDER_STEPS as f32).round();
+    let exponent = level * 2.0 / SLIDER_STEPS as f32 - 1.0;
+    (SENSITIVITY_SPAN.powf(exponent) * 100.0).round() / 100.0
+}
+
+fn slider_row(
+    ui: &mut UI,
+    card: Rect,
+    y: f32,
+    (name, value_text): (&str, &str),
+    value: &mut f32,
+    id: (&str, usize),
+) -> bool {
+    let (t, z) = (ui.theme, card.z + 0.01);
+    ui.label(card.x + 40.0, y, name, t.label, 18.0, z);
+    let tw = ui.text_width(18.0, value_text);
+    ui.label(card.x + card.w - 40.0 - tw, y, value_text, t.value, 18.0, z);
+    let row = Rect::new(card.x + 40.0, y + 32.0, card.w - 80.0, 40.0).with_z(z);
+    ui.add(Stepper::new(value, SLIDER_STEPS, row).id(id))
+        .changed()
+}
+
 fn tr(world: &World, key: &str) -> String {
     world
         .resource::<Localization>()
@@ -237,11 +271,19 @@ pub fn draw(
     let (page, style) = (menu.page, menu.style.clone());
     let extras = menu.extras.clone();
     let mut toggles = menu.toggles.clone();
+    let mut vsync = menu.vsync;
+    let mut sensitivity = menu.mouse_sensitivity;
     let z = style.z;
     let names: Vec<String> = world.input().actions.names().map(str::to_string).collect();
     let (w, h) = match page {
         Page::Main => (460.0, 396.0 + menu.extras.len() as f32 * 66.0),
-        Page::Settings => (460.0, 410.0 + toggles.len() as f32 * TOGGLE_H),
+        Page::Settings => (
+            460.0,
+            410.0
+                + toggles.len() as f32 * TOGGLE_H
+                + f32::from(u8::from(vsync.is_some())) * TOGGLE_H
+                + f32::from(u8::from(sensitivity.is_some())) * SLIDER_H,
+        ),
         Page::Controls => (520.0, 230.0 + names.len() as f32 * ROW_H),
     };
 
@@ -319,43 +361,58 @@ pub fn draw(
             }
         }
         Page::Settings => {
-            let t = ui.theme;
             let labels = [tr(world, "menus.sfx"), tr(world, "menus.bgm")];
             for (k, name) in labels.iter().enumerate() {
-                let y = card.y + 90.0 + k as f32 * 90.0;
+                let y = card.y + 90.0 + k as f32 * SLIDER_H;
                 let value = if k == 0 {
                     &mut volume.sfx
                 } else {
                     &mut volume.bgm
                 };
-                ui.label(card.x + 40.0, y, name, t.label, 18.0, z + 0.02);
                 let pct = format!("{:.0}%", *value * 100.0);
-                let tw = ui.text_width(18.0, &pct);
-                ui.label(
-                    card.x + card.w - 40.0 - tw,
-                    y,
-                    &pct,
-                    t.value,
-                    18.0,
-                    z + 0.02,
-                );
-                let row = Rect::new(card.x + 40.0, y + 32.0, card.w - 80.0, 40.0).with_z(z + 0.02);
-                out.settings_changed |= ui
-                    .add(Stepper::new(value, 10, row).id(("menu-volume", k)))
-                    .changed();
+                out.settings_changed |=
+                    slider_row(ui, card, y, (name, &pct), value, ("menu-volume", k));
+            }
+            let mut y = card.y + 272.0;
+            if let Some(s) = sensitivity.as_mut() {
+                let name = tr(world, "menus.mouse_sensitivity");
+                let shown = format!("{s:.2}x");
+                let mut fraction = sensitivity_fraction(*s);
+                if slider_row(
+                    ui,
+                    card,
+                    card.y + 90.0 + 2.0 * SLIDER_H,
+                    (&name, &shown),
+                    &mut fraction,
+                    ("menu-sensitivity", 0),
+                ) {
+                    *s = sensitivity_from_fraction(fraction);
+                    out.sensitivity_changed = true;
+                }
+                y += SLIDER_H;
             }
             out.fullscreen_toggled = ui
                 .add(
                     Checkbox::new(fullscreen, &tr(world, "menus.fullscreen"))
-                        .at(card.x + 40.0, card.y + 272.0)
+                        .at(card.x + 40.0, y)
                         .z(z + 0.02),
                 )
                 .changed();
+            if let Some(on) = vsync.as_mut() {
+                y += TOGGLE_H;
+                out.vsync_toggled = ui
+                    .add(
+                        Checkbox::new(on, &tr(world, "menus.vsync"))
+                            .at(card.x + 40.0, y)
+                            .z(z + 0.02),
+                    )
+                    .changed();
+            }
             for (i, toggle) in toggles.iter_mut().enumerate() {
                 out.toggles_changed |= ui
                     .add(
                         Checkbox::new(&mut toggle.on, &toggle.label)
-                            .at(card.x + 40.0, card.y + 272.0 + (i + 1) as f32 * TOGGLE_H)
+                            .at(card.x + 40.0, y + (i + 1) as f32 * TOGGLE_H)
                             .z(z + 0.02),
                     )
                     .changed();
@@ -376,6 +433,12 @@ pub fn draw(
     if let Ok(m) = world.resource_mut::<GameMenu>() {
         if out.toggles_changed {
             m.toggles = toggles;
+        }
+        if out.vsync_toggled {
+            m.vsync = vsync;
+        }
+        if out.sensitivity_changed {
+            m.mouse_sensitivity = sensitivity;
         }
         if let Some(p) = next {
             if m.standalone && p == Page::Main {
@@ -513,6 +576,20 @@ mod tests {
         m.capturing = Some("jump".into());
         m.toggle();
         assert!(m.is_open() && m.capturing.is_none());
+    }
+
+    #[test]
+    fn sensitivity_steps_are_symmetric_around_one() {
+        assert_eq!(sensitivity_from_fraction(0.5), 1.0);
+        assert_eq!(sensitivity_from_fraction(0.0), 0.25);
+        assert_eq!(sensitivity_from_fraction(1.0), 4.0);
+        assert_eq!(sensitivity_fraction(1.0), 0.5);
+        assert_eq!(sensitivity_fraction(0.1), 0.0);
+        for level in 0..=SLIDER_STEPS {
+            let fraction = level as f32 / SLIDER_STEPS as f32;
+            let s = sensitivity_from_fraction(fraction);
+            assert_eq!(sensitivity_from_fraction(sensitivity_fraction(s)), s);
+        }
     }
 
     #[test]

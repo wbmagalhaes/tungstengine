@@ -37,6 +37,17 @@ pub struct GpuContext {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub config: wgpu::SurfaceConfiguration,
+    pub present_modes: Vec<wgpu::PresentMode>,
+}
+
+pub fn pick_present_mode(available: &[wgpu::PresentMode], vsync: bool) -> wgpu::PresentMode {
+    if vsync {
+        return wgpu::PresentMode::Fifo;
+    }
+    [wgpu::PresentMode::Mailbox, wgpu::PresentMode::Immediate]
+        .into_iter()
+        .find(|m| available.contains(m))
+        .unwrap_or(wgpu::PresentMode::Fifo)
 }
 
 impl GpuContext {
@@ -84,10 +95,7 @@ impl GpuContext {
             .find(|f| f.is_srgb())
             .unwrap_or(caps.formats[0]);
 
-        let present_mode = [wgpu::PresentMode::Mailbox, wgpu::PresentMode::Immediate]
-            .into_iter()
-            .find(|m| caps.present_modes.contains(m))
-            .unwrap_or(wgpu::PresentMode::Fifo);
+        let present_mode = pick_present_mode(&caps.present_modes, false);
 
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -106,7 +114,16 @@ impl GpuContext {
             device,
             queue,
             config,
+            present_modes: caps.present_modes,
         })
+    }
+
+    pub fn set_vsync(&mut self, vsync: bool) {
+        let mode = pick_present_mode(&self.present_modes, vsync);
+        if mode != self.config.present_mode {
+            self.config.present_mode = mode;
+            self.surface.configure(&self.device, &self.config);
+        }
     }
 
     pub fn size(&self) -> (f32, f32) {

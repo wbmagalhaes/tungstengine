@@ -54,6 +54,7 @@ pub struct App {
     last: Instant,
     pads: Option<PadBackend>,
     cursor_locked: bool,
+    motion: crate::input::MotionFilter,
     #[cfg(target_arch = "wasm32")]
     pending: std::rc::Rc<std::cell::RefCell<Option<GpuContext>>>,
 }
@@ -332,6 +333,11 @@ fn lock_cursor(window: &Window, on: bool) {
     {
         return;
     }
+    #[cfg(target_arch = "wasm32")]
+    if on && lock_raw_pointer(window) {
+        window.set_cursor_visible(false);
+        return;
+    }
     let result = if on {
         window
             .set_cursor_grab(CursorGrabMode::Locked)
@@ -343,6 +349,40 @@ fn lock_cursor(window: &Window, on: bool) {
         log::warn!("cursor grab: {e}");
     }
     window.set_cursor_visible(!on);
+}
+
+#[cfg(target_arch = "wasm32")]
+fn lock_raw_pointer(window: &Window) -> bool {
+    use wasm_bindgen::JsCast;
+    use winit::platform::web::WindowExtWebSys;
+    let Some(canvas) = window.canvas() else {
+        return false;
+    };
+    let options = js_sys::Object::new();
+    if js_sys::Reflect::set(&options, &"unadjustedMovement".into(), &true.into()).is_err() {
+        return false;
+    }
+    let Ok(request) = js_sys::Reflect::get(&canvas, &"requestPointerLock".into()) else {
+        return false;
+    };
+    let Ok(request) = request.dyn_into::<js_sys::Function>() else {
+        return false;
+    };
+    let Ok(result) = request.call1(&canvas, &options) else {
+        return false;
+    };
+    let Ok(promise) = result.dyn_into::<js_sys::Promise>() else {
+        return true;
+    };
+    let fallback = canvas.clone();
+    let rejected = wasm_bindgen::closure::Closure::<dyn FnMut(wasm_bindgen::JsValue)>::new(
+        move |_: wasm_bindgen::JsValue| {
+            fallback.request_pointer_lock();
+        },
+    );
+    let _ = promise.catch(&rejected);
+    rejected.forget();
+    true
 }
 
 fn update_cursor_ray(world: &mut World, cursor: (f32, f32), w: f32, h: f32) {
@@ -392,6 +432,7 @@ impl App {
             last: Instant::now(),
             pads: PadBackend::new(),
             cursor_locked: false,
+            motion: crate::input::MotionFilter::default(),
             #[cfg(target_arch = "wasm32")]
             pending: Default::default(),
         }
@@ -664,6 +705,7 @@ impl ApplicationHandler for App {
                     }
                     if let Ok(c) = self.world.resource::<crate::render::d3::GfxConfig>() {
                         gfx.set_render_resolution(c.render_resolution, c.upscale_filter);
+                        gfx.set_vsync(c.vsync);
                     }
                     if let Ok(meshes) = self.world.resource_mut::<MeshRegistry>() {
                         gfx.sync_meshes(meshes);
@@ -727,7 +769,11 @@ impl ApplicationHandler for App {
         event: winit::event::DeviceEvent,
     ) {
         if let winit::event::DeviceEvent::MouseMotion { delta } = event {
-            self.with_input(|input| input.add_mouse_motion(delta.0 as f32, delta.1 as f32));
+            let (dx, dy) = (delta.0 as f32, delta.1 as f32);
+            if cfg!(target_arch = "wasm32") && !self.motion.accept(dx, dy) {
+                return;
+            }
+            self.with_input(|input| input.add_mouse_motion(dx, dy));
         }
     }
 
