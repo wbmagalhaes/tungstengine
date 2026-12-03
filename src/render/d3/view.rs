@@ -568,7 +568,14 @@ fn merge_key(slot: &RenderSlot, image: Option<usize>) -> Vec<u32> {
         image.map_or(u32::MAX, |i| i as u32),
         slot.bone.map_or(u32::MAX, |b| b as u32),
     ];
-    key.extend(m.uv_offset.iter().chain(&m.uv_scale).chain(&m.params).chain(&m.emissive).map(|f| f.to_bits()));
+    key.extend(
+        m.uv_offset
+            .iter()
+            .chain(&m.uv_scale)
+            .chain(&m.params)
+            .chain(&m.emissive)
+            .map(|f| f.to_bits()),
+    );
     key
 }
 
@@ -777,7 +784,8 @@ impl MeshRegistry {
     }
 
     fn mergeable(&self, name: &str, slot: &RenderSlot) -> bool {
-        slot.material.color.a >= OPAQUE_ALPHA && !self.keep_apart.iter().any(|p| name.starts_with(p.as_str()))
+        slot.material.color.a >= OPAQUE_ALPHA
+            && !self.keep_apart.iter().any(|p| name.starts_with(p.as_str()))
     }
 
     fn merge(&mut self, path: &str) {
@@ -1571,6 +1579,75 @@ pub fn load_models(reg: &mut MeshRegistry, dir: &std::path::Path) {
 #[cfg(test)]
 mod frustum_tests {
     use super::*;
+
+    fn part(reg: &mut MeshRegistry, color: Color) -> RenderSlot {
+        let (verts, indices) = cube();
+        RenderSlot {
+            mesh: reg.add(verts, indices),
+            material: Material::LIT.color(color),
+            bone: None,
+        }
+    }
+
+    fn model(reg: &mut MeshRegistry, parts: &[(&str, RenderSlot)]) {
+        reg.models
+            .insert("m.glb".into(), parts.iter().map(|(_, s)| *s).collect());
+        reg.names.insert(
+            "m.glb".into(),
+            parts.iter().map(|(n, _)| n.to_string()).collect(),
+        );
+        reg.merge("m.glb");
+    }
+
+    #[test]
+    fn colour_only_parts_merge_into_one_slot_with_baked_vertex_colours() {
+        let mut reg = MeshRegistry::new();
+        let red = part(&mut reg, Color::rgb(200, 0, 0));
+        let blue = part(&mut reg, Color::rgb(0, 0, 200));
+        model(&mut reg, &[("c_red", red), ("c_blue", blue)]);
+        let slots = reg.resolve("m.glb");
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].material.color, Color::WHITE);
+        let (verts, indices) = &reg.data()[slots[0].mesh.index()];
+        let (red_verts, red_indices) = &reg.data()[red.mesh.index()];
+        assert_eq!(verts.len(), red_verts.len() * 2);
+        assert_eq!(indices.len(), red_indices.len() * 2);
+        assert_eq!(verts[0].color, Color::rgb(200, 0, 0).to_array());
+        assert_eq!(
+            verts[red_verts.len()].color,
+            Color::rgb(0, 0, 200).to_array()
+        );
+        assert_eq!(reg.slot_names("m.glb"), vec!["c_red".to_string()]);
+        assert_eq!(reg.resolve_parts("m.glb").len(), 2);
+    }
+
+    #[test]
+    fn kept_apart_and_differing_parts_stay_their_own_slots() {
+        let mut reg = MeshRegistry::new().keep_apart("glass_");
+        let body = part(&mut reg, Color::GRAY);
+        let trim = part(&mut reg, Color::WHITE);
+        let glass = part(&mut reg, Color::rgb(90, 150, 200));
+        let mut glow = part(&mut reg, Color::rgb(255, 200, 0));
+        glow.material.emissive = [1.0, 0.8, 0.0];
+        model(
+            &mut reg,
+            &[
+                ("c_body", body),
+                ("glass_5a96c8", glass),
+                ("c_glow", glow),
+                ("c_trim", trim),
+            ],
+        );
+        let slots = reg.resolve("m.glb");
+        assert_eq!(slots.len(), 3);
+        assert!(slots[1].mesh == glass.mesh);
+        assert_eq!(slots[1].material.color, glass.material.color);
+        assert!(slots[2].mesh == glow.mesh);
+        assert_eq!(
+            reg.slot_names("m.glb"),
+            vec!["c_body".to_string(), "glass_5a96c8".into(), "c_glow".into()]
+        );
+    }
 
     #[test]
     fn size_cull_drops_small_things_far_away_and_keeps_big_ones() {
