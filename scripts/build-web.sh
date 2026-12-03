@@ -41,6 +41,8 @@ mkdir -p "$OUT"
 wasm-bindgen \
   --target web \
   --no-typescript \
+  --remove-name-section \
+  --remove-producers-section \
   --out-dir "$OUT" \
   "$TARGET_DIR/$LIB.wasm"
 
