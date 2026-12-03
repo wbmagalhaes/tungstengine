@@ -415,8 +415,26 @@ fn bake_sprites(packer: &mut Packer) -> Vec<[usize; 2]> {
     sprites
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn bake_all(sources: &[Vec<u8>], chars: &[char]) -> Vec<Baked> {
+    std::thread::scope(|s| {
+        let jobs: Vec<_> = sources
+            .iter()
+            .map(|bytes| s.spawn(|| bake(bytes, chars)))
+            .collect();
+        jobs.into_iter()
+            .map(|j| j.join().expect("font bake thread"))
+            .collect()
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn bake_all(sources: &[Vec<u8>], chars: &[char]) -> Vec<Baked> {
+    sources.iter().map(|bytes| bake(bytes, chars)).collect()
+}
+
 fn build() -> FontData {
-    let started = std::time::Instant::now();
+    let started = web_time::Instant::now();
     let cfg = CONFIG.get();
     let chars = charset(cfg.map_or("", |c| c.extra_chars.as_str()));
     let sources = [
@@ -426,15 +444,7 @@ fn build() -> FontData {
         ITALIC.to_vec(),
         BOLD_ITALIC.to_vec(),
     ];
-    let baked: Vec<Baked> = std::thread::scope(|s| {
-        let jobs: Vec<_> = sources
-            .iter()
-            .map(|bytes| s.spawn(|| bake(bytes, &chars)))
-            .collect();
-        jobs.into_iter()
-            .map(|j| j.join().expect("font bake thread"))
-            .collect()
-    });
+    let baked = bake_all(&sources, &chars);
 
     let mut packer = Packer {
         pixels: vec![0u8; ATLAS_W * ATLAS_MAX_H * ATLAS_CHANNELS],
