@@ -5,6 +5,7 @@ use std::error::Error;
 use super::components::{Children, Parent};
 use super::entity::Entity;
 use super::marker::{Component, Resource, ResourceCore};
+use super::sparse::SparseSet;
 use super::time::Time;
 
 trait Column: 'static {
@@ -13,7 +14,7 @@ trait Column: 'static {
     fn erase(&mut self, e: Entity);
 }
 
-impl<T: 'static> Column for FastMap<Entity, T> {
+impl<T: 'static> Column for SparseSet<T> {
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -21,7 +22,7 @@ impl<T: 'static> Column for FastMap<Entity, T> {
         self
     }
     fn erase(&mut self, e: Entity) {
-        self.remove(&e);
+        self.remove(e);
     }
 }
 
@@ -274,9 +275,9 @@ impl World {
     pub fn insert<T: Component>(&mut self, e: Entity, value: T) {
         self.columns
             .entry(TypeId::of::<T>())
-            .or_insert_with(|| Box::new(FastMap::<Entity, T>::default()))
+            .or_insert_with(|| Box::new(SparseSet::<T>::default()))
             .as_any_mut()
-            .downcast_mut::<FastMap<Entity, T>>()
+            .downcast_mut::<SparseSet<T>>()
             .unwrap()
             .insert(e, value);
     }
@@ -285,18 +286,18 @@ impl World {
         self.columns
             .get_mut(&TypeId::of::<T>())?
             .as_any_mut()
-            .downcast_mut::<FastMap<Entity, T>>()?
-            .remove(&e)
+            .downcast_mut::<SparseSet<T>>()?
+            .remove(e)
     }
 
-    pub(super) fn storage<T: Component>(&self) -> Option<&FastMap<Entity, T>> {
+    pub(super) fn storage<T: Component>(&self) -> Option<&SparseSet<T>> {
         self.columns
             .get(&TypeId::of::<T>())?
             .as_any()
             .downcast_ref()
     }
 
-    pub(super) fn storage_mut<T: Component>(&mut self) -> Option<&mut FastMap<Entity, T>> {
+    pub(super) fn storage_mut<T: Component>(&mut self) -> Option<&mut SparseSet<T>> {
         self.columns
             .get_mut(&TypeId::of::<T>())?
             .as_any_mut()
@@ -304,15 +305,15 @@ impl World {
     }
 
     pub fn get<T: Component>(&self, e: Entity) -> Option<&T> {
-        self.storage::<T>()?.get(&e)
+        self.storage::<T>()?.get(e)
     }
 
     pub fn get_mut<T: Component>(&mut self, e: Entity) -> Option<&mut T> {
-        self.storage_mut::<T>()?.get_mut(&e)
+        self.storage_mut::<T>()?.get_mut(e)
     }
 
     pub fn has<T: Component>(&self, e: Entity) -> bool {
-        self.storage::<T>().is_some_and(|s| s.contains_key(&e))
+        self.storage::<T>().is_some_and(|s| s.contains(e))
     }
 
     pub fn columns_disjoint_any_mut<const N: usize>(

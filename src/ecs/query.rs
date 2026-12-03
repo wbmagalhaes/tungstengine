@@ -1,9 +1,9 @@
-use super::hash::FastMap;
 use std::any::{Any, TypeId};
 use std::marker::PhantomData;
 
 use super::entity::Entity;
 use super::marker::Component;
+use super::sparse::{Index, SparseSet};
 use super::world::World;
 
 pub trait Query<'w> {
@@ -16,63 +16,70 @@ pub trait QueryMut<'w> {
     fn run(world: &'w mut World) -> impl Iterator<Item = Self::Item>;
 }
 
-macro_rules! impl_query_shared {
-    ($head:ident $(, $tail:ident)*) => {
-        impl<'w, $head: Component $(, $tail: Component)*> Query<'w>
-            for (&'w $head, $(&'w $tail,)*)
-        {
-            type Item = (Entity, &'w $head, $(&'w $tail,)*);
-
-            #[allow(non_snake_case)]
-            fn run(world: &'w World) -> impl Iterator<Item = Self::Item> {
-                let cols = (move || {
-                    let $head = world.storage::<$head>()?;
-                    $( let $tail = world.storage::<$tail>()?; )*
-                    Some(($head, $($tail,)*))
-                })();
-                cols.into_iter().flat_map(|($head, $($tail,)*)| {
-                    $head.iter().filter_map(move |(&e, hv)| {
-                        Some((e, hv, $( $tail.get(&e)?, )*))
-                    })
-                })
-            }
-        }
-    };
-}
-
 pub trait QueryParam<'w> {
     type Item;
     type Column;
     fn id() -> TypeId;
-    fn column(any: &'w mut dyn Any) -> Option<Self::Column>;
+    fn column(any: Option<&'w mut dyn Any>) -> Option<Self::Column>;
+    fn drive(column: &Self::Column) -> Option<&'w [Entity]>;
+    fn at(column: &mut Self::Column, i: usize) -> Self::Item;
     fn fetch(column: &mut Self::Column, e: Entity) -> Option<Self::Item>;
-    fn walk(column: Self::Column) -> impl Iterator<Item = (Entity, Self::Item)>;
+}
+
+pub trait ReadParam<'w>: QueryParam<'w> {
+    fn read(world: &'w World) -> Option<Self::Column>;
+}
+
+pub struct RefColumn<'w, T> {
+    index: Index<'w>,
+    values: &'w [T],
 }
 
 impl<'w, T: Component> QueryParam<'w> for &'w T {
     type Item = &'w T;
-    type Column = &'w FastMap<Entity, T>;
+    type Column = RefColumn<'w, T>;
 
     fn id() -> TypeId {
         TypeId::of::<T>()
     }
 
-    fn column(any: &'w mut dyn Any) -> Option<Self::Column> {
-        any.downcast_mut::<FastMap<Entity, T>>().map(|c| &*c)
+    fn column(any: Option<&'w mut dyn Any>) -> Option<Self::Column> {
+        let set: &'w SparseSet<T> = any?.downcast_mut::<SparseSet<T>>()?;
+        Some(RefColumn {
+            index: set.index(),
+            values: set.values(),
+        })
     }
 
+    fn drive(column: &Self::Column) -> Option<&'w [Entity]> {
+        Some(column.index.entities())
+    }
+
+    #[inline]
+    fn at(column: &mut Self::Column, i: usize) -> Self::Item {
+        &column.values[i]
+    }
+
+    #[inline]
     fn fetch(column: &mut Self::Column, e: Entity) -> Option<Self::Item> {
-        column.get(&e)
+        column.index.of(e).map(|i| &column.values[i])
     }
+}
 
-    fn walk(column: Self::Column) -> impl Iterator<Item = (Entity, Self::Item)> {
-        column.iter().map(|(&e, v)| (e, v))
+impl<'w, T: Component> ReadParam<'w> for &'w T {
+    fn read(world: &'w World) -> Option<Self::Column> {
+        let set = world.storage::<T>()?;
+        Some(RefColumn {
+            index: set.index(),
+            values: set.values(),
+        })
     }
 }
 
 pub struct MutColumn<'w, T> {
-    map: *mut FastMap<Entity, T>,
-    world: PhantomData<&'w mut FastMap<Entity, T>>,
+    index: Index<'w>,
+    values: *mut T,
+    world: PhantomData<&'w mut [T]>,
 }
 
 impl<'w, T: Component> QueryParam<'w> for &'w mut T {
@@ -83,66 +90,159 @@ impl<'w, T: Component> QueryParam<'w> for &'w mut T {
         TypeId::of::<T>()
     }
 
-    fn column(any: &'w mut dyn Any) -> Option<Self::Column> {
-        let map = any.downcast_mut::<FastMap<Entity, T>>()?;
+    fn column(any: Option<&'w mut dyn Any>) -> Option<Self::Column> {
+        let (index, values) = any?.downcast_mut::<SparseSet<T>>()?.parts_mut();
         Some(MutColumn {
-            map,
+            index,
+            values: values.as_mut_ptr(),
             world: PhantomData,
         })
     }
 
-    fn fetch(column: &mut Self::Column, e: Entity) -> Option<Self::Item> {
-        // SAFETY: the column is borrowed exclusively for 'w, the map is never resized
-        // during the query, and the head iterator yields each entity only once, so no
-        // two returned references point at the same value.
-        unsafe { (*column.map).get_mut(&e) }
+    fn drive(column: &Self::Column) -> Option<&'w [Entity]> {
+        Some(column.index.entities())
     }
 
-    fn walk(column: Self::Column) -> impl Iterator<Item = (Entity, Self::Item)> {
-        // SAFETY: as in `fetch`; the column is exclusive to this iterator for 'w.
-        unsafe { (*column.map).iter_mut() }.map(|(&e, v)| (e, v))
+    #[inline]
+    fn at(column: &mut Self::Column, i: usize) -> Self::Item {
+        debug_assert!(i < column.index.entities().len());
+        // SAFETY: the dense values are borrowed exclusively for 'w and never resized
+        // during the query, `i` is in bounds, and the driving column yields each index
+        // only once, so no two returned references point at the same value.
+        unsafe { &mut *column.values.add(i) }
+    }
+
+    #[inline]
+    fn fetch(column: &mut Self::Column, e: Entity) -> Option<Self::Item> {
+        let i = column.index.of(e)?;
+        // SAFETY: the column is borrowed exclusively for 'w, the values are never resized
+        // during the query, and the driving column yields each entity only once, so no
+        // two returned references point at the same value.
+        Some(unsafe { &mut *column.values.add(i) })
     }
 }
 
-macro_rules! impl_query_mut {
-    ($head:ident $(, $tail:ident)*) => {
-        impl<'w, $head: QueryParam<'w> $(, $tail: QueryParam<'w>)*> QueryMut<'w>
-            for ($head, $($tail,)*)
-        {
-            type Item = (Entity, $head::Item, $($tail::Item,)*);
+pub struct With<T>(PhantomData<T>);
+
+pub struct Without<T>(PhantomData<T>);
+
+impl<'w, T: Component> QueryParam<'w> for With<T> {
+    type Item = ();
+    type Column = Index<'w>;
+
+    fn id() -> TypeId {
+        TypeId::of::<T>()
+    }
+
+    fn column(any: Option<&'w mut dyn Any>) -> Option<Self::Column> {
+        let set: &'w SparseSet<T> = any?.downcast_mut::<SparseSet<T>>()?;
+        Some(set.index())
+    }
+
+    fn drive(_: &Self::Column) -> Option<&'w [Entity]> {
+        None
+    }
+
+    fn at(_: &mut Self::Column, _: usize) -> Self::Item {}
+
+    #[inline]
+    fn fetch(column: &mut Self::Column, e: Entity) -> Option<Self::Item> {
+        column.of(e).map(|_| ())
+    }
+}
+
+impl<'w, T: Component> ReadParam<'w> for With<T> {
+    fn read(world: &'w World) -> Option<Self::Column> {
+        Some(world.storage::<T>()?.index())
+    }
+}
+
+impl<'w, T: Component> QueryParam<'w> for Without<T> {
+    type Item = ();
+    type Column = Option<Index<'w>>;
+
+    fn id() -> TypeId {
+        TypeId::of::<T>()
+    }
+
+    fn column(any: Option<&'w mut dyn Any>) -> Option<Self::Column> {
+        let set: Option<&'w SparseSet<T>> = any.and_then(|a| a.downcast_mut::<SparseSet<T>>().map(|s| &*s));
+        Some(set.map(|s| s.index()))
+    }
+
+    fn drive(_: &Self::Column) -> Option<&'w [Entity]> {
+        None
+    }
+
+    fn at(_: &mut Self::Column, _: usize) -> Self::Item {}
+
+    #[inline]
+    fn fetch(column: &mut Self::Column, e: Entity) -> Option<Self::Item> {
+        match column {
+            Some(index) if index.of(e).is_some() => None,
+            _ => Some(()),
+        }
+    }
+}
+
+impl<'w, T: Component> ReadParam<'w> for Without<T> {
+    fn read(world: &'w World) -> Option<Self::Column> {
+        Some(world.storage::<T>().map(|s| s.index()))
+    }
+}
+
+macro_rules! drive {
+    ($cols:expr; $($i:tt $p:ident),+) => {
+        $cols.into_iter().flat_map(|mut cols| {
+            let drivers = [$($p::drive(&cols.$i)),+];
+            let (k, entities) = drivers
+                .iter()
+                .enumerate()
+                .filter_map(|(k, d)| d.map(|d| (k, d)))
+                .min_by_key(|(_, d)| d.len())
+                .unwrap_or((usize::MAX, &[]));
+            entities.iter().enumerate().filter_map(move |(i, &e)| {
+                Some((e, $(
+                    if k == $i { $p::at(&mut cols.$i, i) } else { $p::fetch(&mut cols.$i, e)? },
+                )+))
+            })
+        })
+    };
+}
+
+macro_rules! impl_query {
+    ($($i:tt $p:ident),+) => {
+        impl<'w, $($p: ReadParam<'w>),+> Query<'w> for ($($p,)+) {
+            type Item = (Entity, $($p::Item,)+);
+
+            #[allow(non_snake_case)]
+            fn run(world: &'w World) -> impl Iterator<Item = Self::Item> {
+                let cols = (move || Some(($($p::read(world)?,)+)))();
+                drive!(cols; $($i $p),+)
+            }
+        }
+
+        impl<'w, $($p: QueryParam<'w>),+> QueryMut<'w> for ($($p,)+) {
+            type Item = (Entity, $($p::Item,)+);
 
             #[allow(non_snake_case)]
             fn run(world: &'w mut World) -> impl Iterator<Item = Self::Item> {
-                let [$head $(, $tail)*] = world
-                    .columns_disjoint_any_mut([$head::id() $(, $tail::id())*]);
-                let cols = (move || {
-                    let $head = $head::column($head?)?;
-                    $( let $tail = $tail::column($tail?)?; )*
-                    Some(($head, $($tail,)*))
-                })();
-                cols.into_iter().flat_map(|($head, $(mut $tail,)*)| {
-                    $head::walk($head).filter_map(move |(e, hv)| {
-                        Some((e, hv, $( $tail::fetch(&mut $tail, e)?, )*))
-                    })
-                })
+                let [$($p),+] = world.columns_disjoint_any_mut([$($p::id()),+]);
+                let cols = (move || Some(($($p::column($p)?,)+)))();
+                drive!(cols; $($i $p),+)
             }
         }
     };
 }
 
-macro_rules! impl_query_all {
-    ($head:ident) => {
-        impl_query_shared!($head);
-        impl_query_mut!($head);
-    };
-    ($head:ident $(, $rest:ident)+) => {
-        impl_query_shared!($head $(, $rest)+);
-        impl_query_mut!($head $(, $rest)+);
-        impl_query_all!($($rest),+);
-    };
-}
-
-impl_query_all!(A, B, C, D, E, F, G, H);
+impl_query!(0 A);
+impl_query!(0 A, 1 B);
+impl_query!(0 A, 1 B, 2 C);
+impl_query!(0 A, 1 B, 2 C, 3 D);
+impl_query!(0 A, 1 B, 2 C, 3 D, 4 E);
+impl_query!(0 A, 1 B, 2 C, 3 D, 4 E, 5 F);
+impl_query!(0 A, 1 B, 2 C, 3 D, 4 E, 5 F, 6 G);
+impl_query!(0 A, 1 B, 2 C, 3 D, 4 E, 5 F, 6 G, 7 H);
 
 impl World {
     pub fn query<'w, Q: Query<'w>>(&'w self) -> impl Iterator<Item = Q::Item> {
@@ -248,5 +348,133 @@ mod tests {
 
         let count = world.query_mut::<(&mut A, &B)>().count();
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn without_skips_entities_that_have_the_component() {
+        let mut world = World::new();
+        let awake = world.spawn();
+        world.insert(awake, A(1));
+        world.insert(awake, B(1));
+        let asleep = world.spawn();
+        world.insert(asleep, A(1));
+        world.insert(asleep, B(1));
+        world.insert(asleep, C(0));
+        for (_, a, _, ()) in world.query_mut::<(&mut A, &B, Without<C>)>() {
+            a.0 += 10;
+        }
+        assert_eq!(world.get::<A>(awake).unwrap().0, 11);
+        assert_eq!(world.get::<A>(asleep).unwrap().0, 1);
+        let hits: Vec<Entity> = world.query::<(&A, Without<C>)>().map(|(e, ..)| e).collect();
+        assert_eq!(hits, vec![awake]);
+    }
+
+    #[test]
+    fn with_keeps_only_entities_that_have_the_component() {
+        let mut world = World::new();
+        let tagged = world.spawn();
+        world.insert(tagged, A(1));
+        world.insert(tagged, C(0));
+        let plain = world.spawn();
+        world.insert(plain, A(1));
+        for (_, a, ()) in world.query_mut::<(&mut A, With<C>)>() {
+            a.0 = 5;
+        }
+        assert_eq!(world.get::<A>(tagged).unwrap().0, 5);
+        assert_eq!(world.get::<A>(plain).unwrap().0, 1);
+        let hits: Vec<Entity> = world.query::<(With<C>, &A)>().map(|(e, ..)| e).collect();
+        assert_eq!(hits, vec![tagged]);
+    }
+
+    #[test]
+    fn filters_on_missing_columns() {
+        let mut world = World::new();
+        let e = world.spawn();
+        world.insert(e, A(1));
+        assert_eq!(world.query::<(&A, Without<B>)>().count(), 1);
+        assert_eq!(world.query_mut::<(&mut A, Without<B>)>().count(), 1);
+        assert_eq!(world.query::<(&A, With<B>)>().count(), 0);
+        assert_eq!(world.query_mut::<(&mut A, With<B>)>().count(), 0);
+    }
+
+    #[test]
+    fn filters_alone_never_drive() {
+        let mut world = World::new();
+        let e = world.spawn();
+        world.insert(e, A(1));
+        assert_eq!(world.query::<(With<A>,)>().count(), 0);
+        assert_eq!(world.query_mut::<(With<A>, Without<B>)>().count(), 0);
+    }
+
+    #[test]
+    fn smallest_column_drives_iteration() {
+        let mut world = World::new();
+        let es: Vec<Entity> = (0..5).map(|_| world.spawn()).collect();
+        for (i, &e) in es.iter().enumerate() {
+            world.insert(e, A(i as i32));
+        }
+        world.insert(es[4], B(0));
+        world.insert(es[2], B(0));
+        let order: Vec<Entity> = world.query::<(&A, &B)>().map(|(e, ..)| e).collect();
+        assert_eq!(order, vec![es[4], es[2]]);
+        let order: Vec<Entity> = world.query_mut::<(&mut A, &B)>().map(|(e, ..)| e).collect();
+        assert_eq!(order, vec![es[4], es[2]]);
+    }
+
+    #[test]
+    fn removal_and_despawn_keep_queries_consistent() {
+        let mut world = World::new();
+        let es: Vec<Entity> = (0..6).map(|_| world.spawn()).collect();
+        for (i, &e) in es.iter().enumerate() {
+            world.insert(e, A(i as i32));
+            world.insert(e, B(i as i32));
+        }
+        assert_eq!(world.remove::<A>(es[0]).map(|a| a.0), Some(0));
+        world.despawn(es[3]);
+        let reused = world.spawn();
+        world.insert(reused, A(100));
+        for (e, a, b) in world.query_mut::<(&mut A, &mut B)>() {
+            assert_ne!(e, es[0]);
+            assert_ne!(e, es[3]);
+            assert_eq!(a.0, b.0);
+            b.0 += 1;
+        }
+        assert_eq!(world.get::<A>(es[3]).map(|a| a.0), None);
+        assert_eq!(world.get::<A>(reused).map(|a| a.0), Some(100));
+        assert_eq!(world.query::<(&A, &B)>().count(), 4);
+    }
+
+    fn bench_world(n: i32) -> World {
+        let mut world = World::new();
+        for i in 0..n {
+            let e = world.spawn();
+            world.insert(e, A(i));
+            world.insert(e, B(1));
+            world.insert(e, C(2));
+        }
+        world
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_query_mut_three_columns() {
+        let mut world = bench_world(10_000);
+        let passes = 200;
+        let start = web_time::Instant::now();
+        for _ in 0..passes {
+            for (_, a, b, c) in world.query_mut::<(&mut A, &B, &C)>() {
+                a.0 = a.0.wrapping_add(b.0 + c.0);
+            }
+        }
+        let mut_us = start.elapsed().as_secs_f64() * 1e6 / passes as f64;
+        let start = web_time::Instant::now();
+        let mut sum = 0i64;
+        for _ in 0..passes {
+            for (_, a, b, c) in world.query::<(&A, &B, &C)>() {
+                sum += (a.0 + b.0 + c.0) as i64;
+            }
+        }
+        let shared_us = start.elapsed().as_secs_f64() * 1e6 / passes as f64;
+        println!("bench 10k: query_mut (&mut A, &B, &C) {mut_us:.1} us/pass, query (&A, &B, &C) {shared_us:.1} us/pass, sum {sum}");
     }
 }

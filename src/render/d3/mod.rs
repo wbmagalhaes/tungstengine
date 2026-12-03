@@ -17,8 +17,9 @@ pub use post::{PostChain, PostPass, PostRegistry};
 pub use shader::{MATERIAL_FLOATS, ParamSpec, SKY_DEPTH, ShaderRegistry};
 pub use transition::{Transition, TransitionDef, TransitionMask, TransitionView};
 pub use view::{
-    CELL_VEC4S, CameraView, Cell, CellParams, CursorRay, Lighting, MeshRegistry, OverlayHook, RenderItem, RenderStats,
-    MAX_CELLS, ParamCell, Scene, SceneOverride, SizeCull, Vertex, ViewAspect, VisibleCells, propagate_transforms,
+    Awake, CELL_VEC4S, CameraView, Cell, CellParams, CellSet, CursorRay, Lighting, MeshRegistry, OverlayHook, RenderItem, RenderStats,
+    MAX_CELLS, ParamCell, Scene, SceneOverride, SizeCull, Vertex, TransformTree, ViewAspect, VisibleCells, is_awake,
+    propagate_transforms,
 };
 
 pub mod prelude {

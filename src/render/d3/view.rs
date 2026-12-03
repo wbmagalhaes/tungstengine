@@ -15,6 +15,8 @@ use super::components::{Camera, Faces, Material, Mesh, RenderSlot, Shader};
 use super::model_override::{ModelOverride, pivot_of, sidecar_path, transform_vertices};
 
 const MAX_HIERARCHY_DEPTH: usize = 1024;
+const CELL_REACH: u8 = 8;
+const NO_PARENT: u32 = u32::MAX;
 
 fn local_matrix(world: &World, e: Entity) -> Mat4 {
     world
@@ -23,51 +25,179 @@ fn local_matrix(world: &World, e: Entity) -> Mat4 {
         .unwrap_or(Mat4::IDENTITY)
 }
 
-fn place(
-    world: &mut World,
-    kids: &crate::ecs::FastMap<Entity, Vec<Entity>>,
-    e: Entity,
-    parent: Mat4,
-    depth: usize,
-) {
-    let baked = world.has::<Static>(e) && world.has::<Baked>(e);
-    let stored = world.get::<GlobalTransform>(e).map(|g| g.0);
-    let base = match (baked, stored) {
-        (true, Some(m)) => m,
-        _ => {
-            let m = parent * local_matrix(world, e);
-            match world.get_mut::<GlobalTransform>(e) {
-                Some(g) => g.0 = m,
-                None => world.insert(e, GlobalTransform(m)),
-            }
-            if world.has::<Static>(e) {
-                world.insert(e, Baked);
-            }
-            m
-        }
-    };
-    if depth >= MAX_HIERARCHY_DEPTH {
-        return;
+fn mix(e: Entity, extra: u64) -> u64 {
+    let mut x =
+        (((e.generation as u64) << 32) | e.id as u64) ^ extra.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
+}
+
+fn column_stamp<T: Component>(world: &World, value: impl Fn(&T) -> u64) -> [u64; 2] {
+    world.query::<(&T,)>().fold([0, 0], |[n, s], (e, v)| {
+        [n + 1, s.wrapping_add(mix(e, value(v)))]
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp([[u64; 2]; 5]);
+
+impl Stamp {
+    fn read(world: &World) -> Self {
+        Stamp([
+            column_stamp::<Transform>(world, |_| 0),
+            column_stamp::<Parent>(world, |p| mix(p.0, 1)),
+            column_stamp::<Static>(world, |_| 0),
+            column_stamp::<Baked>(world, |_| 0),
+            column_stamp::<Cell>(world, |c| c.0 as u64 + 1),
+        ])
     }
-    if let Some(list) = kids.get(&e) {
-        for &child in list {
-            place(world, kids, child, base, depth + 1);
+}
+
+#[derive(Clone, Copy)]
+struct Node {
+    e: Entity,
+    parent: u32,
+    frozen: bool,
+    bake: bool,
+}
+
+#[derive(Resource, Default)]
+pub struct TransformTree {
+    stamp: Option<Stamp>,
+    nodes: Vec<Node>,
+    globals: Vec<Mat4>,
+    cells: Vec<Option<(u32, u32)>>,
+}
+
+impl TransformTree {
+    pub fn resolved(&self, e: Entity) -> Option<Option<u32>> {
+        match self.cells.get(e.id as usize).copied().flatten() {
+            Some((generation, cell)) if generation == e.generation => {
+                Some((cell != u32::MAX).then_some(cell))
+            }
+            _ => None,
         }
+    }
+
+    pub fn invalidate(&mut self) {
+        self.stamp = None;
+    }
+
+    fn rebuild(&mut self, world: &World, stamp: Stamp) {
+        let mut kids: crate::ecs::FastMap<Entity, Vec<Entity>> = crate::ecs::FastMap::default();
+        let mut roots = Vec::new();
+        let mut top = 0;
+        for (e, _) in world.query::<(&Transform,)>() {
+            top = top.max(e.id as usize + 1);
+            match world.get::<Parent>(e).map(|p| p.0) {
+                Some(p) if world.has::<Transform>(p) => kids.entry(p).or_default().push(e),
+                _ => roots.push(e),
+            }
+        }
+        let mut order: Vec<(Node, usize, Option<(u32, u8)>)> = Vec::new();
+        let mut stack: Vec<(Entity, u32, usize)> =
+            roots.iter().rev().map(|&e| (e, NO_PARENT, 0)).collect();
+        while let Some((e, parent, depth)) = stack.pop() {
+            let cell = match world.get::<Cell>(e) {
+                Some(c) => Some((c.0, 0)),
+                None if parent == NO_PARENT => walk_cell(world, e),
+                None => order[parent as usize]
+                    .2
+                    .filter(|&(_, d)| d + 1 < CELL_REACH)
+                    .map(|(c, d)| (c, d + 1)),
+            };
+            let is_static = world.has::<Static>(e);
+            let frozen = is_static && world.has::<Baked>(e) && world.has::<GlobalTransform>(e);
+            let index = order.len() as u32;
+            order.push((
+                Node {
+                    e,
+                    parent,
+                    frozen,
+                    bake: is_static && !frozen,
+                },
+                depth,
+                cell,
+            ));
+            if depth >= MAX_HIERARCHY_DEPTH {
+                continue;
+            }
+            if let Some(list) = kids.get(&e) {
+                stack.extend(list.iter().rev().map(|&c| (c, index, depth + 1)));
+            }
+        }
+        self.cells.clear();
+        self.cells.resize(top, None);
+        let mut needed: Vec<bool> = order.iter().map(|(n, ..)| !n.frozen).collect();
+        for i in (0..order.len()).rev() {
+            let (node, _, cell) = order[i];
+            self.cells[node.e.id as usize] =
+                Some((node.e.generation, cell.map_or(u32::MAX, |(c, _)| c)));
+            if needed[i] && node.parent != NO_PARENT {
+                needed[node.parent as usize] = true;
+            }
+        }
+        let mut remap = vec![NO_PARENT; order.len()];
+        self.nodes.clear();
+        for (i, (node, ..)) in order.into_iter().enumerate() {
+            if !needed[i] {
+                continue;
+            }
+            remap[i] = self.nodes.len() as u32;
+            let parent = match node.parent {
+                NO_PARENT => NO_PARENT,
+                p => remap[p as usize],
+            };
+            self.nodes.push(Node { parent, ..node });
+        }
+        self.stamp = Some(stamp);
+    }
+
+    fn place(&mut self, world: &mut World) -> bool {
+        let mut baked = false;
+        self.globals.clear();
+        for node in &self.nodes {
+            let parent = match node.parent {
+                NO_PARENT => Mat4::IDENTITY,
+                p => self.globals[p as usize],
+            };
+            let stored = if node.frozen {
+                world.get::<GlobalTransform>(node.e).map(|g| g.0)
+            } else {
+                None
+            };
+            let m = match stored {
+                Some(m) => m,
+                None => {
+                    let m = parent * local_matrix(world, node.e);
+                    match world.get_mut::<GlobalTransform>(node.e) {
+                        Some(g) => g.0 = m,
+                        None => world.insert(node.e, GlobalTransform(m)),
+                    }
+                    if node.bake {
+                        world.insert(node.e, Baked);
+                        baked = true;
+                    }
+                    m
+                }
+            };
+            self.globals.push(m);
+        }
+        baked
     }
 }
 
 pub fn propagate_transforms(world: &mut World) {
-    let mut kids: crate::ecs::FastMap<Entity, Vec<Entity>> = crate::ecs::FastMap::default();
-    let mut roots = Vec::new();
-    for (e, _) in world.query::<(&Transform,)>() {
-        match world.get::<Parent>(e).map(|p| p.0) {
-            Some(p) if world.get::<Transform>(p).is_some() => kids.entry(p).or_default().push(e),
-            _ => roots.push(e),
-        }
+    let mut tree = world.remove_resource::<TransformTree>().unwrap_or_default();
+    let stamp = Stamp::read(world);
+    if tree.stamp != Some(stamp) {
+        tree.rebuild(world, stamp);
     }
-    for e in roots {
-        place(world, &kids, e, Mat4::IDENTITY, 0);
+    if tree.place(world) {
+        tree.invalidate();
     }
+    world.insert_resource(tree);
 }
 
 #[derive(Resource, Default, Clone, Copy)]
@@ -691,6 +821,10 @@ pub fn param_cell_of(world: &World, e: Entity) -> u32 {
     CellParams::row(cell)
 }
 
+pub fn param_row(world: &World, e: Entity, resolved: Option<u32>) -> u32 {
+    CellParams::row(world.get::<ParamCell>(e).map(|c| c.0).or(resolved))
+}
+
 #[derive(Resource, Clone, Copy)]
 pub struct ViewAspect(pub f32);
 
@@ -700,26 +834,155 @@ impl Default for ViewAspect {
     }
 }
 
-#[derive(Resource, Default, Clone)]
-pub struct VisibleCells(pub Option<std::collections::HashSet<u32>>);
+const CELL_WORDS: usize = CELL_ROWS.div_ceil(64);
 
-impl VisibleCells {
-    pub fn shows(&self, cell: Option<&Cell>) -> bool {
-        match (&self.0, cell) {
-            (Some(set), Some(c)) => set.contains(&c.0),
-            _ => true,
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct CellSet([u64; CELL_WORDS]);
+
+impl CellSet {
+    pub const EMPTY: CellSet = CellSet([0; CELL_WORDS]);
+
+    pub fn insert(&mut self, cell: u32) -> bool {
+        let Some(word) = self.0.get_mut(cell as usize / 64) else {
+            return false;
+        };
+        let bit = 1u64 << (cell % 64);
+        let fresh = *word & bit == 0;
+        *word |= bit;
+        fresh
+    }
+
+    pub fn remove(&mut self, cell: u32) -> bool {
+        let Some(word) = self.0.get_mut(cell as usize / 64) else {
+            return false;
+        };
+        let bit = 1u64 << (cell % 64);
+        let had = *word & bit != 0;
+        *word &= !bit;
+        had
+    }
+
+    pub fn contains(&self, cell: u32) -> bool {
+        self.0
+            .get(cell as usize / 64)
+            .is_some_and(|w| w & (1u64 << (cell % 64)) != 0)
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.iter().map(|w| w.count_ones() as usize).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.iter().all(|&w| w == 0)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = u32> + '_ {
+        self.0.iter().enumerate().flat_map(|(i, &w)| {
+            (0..64u32)
+                .filter(move |b| w & (1u64 << b) != 0)
+                .map(move |b| i as u32 * 64 + b)
+        })
+    }
+}
+
+impl std::fmt::Debug for CellSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set().entries(self.iter()).finish()
+    }
+}
+
+impl FromIterator<u32> for CellSet {
+    fn from_iter<I: IntoIterator<Item = u32>>(iter: I) -> Self {
+        let mut set = CellSet::EMPTY;
+        set.extend(iter);
+        set
+    }
+}
+
+impl Extend<u32> for CellSet {
+    fn extend<I: IntoIterator<Item = u32>>(&mut self, iter: I) {
+        for cell in iter {
+            self.insert(cell);
         }
     }
 }
 
-pub fn cell_of(world: &World, mut e: Entity) -> Option<Cell> {
-    for _ in 0..8 {
+#[derive(Resource, Default, Clone, Copy)]
+pub struct VisibleCells(pub Option<CellSet>);
+
+impl VisibleCells {
+    pub fn shows(&self, cell: Option<&Cell>) -> bool {
+        self.shows_resolved(cell.map(|c| c.0))
+    }
+
+    pub fn shows_cell(&self, cell: u32) -> bool {
+        self.0.is_none_or(|set| set.contains(cell))
+    }
+
+    pub fn shows_resolved(&self, cell: Option<u32>) -> bool {
+        cell.is_none_or(|c| self.shows_cell(c))
+    }
+}
+
+fn walk_cell(world: &World, mut e: Entity) -> Option<(u32, u8)> {
+    for hops in 0..CELL_REACH {
         if let Some(c) = world.get::<Cell>(e) {
-            return Some(*c);
+            return Some((c.0, hops));
         }
         e = world.get::<crate::ecs::Parent>(e)?.0;
     }
     None
+}
+
+pub fn resolve_cell(world: &World, tree: Option<&TransformTree>, e: Entity) -> Option<u32> {
+    match tree.and_then(|t| t.resolved(e)) {
+        Some(cell) => cell,
+        None => walk_cell(world, e).map(|(c, _)| c),
+    }
+}
+
+pub fn cell_of(world: &World, e: Entity) -> Option<Cell> {
+    resolve_cell(world, world.resource::<TransformTree>().ok(), e).map(Cell)
+}
+
+#[derive(Clone, Copy)]
+pub struct Awake<'w> {
+    world: &'w World,
+    visible: Option<CellSet>,
+    tree: Option<&'w TransformTree>,
+}
+
+impl<'w> Awake<'w> {
+    pub fn read(world: &'w World) -> Self {
+        Awake {
+            world,
+            visible: world.resource::<VisibleCells>().ok().and_then(|v| v.0),
+            tree: world.resource::<TransformTree>().ok(),
+        }
+    }
+
+    pub fn everything(&self) -> bool {
+        self.visible.is_none()
+    }
+
+    pub fn visible(&self) -> Option<CellSet> {
+        self.visible
+    }
+
+    pub fn cell(&self, cell: u32) -> bool {
+        self.visible.is_none_or(|set| set.contains(cell))
+    }
+
+    pub fn entity(&self, e: Entity) -> bool {
+        let Some(set) = self.visible else {
+            return true;
+        };
+        resolve_cell(self.world, self.tree, e).is_none_or(|c| set.contains(c))
+    }
+}
+
+pub fn is_awake(world: &World, e: Entity) -> bool {
+    Awake::read(world).entity(e)
 }
 
 impl SizeCull {
@@ -1081,6 +1344,11 @@ impl MeshRegistry {
         self.images.push(tex);
         self.tex_paths.insert(path.to_string(), i);
         Some(i)
+    }
+
+    pub fn add_texture(&mut self, texture: Texture2D) -> usize {
+        self.images.push(texture);
+        self.images.len() - 1
     }
 
     pub fn texture_path(&self, image: usize) -> Option<&str> {
@@ -1513,6 +1781,132 @@ mod tests {
 
         let g = world.get::<GlobalTransform>(c).unwrap();
         assert_eq!(g.position(), Vec3::new(17.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn reparenting_after_cache_moves_the_child() {
+        let mut world = World::new();
+        let a = world.spawn();
+        world.insert(a, Transform::from_pos(Vec3::new(10.0, 0.0, 0.0)));
+        let b = world.spawn();
+        world.insert(b, Transform::from_pos(Vec3::new(-10.0, 0.0, 0.0)));
+        let c = world.spawn();
+        world.insert(c, Transform::from_pos(Vec3::new(1.0, 0.0, 0.0)));
+        world.insert(c, Parent(a));
+        propagate_transforms(&mut world);
+        assert_eq!(world.get::<GlobalTransform>(c).unwrap().position().x, 11.0);
+        world.insert(c, Parent(b));
+        propagate_transforms(&mut world);
+        assert_eq!(world.get::<GlobalTransform>(c).unwrap().position().x, -9.0);
+        world.get_mut::<Transform>(b).unwrap().position.x = 4.0;
+        propagate_transforms(&mut world);
+        assert_eq!(world.get::<GlobalTransform>(c).unwrap().position().x, 5.0);
+    }
+
+    #[test]
+    fn dynamic_child_follows_its_baked_parent() {
+        let mut world = World::new();
+        let root = world.spawn();
+        world.insert(root, Transform::from_pos(Vec3::new(3.0, 0.0, 0.0)));
+        world.insert(root, Static);
+        let child = world.spawn();
+        world.insert(child, Transform::from_pos(Vec3::new(1.0, 0.0, 0.0)));
+        world.insert(child, Parent(root));
+        propagate_transforms(&mut world);
+        propagate_transforms(&mut world);
+        world.get_mut::<Transform>(child).unwrap().position.x = 2.0;
+        world.get_mut::<GlobalTransform>(root).unwrap().0 =
+            Mat4::from_translation(Vec3::new(7.0, 0.0, 0.0));
+        propagate_transforms(&mut world);
+        assert_eq!(world.get::<GlobalTransform>(child).unwrap().position().x, 9.0);
+        world.remove::<Baked>(root);
+        world.get_mut::<Transform>(root).unwrap().position.x = 0.0;
+        propagate_transforms(&mut world);
+        assert_eq!(world.get::<GlobalTransform>(root).unwrap().position().x, 0.0);
+        assert!(world.has::<Baked>(root));
+    }
+
+    #[test]
+    fn spawned_entities_join_the_cached_tree() {
+        let mut world = World::new();
+        let root = world.spawn();
+        world.insert(root, Transform::from_pos(Vec3::new(1.0, 0.0, 0.0)));
+        propagate_transforms(&mut world);
+        let late = world.spawn();
+        world.insert(late, Transform::from_pos(Vec3::new(2.0, 0.0, 0.0)));
+        crate::ecs::set_parent(&mut world, late, root);
+        propagate_transforms(&mut world);
+        assert_eq!(world.get::<GlobalTransform>(late).unwrap().position().x, 3.0);
+        world.despawn(root);
+        let other = world.spawn();
+        world.insert(other, Transform::from_pos(Vec3::new(5.0, 0.0, 0.0)));
+        propagate_transforms(&mut world);
+        assert_eq!(world.get::<GlobalTransform>(other).unwrap().position().x, 5.0);
+    }
+
+    #[test]
+    fn cells_resolve_through_parents_within_reach() {
+        let mut world = World::new();
+        let mut chain = Vec::new();
+        for i in 0..10 {
+            let e = world.spawn();
+            world.insert(e, Transform::default());
+            if let Some(&p) = chain.last() {
+                world.insert(e, Parent(p));
+            }
+            if i == 0 {
+                world.insert(e, Cell(4));
+            }
+            chain.push(e);
+        }
+        let walked: Vec<Option<Cell>> = chain.iter().map(|&e| cell_of(&world, e)).collect();
+        propagate_transforms(&mut world);
+        let tree = world.resource::<TransformTree>().unwrap();
+        for (i, &e) in chain.iter().enumerate() {
+            assert_eq!(tree.resolved(e), Some(walked[i].map(|c| c.0)), "{i}");
+            assert_eq!(cell_of(&world, e), walked[i]);
+        }
+        assert_eq!(walked[7], Some(Cell(4)));
+        assert_eq!(walked[8], None);
+        world.insert(chain[2], Cell(9));
+        propagate_transforms(&mut world);
+        assert_eq!(cell_of(&world, chain[5]), Some(Cell(9)));
+        assert_eq!(cell_of(&world, chain[1]), Some(Cell(4)));
+    }
+
+    #[test]
+    fn awake_follows_visible_cells() {
+        let mut world = World::new();
+        let room = world.spawn();
+        world.insert(room, Transform::default());
+        world.insert(room, Cell(3));
+        let prop = world.spawn();
+        world.insert(prop, Transform::default());
+        world.insert(prop, Parent(room));
+        let loose = world.spawn();
+        world.insert(loose, Transform::default());
+        propagate_transforms(&mut world);
+        assert!(is_awake(&world, prop));
+        world.insert_resource(VisibleCells(Some(CellSet::from_iter([1, 200]))));
+        assert!(!is_awake(&world, prop));
+        assert!(is_awake(&world, loose));
+        let awake = Awake::read(&world);
+        assert!(awake.cell(200) && !awake.cell(3));
+        let visible = world.resource::<VisibleCells>().unwrap();
+        assert!(visible.shows_cell(1) && !visible.shows(Some(&Cell(3))) && visible.shows(None));
+    }
+
+    #[test]
+    fn cell_set_behaves_like_a_set() {
+        let mut set = CellSet::default();
+        assert!(set.is_empty());
+        assert!(set.insert(0) && set.insert(63) && set.insert(64) && set.insert(255));
+        assert!(!set.insert(64));
+        assert!(!set.insert(CELL_ROWS as u32));
+        assert_eq!(set.len(), 4);
+        assert_eq!(set.iter().collect::<Vec<_>>(), vec![0, 63, 64, 255]);
+        assert!(set.remove(63) && !set.contains(63) && set.contains(255));
+        assert!(!set.contains(1000));
     }
 }
 

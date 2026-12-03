@@ -145,16 +145,22 @@ pub fn gather_scene(world: &World) -> Scene {
         .ok()
         .copied();
     let eye = camera.world.w_axis.truncate();
-    let cells = world.resource::<crate::render::d3::VisibleCells>().ok();
+    let cells = world
+        .resource::<crate::render::d3::VisibleCells>()
+        .ok()
+        .copied()
+        .unwrap_or_default();
+    let tree = world.resource::<crate::render::d3::TransformTree>().ok();
     let mut items = Vec::new();
     for (e, g, r) in world.query::<(&GlobalTransform, &Renderer)>() {
         if world.has::<crate::render::d3::Hidden>(e) {
             continue;
         }
-        if cells.is_some_and(|v| !v.shows(crate::render::d3::view::cell_of(world, e).as_ref())) {
+        let resolved = crate::render::d3::view::resolve_cell(world, tree, e);
+        if !cells.shows_resolved(resolved) {
             continue;
         }
-        let cell = crate::render::d3::view::param_cell_of(world, e);
+        let cell = crate::render::d3::view::param_row(world, e, resolved);
         for_each_slot(world, e, g, r, |model, s| {
             let mut visible = true;
             if let Some((center, radius)) = meshes.and_then(|m| m.bounds(s.mesh)) {
