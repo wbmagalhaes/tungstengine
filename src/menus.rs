@@ -72,6 +72,7 @@ pub struct GameMenu {
     standalone: bool,
     page: Page,
     capturing: Option<String>,
+    toggled: bool,
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq)]
@@ -113,6 +114,11 @@ impl GameMenu {
     }
 
     pub fn toggle(&mut self) {
+        self.toggled = true;
+        self.step_back();
+    }
+
+    fn step_back(&mut self) {
         if self.capturing.take().is_some() {
             return;
         }
@@ -297,10 +303,7 @@ pub fn draw(
         return out;
     }
     let capturing = menu.capturing.is_some();
-    let escape = world
-        .resource::<Input>()
-        .is_ok_and(|i| i.key_struck(winit::keyboard::KeyCode::Escape));
-    let back = ui.nav().back && !escape && !capturing;
+    let back = ui.nav().back && !menu.toggled && !capturing;
     if capturing {
         ui.freeze_nav();
     }
@@ -502,6 +505,7 @@ pub fn draw(
     }
 
     if let Ok(m) = world.resource_mut::<GameMenu>() {
+        m.toggled = false;
         if out.toggles_changed {
             m.toggles = toggles;
         }
@@ -525,7 +529,7 @@ pub fn draw(
         if close {
             m.close();
         } else if back && next.is_none() {
-            m.toggle();
+            m.step_back();
         }
     }
     out
@@ -604,7 +608,8 @@ fn capture(world: &mut World) {
     else {
         return;
     };
-    if let Err(e) = world.input_mut().actions.try_rebind(&name, &[binding]) {
+    let cancel = world.input().actions.nav.back.contains(&binding);
+    if !cancel && let Err(e) = world.input_mut().actions.try_rebind(&name, &[binding]) {
         log::warn!("bindings: {name} {e:?}");
     }
     if let Ok(m) = world.resource_mut::<GameMenu>() {

@@ -112,7 +112,7 @@ impl Widget for Dialog<'_> {
         if let Some(i) = picked {
             return Some(DialogEvent::Button(i));
         }
-        (ready && self.dismissable && ui.edit_input().escape).then_some(DialogEvent::Dismissed)
+        (ready && self.dismissable && ui.nav().back).then_some(DialogEvent::Dismissed)
     }
 }
 
@@ -120,7 +120,7 @@ impl Widget for Dialog<'_> {
 mod tests {
     use super::*;
     use crate::input::Pointer;
-    use crate::ui::input::EditInput;
+    use crate::ui::NavInput;
 
     fn frame(ui: &mut UI, pos: (f32, f32), released: bool, escape: bool) -> Option<DialogEvent> {
         let pointer = Pointer {
@@ -129,8 +129,8 @@ mod tests {
             ..Default::default()
         };
         ui.begin(800.0, 600.0, 0.5, pointer);
-        ui.set_edit(EditInput {
-            escape,
+        ui.set_nav(NavInput {
+            back: escape,
             ..Default::default()
         });
         ui.add(Dialog::new("Quit", "Sure?", &["No", "Yes"]).dismissable())
@@ -172,8 +172,8 @@ mod tests {
             Some(DialogEvent::Dismissed)
         );
         ui.begin(800.0, 600.0, 0.1, Pointer::default());
-        ui.set_edit(EditInput {
-            escape: true,
+        ui.set_nav(NavInput {
+            back: true,
             ..Default::default()
         });
         assert_eq!(ui.add(Dialog::new("A", "B", &["Ok"])), None);

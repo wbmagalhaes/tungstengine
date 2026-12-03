@@ -2,7 +2,7 @@ use crate::ui::focus::{NavOpts, Navigable};
 use std::hash::Hash;
 
 use crate::animation::Ease;
-use crate::input::{Binding, KeyCode};
+use crate::input::{Binding, NavBindings};
 use crate::menus::binding_label;
 use crate::ui::immediate::{UI, key_hash};
 use crate::ui::rect::Rect;
@@ -19,6 +19,7 @@ pub struct KeybindInput<'a> {
     listening: &'a mut bool,
     captured: Option<Binding>,
     hint: &'a str,
+    cancel: Option<&'a [Binding]>,
     id: u64,
     nav: NavOpts,
 }
@@ -37,12 +38,18 @@ impl<'a> KeybindInput<'a> {
             listening,
             captured: None,
             hint: "Press a key…",
+            cancel: None,
             id: key_hash(id),
         }
     }
 
     pub fn captured(mut self, captured: Option<Binding>) -> Self {
         self.captured = captured;
+        self
+    }
+
+    pub fn cancel(mut self, back: &'a [Binding]) -> Self {
+        self.cancel = Some(back);
         self
     }
 
@@ -68,7 +75,11 @@ impl Widget for KeybindInput<'_> {
         let listening = *self.listening;
         if let (true, Some(binding)) = (listening, self.captured) {
             *self.listening = false;
-            if binding != Binding::Key(KeyCode::Escape) {
+            let cancels = match self.cancel {
+                Some(back) => back.contains(&binding),
+                None => NavBindings::default().back.contains(&binding),
+            };
+            if !cancels {
                 *self.binding = binding;
                 resp.changed = true;
             }
@@ -97,6 +108,7 @@ impl Widget for KeybindInput<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::KeyCode;
     use crate::input::Pointer;
 
     const AREA: Rect = Rect {
