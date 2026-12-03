@@ -43,7 +43,8 @@
     <script type="module">
       import init from "./{{js}}";
       const loading = document.getElementById("loading");
-      const fill = loading?.querySelector(".fill");
+      const fill = loading?.querySelector(".download .fill");
+      const unpackFill = loading?.querySelector(".unpack .fill");
       const canvas = document.getElementById("game");
       const words = (text) => (text ?? "").split(/\s+/).filter(Boolean);
       const preload = new Set(words(canvas?.dataset.preload));
@@ -54,7 +55,19 @@
           return { name, url: rest.slice(0, at), size: Number(rest.slice(at + 1)) };
         })
         .filter((b) => preload.has(b.name));
-      const boot = [{ url: "{{wasm}}", size: {{wasm_size}} }, ...bundles];
+      const raw = Object.fromEntries(
+        words(canvas?.dataset.raw).map((entry) => {
+          const [name, bytes] = entry.split("=");
+          return [name, Number(bytes)];
+        }),
+      );
+      const boot = [{ url: "{{wasm}}", size: {{wasm_size}}, raw: {{wasm_raw}} }, ...bundles.map((b) => ({ ...b, raw: raw[b.name] ?? 0 }))];
+      const rawTotal = boot.reduce((sum, item) => sum + item.raw, 0);
+      let unpacked = 0;
+      const unpackAdvance = (bytes) => {
+        unpacked += bytes;
+        if (unpackFill && rawTotal > 0) unpackFill.style.transform = `scaleX(${Math.min(unpacked / rawTotal, 1)})`;
+      };
       const total = boot.reduce((sum, item) => sum + item.size, 0);
       let received = 0;
       const advance = (bytes) => {
@@ -74,6 +87,9 @@
           length += value.length;
           advance(value.length);
         }
+        return join(parts, length);
+      };
+      const join = (parts, length) => {
         const bytes = new Uint8Array(length);
         let at = 0;
         for (const part of parts) {
@@ -83,13 +99,22 @@
         return bytes;
       };
       const gunzip = async (bytes) => {
-        const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
-        return new Uint8Array(await new Response(stream).arrayBuffer());
+        const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")).getReader();
+        const parts = [];
+        let length = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          parts.push(value);
+          length += value.length;
+          unpackAdvance(value.length);
+        }
+        return join(parts, length);
       };
-      Promise.all(boot.map(download))
+      Promise.all(boot.map((item) => download(item).then(gunzip)))
         .then(([wasm, ...loaded]) => {
           window.tungstenPreload = Object.fromEntries(bundles.map((b, i) => [b.name, loaded[i]]));
-          return gunzip(wasm).then((module) => init({ module_or_path: module }));
+          return init({ module_or_path: wasm });
         })
         .then(() => {
           loading?.remove();

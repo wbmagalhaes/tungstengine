@@ -59,6 +59,7 @@ hash_of() {
 
 echo "==> fingerprinting"
 
+WASM_RAW="$(stat -c %s "$OUT/${LIB}_bg.wasm")"
 gzip -9 -n "$OUT/${LIB}_bg.wasm"
 WASM_HASH="$(hash_of "$OUT/${LIB}_bg.wasm.gz")"
 WASM_NAME="${LIB}_bg.${WASM_HASH}.wasm.gz"
@@ -78,9 +79,11 @@ echo "==> packing asset bundles"
 BUNDLE_TMP="$OUT/.bundles"
 BUNDLES="$(cargo run --release -q --manifest-path "$ENGINE/Cargo.toml" -p tungstengine-pack -- . "$BUNDLE_TMP")"
 ASSET_LIST=""
+RAW_LIST=""
 PRELOAD_LIST=""
 while read -r NAME MODE COUNT; do
   [ -n "$NAME" ] || continue
+  RAW_LIST="$RAW_LIST $NAME=$(stat -c %s "$BUNDLE_TMP/$NAME.tar")"
   gzip -9 -n "$BUNDLE_TMP/$NAME.tar"
   BUNDLE_NAME="$NAME.$(hash_of "$BUNDLE_TMP/$NAME.tar.gz").tar.gz"
   mv "$BUNDLE_TMP/$NAME.tar.gz" "$OUT/$BUNDLE_NAME"
@@ -100,9 +103,9 @@ template() {
 
 CANVAS_ATTRS=""
 if [ -n "$ASSET_LIST" ]; then
-  CANVAS_ATTRS=" data-assets=\"${ASSET_LIST# }\" data-preload=\"${PRELOAD_LIST# }\""
+  CANVAS_ATTRS=" data-assets=\"${ASSET_LIST# }\" data-raw=\"${RAW_LIST# }\" data-preload=\"${PRELOAD_LIST# }\""
 fi
-GAME="<div id=\"loading\"><div class=\"bar\"><div class=\"fill\"></div></div></div>
+GAME="<div id=\"loading\"><div class=\"bars\"><div class=\"step\"><span>Downloading...</span><div class=\"bar download\"><div class=\"fill\"></div></div></div><div class=\"step\"><span>Unpacking...</span><div class=\"bar unpack\"><div class=\"fill\"></div></div></div></div></div>
 <canvas id=\"game\" tabindex=\"0\"$CANVAS_ATTRS></canvas>"
 WRAPPER="$(template wrapper.html)"
 WRAPPER="${WRAPPER//\{\{game\}\}/$GAME}"
@@ -113,6 +116,7 @@ PAGE="${PAGE//\{\{wrapper\}\}/$WRAPPER}"
 PAGE="${PAGE//\{\{js\}\}/$JS_NAME}"
 PAGE="${PAGE//\{\{wasm\}\}/$WASM_NAME}"
 PAGE="${PAGE//\{\{wasm_size\}\}/$(stat -c %s "$OUT/$WASM_NAME")}"
+PAGE="${PAGE//\{\{wasm_raw\}\}/$WASM_RAW}"
 PAGE="${PAGE//\{\{title\}\}/$TITLE}"
 PAGE="${PAGE//\{\{icon\}\}/$ICON}"
 printf '%s\n' "$PAGE" > "$OUT/index.html"
