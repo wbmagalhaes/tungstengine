@@ -396,7 +396,15 @@ struct OutputTargets {
     bgs: [wgpu::BindGroup; 2],
 }
 
+struct ProgramStages {
+    vs: wgpu::ShaderModule,
+    fs: wgpu::ShaderModule,
+    mask_fs: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
+}
+
 struct ShaderProgram {
+    stages: ProgramStages,
     pipelines: Vec<wgpu::RenderPipeline>,
     additive: Vec<wgpu::RenderPipeline>,
     mask: Vec<wgpu::RenderPipeline>,
@@ -415,6 +423,11 @@ const DEPTH_LAYERS: usize = 5;
 const OVERLAY_LAYER: usize = 4;
 const DEPTH_BIAS_CONSTANT: i32 = 64;
 pub const DEPTH_BIAS_SLOPE: f32 = 8.0;
+pub const DEPTH_BIAS_REFERENCE_HEIGHT: f32 = 1440.0;
+
+pub fn depth_bias_slope(rows: u32) -> f32 {
+    DEPTH_BIAS_SLOPE * rows.max(1) as f32 / DEPTH_BIAS_REFERENCE_HEIGHT
+}
 
 impl ShaderProgram {
     fn pipeline(
@@ -432,23 +445,23 @@ impl ShaderProgram {
     }
 }
 
-fn depth_bias(layer: usize) -> wgpu::DepthBiasState {
+fn depth_bias(layer: usize, rows: u32) -> wgpu::DepthBiasState {
     if layer == OVERLAY_LAYER {
         return wgpu::DepthBiasState::default();
     }
     let sign = layer as i32 - 1;
     wgpu::DepthBiasState {
         constant: -sign * DEPTH_BIAS_CONSTANT,
-        slope_scale: -(sign as f32) * DEPTH_BIAS_SLOPE,
+        slope_scale: -(sign as f32) * depth_bias_slope(rows),
         clamp: 0.0,
     }
 }
 
-fn mask_depth_bias(layer: usize) -> wgpu::DepthBiasState {
-    let own = depth_bias(layer);
+fn mask_depth_bias(layer: usize, rows: u32) -> wgpu::DepthBiasState {
+    let own = depth_bias(layer, rows);
     wgpu::DepthBiasState {
         constant: own.constant - DEPTH_BIAS_CONSTANT / 2,
-        slope_scale: own.slope_scale - DEPTH_BIAS_SLOPE / 2.0,
+        slope_scale: own.slope_scale - depth_bias_slope(rows) / 2.0,
         clamp: 0.0,
     }
 }
@@ -1823,7 +1836,30 @@ impl Gfx {
                 bind_group_layouts: &layout_refs,
                 immediate_size: 0,
             });
+        let mask_fs = self
+            .gpu
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("scene-mask-fs"),
+                source: wgpu::ShaderSource::Wgsl(MASK_FRAGMENT_WGSL.into()),
+            });
+        let stages = ProgramStages {
+            vs,
+            fs,
+            mask_fs,
+            layout,
+        };
+        self.build_pipelines(stages, has_params)
+    }
 
+    fn build_pipelines(&self, stages: ProgramStages, has_params: bool) -> ShaderProgram {
+        let ProgramStages {
+            vs,
+            fs,
+            mask_fs,
+            layout,
+        } = &stages;
+        let rows = self.scene_size.1;
         let mesh_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 8 => Float32x4, 9 => Float32x2];
         let inst_attrs = wgpu::vertex_attr_array![
             2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Uint32, 10 => Float32x2, 11 => Float32x4, 12 => Float32x3, 13 => Uint32
@@ -1853,9 +1889,9 @@ impl Gfx {
                 .device
                 .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("scene-pipeline"),
-                    layout: Some(&layout),
+                    layout: Some(layout),
                     vertex: wgpu::VertexState {
-                        module: &vs,
+                        module: vs,
                         entry_point: Some("main"),
                         compilation_options: Default::default(),
                         buffers: &[
@@ -1884,14 +1920,14 @@ impl Gfx {
                             wgpu::CompareFunction::Less
                         }),
                         stencil: wgpu::StencilState::default(),
-                        bias: depth_bias(layer),
+                        bias: depth_bias(layer, rows),
                     }),
                     multisample: wgpu::MultisampleState {
                         count: self.samples,
                         ..Default::default()
                     },
                     fragment: Some(wgpu::FragmentState {
-                        module: &fs,
+                        module: fs,
                         entry_point: Some("main"),
                         compilation_options: Default::default(),
                         targets: &[
@@ -1927,22 +1963,15 @@ impl Gfx {
                 additive.push(make(cull, false, layer, true));
             }
         }
-        let mask_fs = self
-            .gpu
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("scene-mask-fs"),
-                source: wgpu::ShaderSource::Wgsl(MASK_FRAGMENT_WGSL.into()),
-            });
         let mask: Vec<wgpu::RenderPipeline> = (0..DEPTH_LAYERS)
             .map(|layer| {
                 self.gpu
                     .device
                     .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                         label: Some("scene-mask-pipeline"),
-                        layout: Some(&layout),
+                        layout: Some(layout),
                         vertex: wgpu::VertexState {
-                            module: &vs,
+                            module: vs,
                             entry_point: Some("main"),
                             compilation_options: Default::default(),
                             buffers: &[
@@ -1964,14 +1993,14 @@ impl Gfx {
                             depth_write_enabled: Some(false),
                             depth_compare: Some(wgpu::CompareFunction::LessEqual),
                             stencil: wgpu::StencilState::default(),
-                            bias: mask_depth_bias(layer),
+                            bias: mask_depth_bias(layer, rows),
                         }),
                         multisample: wgpu::MultisampleState {
                             count: self.samples,
                             ..Default::default()
                         },
                         fragment: Some(wgpu::FragmentState {
-                            module: &mask_fs,
+                            module: mask_fs,
                             entry_point: Some("fs"),
                             compilation_options: Default::default(),
                             targets: &[Some(wgpu::ColorTargetState {
@@ -1986,6 +2015,7 @@ impl Gfx {
             })
             .collect();
         ShaderProgram {
+            stages,
             pipelines,
             additive,
             mask,
@@ -2068,6 +2098,14 @@ impl Gfx {
             );
             self.programs.push(program);
         }
+    }
+
+    fn rebuild_pipelines(&mut self) {
+        let programs = std::mem::take(&mut self.programs);
+        self.programs = programs
+            .into_iter()
+            .map(|p| self.build_pipelines(p.stages, p.has_params))
+            .collect();
     }
 
     pub fn reload_program(&mut self, i: usize, shaders: &ShaderRegistry) {
@@ -2490,6 +2528,7 @@ impl Gfx {
             self.gpu.config.height,
             device.limits().max_texture_dimension_2d,
         );
+        let rows_changed = size.1 != self.scene_size.1;
         self.scene_size = size;
         self.depth_view = make_depth(device, size);
         self.outline_mask_view = make_mask(device, size);
@@ -2535,6 +2574,9 @@ impl Gfx {
         self.ms_depth = ms.depth;
         self.ms_mask = ms.mask;
         self._ms_textures = ms.textures;
+        if rows_changed {
+            self.rebuild_pipelines();
+        }
     }
 
     fn window_size(&self) -> (u32, u32) {
