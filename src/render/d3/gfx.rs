@@ -3325,6 +3325,57 @@ mod tests {
     use super::*;
     use crate::render::d3::{Blend, DepthLayer, Faces, Mesh, Shader};
 
+    fn world_offset(slope_scale: f32, rows: u32) -> f32 {
+        slope_scale / rows as f32
+    }
+
+    #[test]
+    fn depth_bias_slope_matches_the_reference_height() {
+        assert_eq!(depth_bias_slope(1440), DEPTH_BIAS_SLOPE);
+        assert_eq!(depth_bias_slope(720), DEPTH_BIAS_SLOPE / 2.0);
+        assert_eq!(depth_bias_slope(360), DEPTH_BIAS_SLOPE / 4.0);
+        assert_eq!(depth_bias_slope(0), depth_bias_slope(1));
+    }
+
+    #[test]
+    fn layer_bias_world_offset_does_not_depend_on_internal_height() {
+        for layer in DepthLayer::ALL.map(DepthLayer::index) {
+            let native = depth_bias(layer, 1440);
+            let pixelated = depth_bias(layer, 720);
+            assert_eq!(native.constant, pixelated.constant, "layer {layer}");
+            assert!(
+                (world_offset(native.slope_scale, 1440) - world_offset(pixelated.slope_scale, 720))
+                    .abs()
+                    < 1e-9,
+                "layer {layer}"
+            );
+            let mask_native = mask_depth_bias(layer, 1440);
+            let mask_pixelated = mask_depth_bias(layer, 720);
+            assert_eq!(mask_native.constant, mask_pixelated.constant);
+            assert!(
+                (world_offset(mask_native.slope_scale, 1440)
+                    - world_offset(mask_pixelated.slope_scale, 720))
+                .abs()
+                    < 1e-9,
+                "mask layer {layer}"
+            );
+        }
+    }
+
+    #[test]
+    fn front_layer_bias_at_two_internal_heights() {
+        let front = DepthLayer::Front.index();
+        assert_eq!(depth_bias(front, 1440).slope_scale, -8.0);
+        assert_eq!(depth_bias(front, 720).slope_scale, -4.0);
+        assert_eq!(depth_bias(front, 720).constant, -DEPTH_BIAS_CONSTANT);
+        assert_eq!(mask_depth_bias(front, 720).slope_scale, -6.0);
+        assert_eq!(depth_bias(DepthLayer::Behind.index(), 720).slope_scale, 4.0);
+        assert_eq!(
+            depth_bias(DepthLayer::Overlay.index(), 720).slope_scale,
+            0.0
+        );
+    }
+
     fn item(mesh: u32, cell: u32) -> view::RenderItem {
         view::RenderItem {
             mesh: Mesh(mesh),
