@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use tungstengine::audio::{Audio, Drone, SAMPLE_RATE};
+use tungstengine::audio::{Drone, SAMPLE_RATE};
 use tungstengine::ecs::prelude::*;
 use tungstengine::rng::Rng;
 use tungstengine::sfx::{Param, Sfx, SfxBank, SfxEntry, Spatial};
@@ -105,10 +105,7 @@ fn play(world: &mut World, ui: &UI, name: &str) {
     let drone = if playing_this {
         None
     } else {
-        world
-            .resource::<Audio>()
-            .ok()
-            .and_then(|a| sound.play(a, k, pan))
+        tungstengine::sfx::bind(world, sound).play(k, pan)
     };
     if let Ok(ed) = world.resource_mut::<SoundEditor>() {
         if playing_this {

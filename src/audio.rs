@@ -124,39 +124,84 @@ fn store_changed(slot: &AtomicU32, value: f32) -> bool {
 
 pub fn sync_volume(world: &mut World) {
     let volume = world.resource::<Volume>().copied().unwrap_or_default();
-    if let Ok(audio) = world.resource::<Audio>() {
-        audio.levels.sync(volume);
-    }
+    world.audio().levels.sync(volume);
+}
+
+struct Output {
+    _stream: OutputStream,
+    handle: OutputStreamHandle,
 }
 
 #[derive(Resource)]
 pub struct Audio {
-    _stream: OutputStream,
-    handle: OutputStreamHandle,
+    output: Option<Output>,
     levels: Levels,
 }
 
+thread_local! {
+    static SILENT_AUDIO: &'static Audio = Box::leak(Box::new(Audio::silent()));
+}
+
+impl World {
+    pub fn audio(&self) -> &Audio {
+        match self.resource::<Audio>() {
+            Ok(audio) => audio,
+            Err(_) => SILENT_AUDIO.with(|silent| *silent),
+        }
+    }
+}
+
 impl Audio {
-    pub fn new() -> Option<Audio> {
-        let (stream, handle) = OutputStream::try_default().ok()?;
-        Some(Audio {
-            _stream: stream,
-            handle,
+    pub fn open() -> Audio {
+        Audio {
+            output: OutputStream::try_default()
+                .ok()
+                .map(|(stream, handle)| Output {
+                    _stream: stream,
+                    handle,
+                }),
             levels: Levels::default(),
-        })
+        }
     }
 
-    pub fn install(world: &mut World) -> bool {
-        let Some(audio) = Audio::new() else {
-            return false;
-        };
-        world.insert_resource(audio);
+    pub fn silent() -> Audio {
+        Audio {
+            output: None,
+            levels: Levels::default(),
+        }
+    }
+
+    pub fn is_silent(&self) -> bool {
+        self.output.is_none()
+    }
+
+    pub fn install(world: &mut World) {
+        if world.resource::<Audio>().is_err() {
+            world.insert_resource(Audio::open());
+        }
         sync_volume(world);
-        true
+    }
+
+    pub fn install_silent(world: &mut World) {
+        world.insert_resource(Audio::silent());
+        sync_volume(world);
     }
 
     pub fn levels(&self) -> &Levels {
         &self.levels
+    }
+
+    fn play_raw<S>(&self, source: S)
+    where
+        S: Source<Item = f32> + Send + 'static,
+    {
+        if let Some(output) = &self.output {
+            let _ = output.handle.play_raw(source);
+        }
+    }
+
+    fn sink(&self) -> Option<Sink> {
+        Sink::try_new(&self.output.as_ref()?.handle).ok()
     }
 
     fn sfx(&self, gain: f32) -> f32 {
@@ -169,33 +214,35 @@ impl Audio {
 
     pub fn vowel(&self, sound: VowelSound, gain: f32) {
         let src = VowelTone::new(sound, self.sfx(gain * VOWEL_GAIN));
-        let _ = self.handle.play_raw(src);
+        self.play_raw(src);
     }
 
     pub fn noise(&self, shape: NoiseShape, gain: f32) {
-        let _ = self.handle.play_raw(NoiseBurst::new(shape, self.sfx(gain)));
+        self.play_raw(NoiseBurst::new(shape, self.sfx(gain)));
     }
 
     pub fn buzz(&self, freq: f32, length: f32, gain: f32) {
-        let _ = self.handle.play_raw(Buzz::new(freq, length, self.sfx(gain)));
+        self.play_raw(Buzz::new(freq, length, self.sfx(gain)));
     }
 
-    pub fn noise_voice(&self, shape: NoiseShape, gain: f32) -> Option<Voice> {
+    pub fn noise_voice(&self, shape: NoiseShape, gain: f32) -> Voice {
         self.voice(NoiseBurst::new(shape, gain))
     }
 
-    pub fn buzz_voice(&self, freq: f32, length: f32, gain: f32) -> Option<Voice> {
+    pub fn buzz_voice(&self, freq: f32, length: f32, gain: f32) -> Voice {
         self.voice(Buzz::new(freq, length, gain))
     }
 
-    fn voice<S>(&self, source: S) -> Option<Voice>
+    fn voice<S>(&self, source: S) -> Voice
     where
         S: Source<Item = f32> + Send + 'static,
     {
-        let sink = Sink::try_new(&self.handle).ok()?;
-        sink.set_volume(MASTER);
-        sink.append(Leveled::new(source, self.levels.sfx.clone()));
-        Some(Voice { sink })
+        let sink = self.sink();
+        if let Some(sink) = &sink {
+            sink.set_volume(MASTER);
+            sink.append(Leveled::new(source, self.levels.sfx.clone()));
+        }
+        Voice { sink }
     }
 
     pub fn plop(&self, pitch: f32, gain: f32) {
@@ -204,57 +251,57 @@ impl Audio {
 
     pub fn plop_at(&self, pitch: f32, gain: f32, pan: f32) {
         let pan = Arc::new(AtomicU32::new(pan.to_bits()));
-        let _ = self
-            .handle
-            .play_raw(Panned::new(Plop::new(pitch, self.sfx(gain)), pan));
+        self.play_raw(Panned::new(Plop::new(pitch, self.sfx(gain)), pan));
     }
 
     pub fn thump(&self, pitch: f32, body: f32, scuff: f32, pan: f32, seed: u32) {
         let pan = Arc::new(AtomicU32::new(pan.to_bits()));
-        let _ = self.handle.play_raw(Panned::new(
+        self.play_raw(Panned::new(
             Thump::new(pitch, self.sfx(body), self.sfx(scuff), seed),
             pan,
         ));
     }
 
-    pub fn swarm(&self) -> Option<Drone> {
+    pub fn swarm(&self) -> Drone {
         self.sustain(Swarm::new())
     }
 
-    pub fn radio_static(&self) -> Option<Drone> {
+    pub fn radio_static(&self) -> Drone {
         self.sustain(Static::new())
     }
 
-    pub fn hiss(&self) -> Option<Drone> {
+    pub fn hiss(&self) -> Drone {
         self.sustain(Hiss::new())
     }
 
-    pub fn drone(&self, base: f32) -> Option<Drone> {
+    pub fn drone(&self, base: f32) -> Drone {
         self.sustain(Motor::new(base))
     }
 
-    fn sustain<S>(&self, source: S) -> Option<Drone>
+    fn sustain<S>(&self, source: S) -> Drone
     where
         S: Source<Item = f32> + Send + 'static,
     {
-        let sink = Sink::try_new(&self.handle).ok()?;
-        sink.set_volume(0.0);
+        let sink = self.sink();
         let pan = Arc::new(AtomicU32::new(0f32.to_bits()));
-        sink.append(Panned::new(
-            Leveled::new(source, self.levels.sfx.clone()),
-            pan.clone(),
-        ));
-        Some(Drone { sink, pan })
+        if let Some(sink) = &sink {
+            sink.set_volume(0.0);
+            sink.append(Panned::new(
+                Leveled::new(source, self.levels.sfx.clone()),
+                pan.clone(),
+            ));
+        }
+        Drone { sink, pan }
     }
 
     pub fn tone(&self, freq: f32, gain: f32, delay: Duration) {
         let src = SoftTone::new(freq, self.sfx(gain)).delay(delay);
-        let _ = self.handle.play_raw(src);
+        self.play_raw(src);
     }
 
     pub fn music_tone(&self, freq: f32, gain: f32, delay: Duration) {
         let src = SoftTone::new(freq, self.levels.bgm_gain(gain) * MASTER).delay(delay);
-        let _ = self.handle.play_raw(src);
+        self.play_raw(src);
     }
 }
 
@@ -758,28 +805,32 @@ impl Source for Thump {
 }
 
 pub struct Voice {
-    sink: Sink,
+    sink: Option<Sink>,
 }
 
 impl Voice {
     pub fn fade(&self, level: f32) {
-        self.sink.set_volume(level.clamp(0.0, 1.0) * MASTER);
+        if let Some(sink) = &self.sink {
+            sink.set_volume(level.clamp(0.0, 1.0) * MASTER);
+        }
     }
 
     pub fn finished(&self) -> bool {
-        self.sink.empty()
+        self.sink.as_ref().is_none_or(Sink::empty)
     }
 }
 
 pub struct Drone {
-    sink: Sink,
+    sink: Option<Sink>,
     pan: Arc<AtomicU32>,
 }
 
 impl Drone {
     pub fn set(&self, gain: f32, pitch: f32) {
-        self.sink.set_volume(gain.max(0.0) * MASTER);
-        self.sink.set_speed(pitch.clamp(0.25, 4.0));
+        if let Some(sink) = &self.sink {
+            sink.set_volume(gain.max(0.0) * MASTER);
+            sink.set_speed(pitch.clamp(0.25, 4.0));
+        }
     }
 
     pub fn pan(&self, pan: f32) {
@@ -1451,7 +1502,7 @@ impl MusicControls {
 }
 
 pub struct Music {
-    _sink: Sink,
+    _sink: Option<Sink>,
     controls: Arc<MusicControls>,
 }
 
@@ -1479,18 +1530,19 @@ impl Music {
 
 impl Audio {
     pub fn music(&self, style: MusicStyle) -> Option<Music> {
-        let sink = Sink::try_new(&self.handle).ok()?;
-        music_on(sink, style, self.levels.bgm.clone())
+        music_on(self.sink(), style, self.levels.bgm.clone())
     }
 }
 
-fn music_on(sink: Sink, style: MusicStyle, bgm: Arc<AtomicU32>) -> Option<Music> {
+fn music_on(sink: Option<Sink>, style: MusicStyle, bgm: Arc<AtomicU32>) -> Option<Music> {
     if !style.valid() {
         return None;
     }
     let controls = Arc::new(MusicControls::new());
-    sink.set_volume(MASTER);
-    sink.append(MusicSource::new(style, controls.clone(), bgm));
+    if let Some(sink) = &sink {
+        sink.set_volume(MASTER);
+        sink.append(MusicSource::new(style, controls.clone(), bgm));
+    }
     Some(Music {
         _sink: sink,
         controls,
@@ -1834,9 +1886,7 @@ pub fn drain_sounds(world: &mut World) -> SysResult {
             due.push(sounds.tones(name).to_vec());
         }
     }
-    let Ok(audio) = world.resource::<Audio>() else {
-        return Ok(());
-    };
+    let audio = world.audio();
     if audio.levels.sfx() <= 0.0 {
         return Ok(());
     }
@@ -1955,7 +2005,10 @@ mod sound_tests {
         let (sink, mut out) = Sink::new_idle();
         let pan = Arc::new(AtomicU32::new(0f32.to_bits()));
         sink.append(Panned::new(Motor::new(118.0), pan.clone()));
-        let drone = Drone { sink, pan };
+        let drone = Drone {
+            sink: Some(sink),
+            pan,
+        };
         drone.set(1.0, 1.0);
         drone.pan(0.5);
         let loud: f32 = (0..20_000)
@@ -1966,7 +2019,10 @@ mod sound_tests {
         let (sink, mut out) = Sink::new_idle();
         let pan = Arc::new(AtomicU32::new(0f32.to_bits()));
         sink.append(Panned::new(Swarm::new(), pan.clone()));
-        let drone = Drone { sink, pan };
+        let drone = Drone {
+            sink: Some(sink),
+            pan,
+        };
         drone.set(1.0, 1.0);
         let loud: f32 = (0..20_000)
             .filter_map(|_| out.next())
@@ -2255,7 +2311,7 @@ mod music_tests {
     fn a_bgm_change_reaches_playing_music() {
         let levels = Levels::default();
         let (sink, mut out) = Sink::new_idle();
-        let music = music_on(sink, style(4), levels.bgm.clone()).unwrap();
+        let music = music_on(Some(sink), style(4), levels.bgm.clone()).unwrap();
         music.set_gain(1.0);
         music.set_layers([1.0; MUSIC_LAYERS]);
         let loud: f32 = (0..40_000).filter_map(|_| out.next()).map(f32::abs).sum();
@@ -2334,13 +2390,13 @@ mod music_tests {
             progression: &[],
             ..style(1)
         };
-        assert!(music_on(sink, empty, Levels::default().bgm).is_none());
+        assert!(music_on(Some(sink), empty, Levels::default().bgm).is_none());
     }
 
     #[test]
     fn the_handle_drives_the_sink() {
         let (sink, mut out) = Sink::new_idle();
-        let music = music_on(sink, style(2), Levels::default().bgm).unwrap();
+        let music = music_on(Some(sink), style(2), Levels::default().bgm).unwrap();
         let quiet: f32 = (0..20_000).filter_map(|_| out.next()).map(f32::abs).sum();
         assert!(quiet < 1e-3, "{quiet}");
         music.set_gain(2.0);
@@ -2386,22 +2442,34 @@ mod volume_tests {
 
     #[test]
     fn levels_start_at_the_volume_and_store_only_changes() {
-        let levels = Levels::new(Volume { sfx: 0.5, bgm: 0.25 });
+        let levels = Levels::new(Volume {
+            sfx: 0.5,
+            bgm: 0.25,
+        });
         assert_eq!((levels.sfx(), levels.bgm()), (0.5, 0.25));
-        assert!(!levels.sync(Volume { sfx: 0.5, bgm: 0.25 }));
-        assert!(levels.sync(Volume { sfx: 0.5, bgm: 0.75 }));
+        assert!(!levels.sync(Volume {
+            sfx: 0.5,
+            bgm: 0.25
+        }));
+        assert!(levels.sync(Volume {
+            sfx: 0.5,
+            bgm: 0.75
+        }));
         assert_eq!(levels.bgm(), 0.75);
         assert!(!levels.sync(levels.volume()));
     }
 
     #[test]
     fn effective_gain_is_sound_times_call_times_volume() {
-        let levels = Levels::new(Volume { sfx: 0.5, bgm: 0.25 });
+        let levels = Levels::new(Volume {
+            sfx: 0.5,
+            bgm: 0.25,
+        });
         let (sound, call) = (0.4, 0.6);
         assert!((levels.sfx_gain(sound * call) - sound * call * 0.5).abs() < 1e-6);
         assert!((levels.bgm_gain(sound * call) - sound * call * 0.25).abs() < 1e-6);
-        let one_shot: Vec<f32> = NoiseBurst::new(sample_shape(), levels.sfx_gain(sound * call))
-            .collect();
+        let one_shot: Vec<f32> =
+            NoiseBurst::new(sample_shape(), levels.sfx_gain(sound * call)).collect();
         let full: Vec<f32> = NoiseBurst::new(sample_shape(), sound * call).collect();
         for (o, f) in one_shot.iter().zip(&full) {
             assert!((o - f * 0.5).abs() < 1e-6, "{o} {f}");
@@ -2423,7 +2491,10 @@ mod volume_tests {
         let mut leveled = Leveled::new(Constant(0.8), levels.sfx.clone());
         assert!((leveled.next().unwrap() - 0.4).abs() < 1e-6);
         let copy = levels.clone();
-        assert!(copy.sync(Volume { sfx: 0.25, bgm: 1.0 }));
+        assert!(copy.sync(Volume {
+            sfx: 0.25,
+            bgm: 1.0
+        }));
         let first = leveled.next().unwrap();
         assert!(first > 0.39, "{first}");
         let settled = leveled.nth(RATE as usize).unwrap();
@@ -2440,5 +2511,106 @@ mod volume_tests {
         assert!(levels.sync(Volume { sfx: 0.0, bgm: 1.0 }));
         let quiet = out.nth(RATE as usize).unwrap();
         assert!(quiet.abs() < 1e-4, "{quiet}");
+    }
+}
+
+#[cfg(test)]
+mod silent_tests {
+    use super::*;
+
+    fn style() -> MusicStyle {
+        MusicStyle {
+            root_hz: 110.0,
+            bpm: 120.0,
+            beats_per_chord: 4,
+            progression: &[[0, 4, 7, 11]],
+            scale: &[0, 2, 4, 7, 9],
+            pad_detune_cents: 7.0,
+            arp_rest: 0.2,
+            bell_chance: 0.3,
+            seed: 1,
+        }
+    }
+
+    #[test]
+    fn silent_audio_accepts_every_call() {
+        let audio = Audio::silent();
+        assert!(audio.is_silent());
+        let shape = NoiseShape {
+            length: 0.2,
+            attack: 0.1,
+            smooth: 0.5,
+            sweep: 0.0,
+        };
+        audio.blip(440.0, 0.5);
+        audio.vowel(
+            VowelSound {
+                freq: 170.0,
+                vowel: Vowel::A,
+                blend: Vowel::E,
+                tract: 1.0,
+                brightness: 0.0,
+                gain: 1.0,
+                whisper: false,
+                roughness: 1.0,
+                hold: 1.0,
+            },
+            0.5,
+        );
+        audio.noise(shape, 0.5);
+        audio.buzz(120.0, 0.2, 0.5);
+        audio.plop(1.0, 0.5);
+        audio.plop_at(1.0, 0.5, -0.5);
+        audio.thump(1.0, 0.5, 0.5, 0.5, 7);
+        audio.tone(440.0, 0.5, Duration::from_millis(10));
+        audio.music_tone(440.0, 0.5, Duration::ZERO);
+        for voice in [
+            audio.noise_voice(shape, 0.5),
+            audio.buzz_voice(120.0, 0.2, 0.5),
+        ] {
+            voice.fade(0.3);
+            assert!(voice.finished());
+        }
+        for drone in [
+            audio.swarm(),
+            audio.radio_static(),
+            audio.hiss(),
+            audio.drone(118.0),
+        ] {
+            drone.set(0.5, 1.2);
+            drone.pan(0.4);
+        }
+        let music = audio.music(style()).unwrap();
+        music.set_gain(0.5);
+        music.set_layers([1.0; MUSIC_LAYERS]);
+        assert_eq!(music.gain(), 0.5);
+        assert_eq!(music.layers(), [1.0; MUSIC_LAYERS]);
+    }
+
+    #[test]
+    fn a_world_without_audio_answers_a_silent_one() {
+        let world = World::new();
+        assert!(world.audio().is_silent());
+        world.audio().blip(440.0, 0.5);
+    }
+
+    #[test]
+    fn install_silent_keeps_levels_in_sync_and_install_keeps_it() {
+        let mut world = World::new();
+        world.insert_resource(Volume {
+            sfx: 0.5,
+            bgm: 0.25,
+        });
+        Audio::install_silent(&mut world);
+        Audio::install(&mut world);
+        let audio = world.audio();
+        assert!(audio.is_silent());
+        assert_eq!((audio.levels().sfx(), audio.levels().bgm()), (0.5, 0.25));
+        world.insert_resource(Volume { sfx: 0.0, bgm: 1.0 });
+        sync_volume(&mut world);
+        assert_eq!(world.audio().levels().sfx(), 0.0);
+        queue_sound("missing");
+        world.insert_resource(Sounds::default());
+        drain_sounds(&mut world).unwrap();
     }
 }

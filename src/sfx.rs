@@ -85,41 +85,41 @@ pub struct HissSound {
 }
 
 impl BlipSound {
-    pub fn play(&self, audio: &Audio) {
+    pub(crate) fn play(&self, audio: &Audio) {
         self.play_scaled(audio, 1.0);
     }
 
-    pub fn play_scaled(&self, audio: &Audio, gain: f32) {
+    pub(crate) fn play_scaled(&self, audio: &Audio, gain: f32) {
         audio.blip(self.freq, self.gain * gain);
     }
 }
 
 impl PlopSound {
-    pub fn play(&self, audio: &Audio) {
+    pub(crate) fn play(&self, audio: &Audio) {
         self.play_scaled(audio, 1.0, 0.0);
     }
 
-    pub fn play_scaled(&self, audio: &Audio, gain: f32, pan: f32) {
+    pub(crate) fn play_scaled(&self, audio: &Audio, gain: f32, pan: f32) {
         audio.plop_at(self.pitch, self.gain * gain, pan);
     }
 }
 
 impl ThumpSound {
-    pub fn play(&self, audio: &Audio, seed: u32) {
+    pub(crate) fn play(&self, audio: &Audio, seed: u32) {
         self.play_scaled(audio, 1.0, 0.0, seed);
     }
 
-    pub fn play_scaled(&self, audio: &Audio, gain: f32, pan: f32, seed: u32) {
+    pub(crate) fn play_scaled(&self, audio: &Audio, gain: f32, pan: f32, seed: u32) {
         audio.thump(self.pitch, self.body * gain, self.scuff * gain, pan, seed);
     }
 }
 
 impl ChimeSound {
-    pub fn play(&self, audio: &Audio) {
+    pub(crate) fn play(&self, audio: &Audio) {
         self.play_scaled(audio, 1.0);
     }
 
-    pub fn play_scaled(&self, audio: &Audio, gain: f32) {
+    pub(crate) fn play_scaled(&self, audio: &Audio, gain: f32) {
         for (freq, delay) in self.tones() {
             audio.tone(freq, self.gain * gain, delay);
         }
@@ -138,15 +138,15 @@ impl ChimeSound {
 }
 
 impl NoiseSound {
-    pub fn play(&self, audio: &Audio) {
+    pub(crate) fn play(&self, audio: &Audio) {
         self.play_scaled(audio, 1.0);
     }
 
-    pub fn play_scaled(&self, audio: &Audio, gain: f32) {
+    pub(crate) fn play_scaled(&self, audio: &Audio, gain: f32) {
         audio.noise(self.shape(), self.gain * gain);
     }
 
-    pub fn voice(&self, audio: &Audio) -> Option<Voice> {
+    pub(crate) fn voice(&self, audio: &Audio) -> Voice {
         audio.noise_voice(self.shape(), self.gain)
     }
 
@@ -161,25 +161,25 @@ impl NoiseSound {
 }
 
 impl BuzzSound {
-    pub fn play(&self, audio: &Audio) {
+    pub(crate) fn play(&self, audio: &Audio) {
         self.play_scaled(audio, 1.0);
     }
 
-    pub fn play_scaled(&self, audio: &Audio, gain: f32) {
+    pub(crate) fn play_scaled(&self, audio: &Audio, gain: f32) {
         audio.buzz(self.freq, self.length, self.gain * gain);
     }
 
-    pub fn voice(&self, audio: &Audio) -> Option<Voice> {
+    pub(crate) fn voice(&self, audio: &Audio) -> Voice {
         audio.buzz_voice(self.freq, self.length, self.gain)
     }
 }
 
 impl ToneSound {
-    pub fn play(&self, audio: &Audio) {
+    pub(crate) fn play(&self, audio: &Audio) {
         self.play_scaled(audio, 1.0);
     }
 
-    pub fn play_scaled(&self, audio: &Audio, gain: f32) {
+    pub(crate) fn play_scaled(&self, audio: &Audio, gain: f32) {
         audio.tone(self.freq, self.gain * gain, self.delay());
     }
 
@@ -189,7 +189,7 @@ impl ToneSound {
 }
 
 impl MotorSound {
-    pub fn drone(&self, audio: &Audio) -> Option<Drone> {
+    pub(crate) fn drone(&self, audio: &Audio) -> Drone {
         audio.drone(self.base)
     }
 
@@ -203,7 +203,7 @@ impl MotorSound {
 }
 
 impl StaticSound {
-    pub fn drone(&self, audio: &Audio) -> Option<Drone> {
+    pub(crate) fn drone(&self, audio: &Audio) -> Drone {
         audio.radio_static()
     }
 
@@ -213,7 +213,7 @@ impl StaticSound {
 }
 
 impl SwarmSound {
-    pub fn drone(&self, audio: &Audio) -> Option<Drone> {
+    pub(crate) fn drone(&self, audio: &Audio) -> Drone {
         audio.swarm()
     }
 
@@ -223,7 +223,7 @@ impl SwarmSound {
 }
 
 impl HissSound {
-    pub fn drone(&self, audio: &Audio) -> Option<Drone> {
+    pub(crate) fn drone(&self, audio: &Audio) -> Drone {
         audio.hiss()
     }
 
@@ -364,7 +364,7 @@ impl Sfx {
             .collect()
     }
 
-    pub fn play(&self, audio: &Audio, gain: f32, pan: f32) -> Option<Drone> {
+    pub(crate) fn play(&self, audio: &Audio, gain: f32, pan: f32) -> Option<Drone> {
         match self {
             Sfx::Blip(s) => s.play_scaled(audio, gain),
             Sfx::Plop(s) => s.play_scaled(audio, gain, pan),
@@ -373,10 +373,10 @@ impl Sfx {
             Sfx::Noise(s) => s.play_scaled(audio, gain),
             Sfx::Buzz(s) => s.play_scaled(audio, gain),
             Sfx::Tone(s) => s.play_scaled(audio, gain),
-            Sfx::Motor(s) => return s.drone(audio),
-            Sfx::Static(s) => return s.drone(audio),
-            Sfx::Swarm(s) => return s.drone(audio),
-            Sfx::Hiss(s) => return s.drone(audio),
+            Sfx::Motor(s) => return Some(s.drone(audio)),
+            Sfx::Static(s) => return Some(s.drone(audio)),
+            Sfx::Swarm(s) => return Some(s.drone(audio)),
+            Sfx::Hiss(s) => return Some(s.drone(audio)),
         }
         None
     }
@@ -994,6 +994,179 @@ pub fn sfx_vary<T: SfxKind>(
         .map_or(base, |b| b.vary(name, base, variant, index, roll))
 }
 
+pub struct Bound<'a, T> {
+    data: T,
+    name: &'a str,
+    bank: Option<&'a SfxBank>,
+    audio: &'a Audio,
+}
+
+pub fn sound<'a, T: SfxKind>(world: &'a World, name: &'a str) -> Bound<'a, T> {
+    let bank = world.resource::<SfxBank>().ok();
+    Bound {
+        data: bank.map_or_else(T::default, |b| b.get(name)),
+        name,
+        bank,
+        audio: world.audio(),
+    }
+}
+
+pub fn bind<T>(world: &World, data: T) -> Bound<'_, T> {
+    Bound {
+        data,
+        name: "",
+        bank: None,
+        audio: world.audio(),
+    }
+}
+
+impl<T> std::ops::Deref for Bound<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.data
+    }
+}
+
+impl<'a, T: Copy> Bound<'a, T> {
+    pub fn data(&self) -> T {
+        self.data
+    }
+
+    pub fn audio(&self) -> &'a Audio {
+        self.audio
+    }
+
+    pub fn map(self, f: impl FnOnce(T) -> T) -> Self {
+        Bound {
+            data: f(self.data),
+            ..self
+        }
+    }
+
+    pub fn spatial(&self) -> Spatial {
+        self.bank
+            .map_or_else(Spatial::default, |b| b.spatial(self.name))
+    }
+}
+
+impl<T: SfxKind> Bound<'_, T> {
+    pub fn vary(self, variant: usize, index: f32, roll: &mut dyn FnMut() -> f32) -> Self {
+        let data = self.bank.map_or(self.data, |b| {
+            b.vary(self.name, self.data, variant, index, roll)
+        });
+        Bound { data, ..self }
+    }
+}
+
+impl Bound<'_, BlipSound> {
+    pub fn play(&self) {
+        self.data.play(self.audio);
+    }
+
+    pub fn play_scaled(&self, gain: f32) {
+        self.data.play_scaled(self.audio, gain);
+    }
+}
+
+impl Bound<'_, PlopSound> {
+    pub fn play(&self) {
+        self.data.play(self.audio);
+    }
+
+    pub fn play_scaled(&self, gain: f32, pan: f32) {
+        self.data.play_scaled(self.audio, gain, pan);
+    }
+}
+
+impl Bound<'_, ThumpSound> {
+    pub fn play(&self, seed: u32) {
+        self.data.play(self.audio, seed);
+    }
+
+    pub fn play_scaled(&self, gain: f32, pan: f32, seed: u32) {
+        self.data.play_scaled(self.audio, gain, pan, seed);
+    }
+}
+
+impl Bound<'_, ChimeSound> {
+    pub fn play(&self) {
+        self.data.play(self.audio);
+    }
+
+    pub fn play_scaled(&self, gain: f32) {
+        self.data.play_scaled(self.audio, gain);
+    }
+}
+
+impl Bound<'_, NoiseSound> {
+    pub fn play(&self) {
+        self.data.play(self.audio);
+    }
+
+    pub fn play_scaled(&self, gain: f32) {
+        self.data.play_scaled(self.audio, gain);
+    }
+
+    pub fn voice(&self) -> Voice {
+        self.data.voice(self.audio)
+    }
+}
+
+impl Bound<'_, BuzzSound> {
+    pub fn play(&self) {
+        self.data.play(self.audio);
+    }
+
+    pub fn play_scaled(&self, gain: f32) {
+        self.data.play_scaled(self.audio, gain);
+    }
+
+    pub fn voice(&self) -> Voice {
+        self.data.voice(self.audio)
+    }
+}
+
+impl Bound<'_, ToneSound> {
+    pub fn play(&self) {
+        self.data.play(self.audio);
+    }
+
+    pub fn play_scaled(&self, gain: f32) {
+        self.data.play_scaled(self.audio, gain);
+    }
+}
+
+impl Bound<'_, MotorSound> {
+    pub fn drone(&self) -> Drone {
+        self.data.drone(self.audio)
+    }
+}
+
+impl Bound<'_, StaticSound> {
+    pub fn drone(&self) -> Drone {
+        self.data.drone(self.audio)
+    }
+}
+
+impl Bound<'_, SwarmSound> {
+    pub fn drone(&self) -> Drone {
+        self.data.drone(self.audio)
+    }
+}
+
+impl Bound<'_, HissSound> {
+    pub fn drone(&self) -> Drone {
+        self.data.drone(self.audio)
+    }
+}
+
+impl Bound<'_, Sfx> {
+    pub fn play(&self, gain: f32, pan: f32) -> Option<Drone> {
+        self.data.play(self.audio, gain, pan)
+    }
+}
+
 pub fn sfx<T: SfxKind>(world: &World, name: &str) -> T {
     world
         .resource::<SfxBank>()
@@ -1003,6 +1176,48 @@ pub fn sfx<T: SfxKind>(world: &World, name: &str) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_sound_kind_plays_on_silent_audio() {
+        let world = World::new();
+        assert!(world.audio().is_silent());
+        let kinds = [
+            Sfx::Blip(BlipSound::default()),
+            Sfx::Plop(PlopSound::default()),
+            Sfx::Thump(ThumpSound::default()),
+            Sfx::Chime(ChimeSound::default()),
+            Sfx::Noise(NoiseSound::default()),
+            Sfx::Buzz(BuzzSound::default()),
+            Sfx::Tone(ToneSound::default()),
+            Sfx::Motor(MotorSound::default()),
+            Sfx::Static(StaticSound::default()),
+            Sfx::Swarm(SwarmSound::default()),
+            Sfx::Hiss(HissSound::default()),
+        ];
+        for sfx in kinds {
+            if let Some(drone) = bind(&world, sfx).play(0.5, -0.3) {
+                sfx.sustain(&drone, 0.5, 0.5, 0.2);
+            }
+        }
+        sound::<BlipSound>(&world, "a").play();
+        sound::<PlopSound>(&world, "a").play_scaled(0.5, 0.2);
+        sound::<ThumpSound>(&world, "a").vary(0, 1.0, &mut || 0.5).play(3);
+        sound::<ChimeSound>(&world, "a").play();
+        sound::<NoiseSound>(&world, "a").play_scaled(0.5);
+        sound::<BuzzSound>(&world, "a").play();
+        sound::<ToneSound>(&world, "a").play();
+        assert!(sound::<NoiseSound>(&world, "a").voice().finished());
+        assert!(sound::<BuzzSound>(&world, "a").voice().finished());
+        let motor = sound::<MotorSound>(&world, "a");
+        motor.set(&motor.drone(), 0.5, 1.0);
+        let radio = sound::<StaticSound>(&world, "a");
+        radio.set(&radio.drone(), 1.0);
+        let swarm = sound::<SwarmSound>(&world, "a");
+        swarm.set(&swarm.drone(), 1.0);
+        let hiss = sound::<HissSound>(&world, "a");
+        hiss.set(&hiss.drone(), 0.5, 1.0);
+        assert_eq!(hiss.spatial(), Spatial::default());
+    }
 
     #[test]
     fn a_sound_file_round_trips() {

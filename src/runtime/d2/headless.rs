@@ -1,6 +1,7 @@
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 
+use crate::audio::Audio;
 use crate::ecs::prelude::*;
 use crate::input::Input;
 use crate::ui::{TextRec, UI};
@@ -23,6 +24,7 @@ pub struct Headless {
 impl Headless {
     pub fn new(mut world: World, frame_ui: FrameUi, width: f32, height: f32) -> Self {
         install_core(&mut world);
+        Audio::install_silent(&mut world);
         let mut ui = UI::new();
         ui.record_texts = true;
         let mut h = Headless {

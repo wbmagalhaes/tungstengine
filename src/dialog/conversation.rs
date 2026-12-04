@@ -1,4 +1,3 @@
-use crate::audio::Audio;
 use crate::color::Color;
 use crate::ecs::prelude::*;
 use crate::localization::Localization;
@@ -240,10 +239,8 @@ pub fn conversation(world: &mut World, ui: &mut UI) -> bool {
     } else {
         dialog.elapsed += dt;
     }
-    if let Ok(audio) = world.resource::<Audio>()
-        && let Some(sound) = sound
-    {
-        audio.vowel(sound, 1.0);
+    if let Some(sound) = sound {
+        world.audio().vowel(sound, 1.0);
     }
     true
 }
