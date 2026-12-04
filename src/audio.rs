@@ -63,10 +63,77 @@ impl Default for Volume {
     }
 }
 
+#[derive(Clone)]
+pub struct Levels {
+    sfx: Arc<AtomicU32>,
+    bgm: Arc<AtomicU32>,
+}
+
+impl Default for Levels {
+    fn default() -> Self {
+        Levels::new(Volume::default())
+    }
+}
+
+impl Levels {
+    pub fn new(volume: Volume) -> Self {
+        Levels {
+            sfx: Arc::new(AtomicU32::new(volume.sfx.to_bits())),
+            bgm: Arc::new(AtomicU32::new(volume.bgm.to_bits())),
+        }
+    }
+
+    pub fn sfx(&self) -> f32 {
+        f32::from_bits(self.sfx.load(Ordering::Relaxed))
+    }
+
+    pub fn bgm(&self) -> f32 {
+        f32::from_bits(self.bgm.load(Ordering::Relaxed))
+    }
+
+    pub fn volume(&self) -> Volume {
+        Volume {
+            sfx: self.sfx(),
+            bgm: self.bgm(),
+        }
+    }
+
+    pub fn sfx_gain(&self, gain: f32) -> f32 {
+        gain * self.sfx()
+    }
+
+    pub fn bgm_gain(&self, gain: f32) -> f32 {
+        gain * self.bgm()
+    }
+
+    pub fn sync(&self, volume: Volume) -> bool {
+        let sfx = store_changed(&self.sfx, volume.sfx);
+        let bgm = store_changed(&self.bgm, volume.bgm);
+        sfx || bgm
+    }
+}
+
+fn store_changed(slot: &AtomicU32, value: f32) -> bool {
+    let bits = value.to_bits();
+    if slot.load(Ordering::Relaxed) == bits {
+        return false;
+    }
+    slot.store(bits, Ordering::Relaxed);
+    true
+}
+
+pub fn sync_volume(world: &mut World) {
+    let volume = world.resource::<Volume>().copied().unwrap_or_default();
+    if let Ok(audio) = world.resource::<Audio>() {
+        audio.levels.sync(volume);
+    }
+}
+
 #[derive(Resource)]
 pub struct Audio {
     _stream: OutputStream,
     handle: OutputStreamHandle,
+    levels: Levels,
 }
 
 impl Audio {
@@ -75,7 +142,25 @@ impl Audio {
         Some(Audio {
             _stream: stream,
             handle,
+            levels: Levels::default(),
         })
+    }
+
+    pub fn install(world: &mut World) -> bool {
+        let Some(audio) = Audio::new() else {
+            return false;
+        };
+        world.insert_resource(audio);
+        sync_volume(world);
+        true
+    }
+
+    pub fn levels(&self) -> &Levels {
+        &self.levels
+    }
+
+    fn sfx(&self, gain: f32) -> f32 {
+        self.levels.sfx_gain(gain) * MASTER
     }
 
     pub fn blip(&self, freq: f32, gain: f32) {
@@ -83,16 +168,16 @@ impl Audio {
     }
 
     pub fn vowel(&self, sound: VowelSound, gain: f32) {
-        let src = VowelTone::new(sound, gain * VOWEL_GAIN * MASTER);
+        let src = VowelTone::new(sound, self.sfx(gain * VOWEL_GAIN));
         let _ = self.handle.play_raw(src);
     }
 
     pub fn noise(&self, shape: NoiseShape, gain: f32) {
-        let _ = self.handle.play_raw(NoiseBurst::new(shape, gain * MASTER));
+        let _ = self.handle.play_raw(NoiseBurst::new(shape, self.sfx(gain)));
     }
 
     pub fn buzz(&self, freq: f32, length: f32, gain: f32) {
-        let _ = self.handle.play_raw(Buzz::new(freq, length, gain * MASTER));
+        let _ = self.handle.play_raw(Buzz::new(freq, length, self.sfx(gain)));
     }
 
     pub fn noise_voice(&self, shape: NoiseShape, gain: f32) -> Option<Voice> {
@@ -109,7 +194,7 @@ impl Audio {
     {
         let sink = Sink::try_new(&self.handle).ok()?;
         sink.set_volume(MASTER);
-        sink.append(source);
+        sink.append(Leveled::new(source, self.levels.sfx.clone()));
         Some(Voice { sink })
     }
 
@@ -121,13 +206,13 @@ impl Audio {
         let pan = Arc::new(AtomicU32::new(pan.to_bits()));
         let _ = self
             .handle
-            .play_raw(Panned::new(Plop::new(pitch, gain * MASTER), pan));
+            .play_raw(Panned::new(Plop::new(pitch, self.sfx(gain)), pan));
     }
 
     pub fn thump(&self, pitch: f32, body: f32, scuff: f32, pan: f32, seed: u32) {
         let pan = Arc::new(AtomicU32::new(pan.to_bits()));
         let _ = self.handle.play_raw(Panned::new(
-            Thump::new(pitch, body * MASTER, scuff * MASTER, seed),
+            Thump::new(pitch, self.sfx(body), self.sfx(scuff), seed),
             pan,
         ));
     }
@@ -155,12 +240,20 @@ impl Audio {
         let sink = Sink::try_new(&self.handle).ok()?;
         sink.set_volume(0.0);
         let pan = Arc::new(AtomicU32::new(0f32.to_bits()));
-        sink.append(Panned::new(source, pan.clone()));
+        sink.append(Panned::new(
+            Leveled::new(source, self.levels.sfx.clone()),
+            pan.clone(),
+        ));
         Some(Drone { sink, pan })
     }
 
     pub fn tone(&self, freq: f32, gain: f32, delay: Duration) {
-        let src = SoftTone::new(freq, gain * MASTER).delay(delay);
+        let src = SoftTone::new(freq, self.sfx(gain)).delay(delay);
+        let _ = self.handle.play_raw(src);
+    }
+
+    pub fn music_tone(&self, freq: f32, gain: f32, delay: Duration) {
+        let src = SoftTone::new(freq, self.levels.bgm_gain(gain) * MASTER).delay(delay);
         let _ = self.handle.play_raw(src);
     }
 }
@@ -698,6 +791,54 @@ impl Drone {
 pub fn pan_gains(pan: f32) -> (f32, f32) {
     let a = (pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
     (a.cos(), a.sin())
+}
+
+const LEVEL_GLIDE: f32 = 0.002;
+
+struct Leveled<S> {
+    source: S,
+    level: Arc<AtomicU32>,
+    smooth: f32,
+}
+
+impl<S> Leveled<S> {
+    fn new(source: S, level: Arc<AtomicU32>) -> Self {
+        let smooth = f32::from_bits(level.load(Ordering::Relaxed));
+        Leveled {
+            source,
+            level,
+            smooth,
+        }
+    }
+}
+
+impl<S: Iterator<Item = f32>> Iterator for Leveled<S> {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        let x = self.source.next()?;
+        let target = f32::from_bits(self.level.load(Ordering::Relaxed));
+        self.smooth += (target - self.smooth) * LEVEL_GLIDE;
+        Some(x * self.smooth)
+    }
+}
+
+impl<S: Source<Item = f32>> Source for Leveled<S> {
+    fn current_frame_len(&self) -> Option<usize> {
+        self.source.current_frame_len()
+    }
+
+    fn channels(&self) -> u16 {
+        self.source.channels()
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.source.sample_rate()
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        self.source.total_duration()
+    }
 }
 
 struct Panned<S> {
@@ -1339,17 +1480,17 @@ impl Music {
 impl Audio {
     pub fn music(&self, style: MusicStyle) -> Option<Music> {
         let sink = Sink::try_new(&self.handle).ok()?;
-        music_on(sink, style)
+        music_on(sink, style, self.levels.bgm.clone())
     }
 }
 
-fn music_on(sink: Sink, style: MusicStyle) -> Option<Music> {
+fn music_on(sink: Sink, style: MusicStyle, bgm: Arc<AtomicU32>) -> Option<Music> {
     if !style.valid() {
         return None;
     }
     let controls = Arc::new(MusicControls::new());
     sink.set_volume(MASTER);
-    sink.append(MusicSource::new(style, controls.clone()));
+    sink.append(MusicSource::new(style, controls.clone(), bgm));
     Some(Music {
         _sink: sink,
         controls,
@@ -1545,6 +1686,7 @@ impl Echo {
 struct MusicSource {
     style: MusicStyle,
     controls: Arc<MusicControls>,
+    bgm: Arc<AtomicU32>,
     rng: MusicRng,
     step: u32,
     step_left: u32,
@@ -1564,13 +1706,14 @@ struct MusicSource {
 }
 
 impl MusicSource {
-    fn new(style: MusicStyle, controls: Arc<MusicControls>) -> Self {
+    fn new(style: MusicStyle, controls: Arc<MusicControls>, bgm: Arc<AtomicU32>) -> Self {
         let step_len = ((60.0 * RATE as f32) / (style.bpm * STEPS_PER_BEAT as f32))
             .round()
             .max(1.0) as u32;
         MusicSource {
             style,
             controls,
+            bgm,
             rng: MusicRng((style.seed ^ MUSIC_SEED_SALT) | 1),
             step: 0,
             step_left: 0,
@@ -1641,7 +1784,7 @@ impl Iterator for MusicSource {
             self.step_left = self.step_len;
         }
         self.step_left -= 1;
-        let target = self.controls.gain();
+        let target = self.controls.gain() * f32::from_bits(self.bgm.load(Ordering::Relaxed));
         self.gain += (target - self.gain) * self.follow;
         for i in 0..MUSIC_LAYERS {
             let want = self.controls.layer(i);
@@ -1682,7 +1825,6 @@ impl Source for MusicSource {
 pub fn drain_sounds(world: &mut World) -> SysResult {
     let queued = take_queued_sounds();
     let now = world.elapsed();
-    let volume = world.resource::<Volume>().copied().unwrap_or_default().sfx;
     let Ok(sounds) = world.resource_mut::<Sounds>() else {
         return Ok(());
     };
@@ -1695,12 +1837,12 @@ pub fn drain_sounds(world: &mut World) -> SysResult {
     let Ok(audio) = world.resource::<Audio>() else {
         return Ok(());
     };
-    if volume <= 0.0 {
+    if audio.levels.sfx() <= 0.0 {
         return Ok(());
     }
     for tones in due {
         for (i, (freq, gain)) in tones.into_iter().enumerate() {
-            audio.tone(freq, gain * volume, Duration::from_millis(70 * i as u64));
+            audio.tone(freq, gain, Duration::from_millis(70 * i as u64));
         }
     }
     Ok(())
@@ -1721,8 +1863,8 @@ pub enum EngineSound {
 
 pub mod prelude {
     pub use super::{
-        Audio, Drone, EngineSound, MUSIC_LAYERS, Music, MusicStyle, NoiseShape, Sound, Sounds,
-        Volume, drain_sounds, pan_gains,
+        Audio, Drone, EngineSound, Levels, MUSIC_LAYERS, Music, MusicStyle, NoiseShape, Sound,
+        Sounds, Volume, drain_sounds, pan_gains, sync_volume,
     };
 }
 
@@ -2078,12 +2220,50 @@ mod music_tests {
     }
 
     fn source(seed: u32, gain: f32, layers: [f32; MUSIC_LAYERS]) -> MusicSource {
+        source_at(seed, gain, layers, &Levels::default())
+    }
+
+    fn source_at(
+        seed: u32,
+        gain: f32,
+        layers: [f32; MUSIC_LAYERS],
+        levels: &Levels,
+    ) -> MusicSource {
         let controls = Arc::new(MusicControls::new());
         controls.gain.store(gain.to_bits(), Ordering::Relaxed);
         for (slot, level) in controls.layers.iter().zip(layers) {
             slot.store(level.to_bits(), Ordering::Relaxed);
         }
-        MusicSource::new(style(seed), controls)
+        MusicSource::new(style(seed), controls, levels.bgm.clone())
+    }
+
+    #[test]
+    fn the_bgm_volume_scales_the_music() {
+        let full: Vec<f32> = source(13, 0.8, [1.0; MUSIC_LAYERS])
+            .take(RATE as usize * 2)
+            .collect();
+        let half = Levels::new(Volume { sfx: 1.0, bgm: 0.5 });
+        let quiet: Vec<f32> = source_at(13, 0.8, [1.0; MUSIC_LAYERS], &half)
+            .take(RATE as usize * 2)
+            .collect();
+        for (f, q) in full.iter().zip(&quiet) {
+            assert!((f * 0.5 - q).abs() < 1e-5, "{f} {q}");
+        }
+    }
+
+    #[test]
+    fn a_bgm_change_reaches_playing_music() {
+        let levels = Levels::default();
+        let (sink, mut out) = Sink::new_idle();
+        let music = music_on(sink, style(4), levels.bgm.clone()).unwrap();
+        music.set_gain(1.0);
+        music.set_layers([1.0; MUSIC_LAYERS]);
+        let loud: f32 = (0..40_000).filter_map(|_| out.next()).map(f32::abs).sum();
+        assert!(loud > 50.0, "{loud}");
+        assert!(levels.sync(Volume { sfx: 1.0, bgm: 0.0 }));
+        let _: Vec<f32> = (0..40_000).filter_map(|_| out.next()).collect();
+        let muted: f32 = (0..20_000).filter_map(|_| out.next()).map(f32::abs).sum();
+        assert!(muted < 1e-3, "{muted}");
     }
 
     fn peak(samples: &[f32]) -> f32 {
@@ -2154,13 +2334,13 @@ mod music_tests {
             progression: &[],
             ..style(1)
         };
-        assert!(music_on(sink, empty).is_none());
+        assert!(music_on(sink, empty, Levels::default().bgm).is_none());
     }
 
     #[test]
     fn the_handle_drives_the_sink() {
         let (sink, mut out) = Sink::new_idle();
-        let music = music_on(sink, style(2)).unwrap();
+        let music = music_on(sink, style(2), Levels::default().bgm).unwrap();
         let quiet: f32 = (0..20_000).filter_map(|_| out.next()).map(f32::abs).sum();
         assert!(quiet < 1e-3, "{quiet}");
         music.set_gain(2.0);
@@ -2169,5 +2349,96 @@ mod music_tests {
         assert_eq!(music.layers(), [1.0, 1.0, 0.5, 0.0]);
         let loud: f32 = (0..40_000).filter_map(|_| out.next()).map(f32::abs).sum();
         assert!(loud > 50.0, "{loud}");
+    }
+}
+
+#[cfg(test)]
+mod volume_tests {
+    use super::*;
+
+    struct Constant(f32);
+
+    impl Iterator for Constant {
+        type Item = f32;
+
+        fn next(&mut self) -> Option<f32> {
+            Some(self.0)
+        }
+    }
+
+    impl Source for Constant {
+        fn current_frame_len(&self) -> Option<usize> {
+            None
+        }
+
+        fn channels(&self) -> u16 {
+            1
+        }
+
+        fn sample_rate(&self) -> u32 {
+            RATE
+        }
+
+        fn total_duration(&self) -> Option<Duration> {
+            None
+        }
+    }
+
+    #[test]
+    fn levels_start_at_the_volume_and_store_only_changes() {
+        let levels = Levels::new(Volume { sfx: 0.5, bgm: 0.25 });
+        assert_eq!((levels.sfx(), levels.bgm()), (0.5, 0.25));
+        assert!(!levels.sync(Volume { sfx: 0.5, bgm: 0.25 }));
+        assert!(levels.sync(Volume { sfx: 0.5, bgm: 0.75 }));
+        assert_eq!(levels.bgm(), 0.75);
+        assert!(!levels.sync(levels.volume()));
+    }
+
+    #[test]
+    fn effective_gain_is_sound_times_call_times_volume() {
+        let levels = Levels::new(Volume { sfx: 0.5, bgm: 0.25 });
+        let (sound, call) = (0.4, 0.6);
+        assert!((levels.sfx_gain(sound * call) - sound * call * 0.5).abs() < 1e-6);
+        assert!((levels.bgm_gain(sound * call) - sound * call * 0.25).abs() < 1e-6);
+        let one_shot: Vec<f32> = NoiseBurst::new(sample_shape(), levels.sfx_gain(sound * call))
+            .collect();
+        let full: Vec<f32> = NoiseBurst::new(sample_shape(), sound * call).collect();
+        for (o, f) in one_shot.iter().zip(&full) {
+            assert!((o - f * 0.5).abs() < 1e-6, "{o} {f}");
+        }
+    }
+
+    fn sample_shape() -> NoiseShape {
+        NoiseShape {
+            length: 0.1,
+            attack: 0.01,
+            smooth: 0.4,
+            sweep: 0.0,
+        }
+    }
+
+    #[test]
+    fn a_looping_source_follows_the_shared_sfx_level() {
+        let levels = Levels::new(Volume { sfx: 0.5, bgm: 1.0 });
+        let mut leveled = Leveled::new(Constant(0.8), levels.sfx.clone());
+        assert!((leveled.next().unwrap() - 0.4).abs() < 1e-6);
+        let copy = levels.clone();
+        assert!(copy.sync(Volume { sfx: 0.25, bgm: 1.0 }));
+        let first = leveled.next().unwrap();
+        assert!(first > 0.39, "{first}");
+        let settled = leveled.nth(RATE as usize).unwrap();
+        assert!((settled - 0.2).abs() < 1e-4, "{settled}");
+    }
+
+    #[test]
+    fn a_volume_change_reaches_a_playing_sink() {
+        let levels = Levels::default();
+        let (sink, mut out) = Sink::new_idle();
+        sink.append(Leveled::new(Constant(0.5), levels.sfx.clone()));
+        let loud = out.next().unwrap();
+        assert!((loud - 0.5).abs() < 1e-6, "{loud}");
+        assert!(levels.sync(Volume { sfx: 0.0, bgm: 1.0 }));
+        let quiet = out.nth(RATE as usize).unwrap();
+        assert!(quiet.abs() < 1e-4, "{quiet}");
     }
 }

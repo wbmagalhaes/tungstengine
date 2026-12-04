@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use tungstengine::audio::{Audio, Drone, SAMPLE_RATE, Volume};
+use tungstengine::audio::{Audio, Drone, SAMPLE_RATE};
 use tungstengine::ecs::prelude::*;
 use tungstengine::rng::Rng;
 use tungstengine::sfx::{Param, Sfx, SfxBank, SfxEntry, Spatial};
@@ -73,11 +73,10 @@ pub fn stop(world: &mut World) {
     }
 }
 
-fn placement(world: &World, ed: &SoundEditor, entry: &SfxEntry) -> (f32, f32) {
-    let sfx = world.resource::<Volume>().map_or(1.0, |v| v.sfx);
+fn placement(ed: &SoundEditor, entry: &SfxEntry) -> (f32, f32) {
     match entry.spatial {
-        Some(s) => (sfx * s.falloff(ed.distance), s.pan(ed.side)),
-        None => (sfx, 0.0),
+        Some(s) => (s.falloff(ed.distance), s.pan(ed.side)),
+        None => (1.0, 0.0),
     }
 }
 
@@ -101,7 +100,7 @@ fn play(world: &mut World, ui: &UI, name: &str) {
         return;
     };
     let playing_this = ed.looping.as_ref().is_some_and(|(n, _)| n == name);
-    let (k, pan) = placement(world, ed, &entry);
+    let (k, pan) = placement(ed, &entry);
     let sound = audible(ed, &entry);
     let drone = if playing_this {
         None
@@ -134,7 +133,7 @@ fn update_loop(world: &World) {
     let Some(entry) = current(world, name) else {
         return;
     };
-    let (k, pan) = placement(world, ed, &entry);
+    let (k, pan) = placement(ed, &entry);
     audible(ed, &entry).sustain(drone, ed.spin, k, pan);
 }
 

@@ -317,6 +317,7 @@ pub fn tick(world: &mut World, ui: &mut UI, frame_ui: FrameUi, w: f32, h: f32, d
         .map(|i| i.cursor)
         .unwrap_or((0.0, 0.0));
     update_cursor_ray(world, cursor, w, h);
+    crate::audio::sync_volume(world);
     world.run();
     #[cfg(feature = "perf-overlay")]
     crate::perf::sample(world, dt);

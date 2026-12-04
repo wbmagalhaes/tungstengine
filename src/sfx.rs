@@ -85,27 +85,43 @@ pub struct HissSound {
 }
 
 impl BlipSound {
-    pub fn play(&self, audio: &Audio, scale: f32) {
-        audio.blip(self.freq, self.gain * scale);
+    pub fn play(&self, audio: &Audio) {
+        self.play_scaled(audio, 1.0);
+    }
+
+    pub fn play_scaled(&self, audio: &Audio, gain: f32) {
+        audio.blip(self.freq, self.gain * gain);
     }
 }
 
 impl PlopSound {
-    pub fn play(&self, audio: &Audio, scale: f32, pan: f32) {
-        audio.plop_at(self.pitch, self.gain * scale, pan);
+    pub fn play(&self, audio: &Audio) {
+        self.play_scaled(audio, 1.0, 0.0);
+    }
+
+    pub fn play_scaled(&self, audio: &Audio, gain: f32, pan: f32) {
+        audio.plop_at(self.pitch, self.gain * gain, pan);
     }
 }
 
 impl ThumpSound {
-    pub fn play(&self, audio: &Audio, scale: f32, pan: f32, seed: u32) {
-        audio.thump(self.pitch, self.body * scale, self.scuff * scale, pan, seed);
+    pub fn play(&self, audio: &Audio, seed: u32) {
+        self.play_scaled(audio, 1.0, 0.0, seed);
+    }
+
+    pub fn play_scaled(&self, audio: &Audio, gain: f32, pan: f32, seed: u32) {
+        audio.thump(self.pitch, self.body * gain, self.scuff * gain, pan, seed);
     }
 }
 
 impl ChimeSound {
-    pub fn play(&self, audio: &Audio, scale: f32) {
+    pub fn play(&self, audio: &Audio) {
+        self.play_scaled(audio, 1.0);
+    }
+
+    pub fn play_scaled(&self, audio: &Audio, gain: f32) {
         for (freq, delay) in self.tones() {
-            audio.tone(freq, self.gain * scale, delay);
+            audio.tone(freq, self.gain * gain, delay);
         }
     }
 
@@ -122,12 +138,16 @@ impl ChimeSound {
 }
 
 impl NoiseSound {
-    pub fn play(&self, audio: &Audio, scale: f32) {
-        audio.noise(self.shape(), self.gain * scale);
+    pub fn play(&self, audio: &Audio) {
+        self.play_scaled(audio, 1.0);
     }
 
-    pub fn voice(&self, audio: &Audio, scale: f32) -> Option<Voice> {
-        audio.noise_voice(self.shape(), self.gain * scale)
+    pub fn play_scaled(&self, audio: &Audio, gain: f32) {
+        audio.noise(self.shape(), self.gain * gain);
+    }
+
+    pub fn voice(&self, audio: &Audio) -> Option<Voice> {
+        audio.noise_voice(self.shape(), self.gain)
     }
 
     fn shape(&self) -> NoiseShape {
@@ -141,18 +161,26 @@ impl NoiseSound {
 }
 
 impl BuzzSound {
-    pub fn play(&self, audio: &Audio, scale: f32) {
-        audio.buzz(self.freq, self.length, self.gain * scale);
+    pub fn play(&self, audio: &Audio) {
+        self.play_scaled(audio, 1.0);
     }
 
-    pub fn voice(&self, audio: &Audio, scale: f32) -> Option<Voice> {
-        audio.buzz_voice(self.freq, self.length, self.gain * scale)
+    pub fn play_scaled(&self, audio: &Audio, gain: f32) {
+        audio.buzz(self.freq, self.length, self.gain * gain);
+    }
+
+    pub fn voice(&self, audio: &Audio) -> Option<Voice> {
+        audio.buzz_voice(self.freq, self.length, self.gain)
     }
 }
 
 impl ToneSound {
-    pub fn play(&self, audio: &Audio, scale: f32) {
-        audio.tone(self.freq, self.gain * scale, self.delay());
+    pub fn play(&self, audio: &Audio) {
+        self.play_scaled(audio, 1.0);
+    }
+
+    pub fn play_scaled(&self, audio: &Audio, gain: f32) {
+        audio.tone(self.freq, self.gain * gain, self.delay());
     }
 
     fn delay(&self) -> Duration {
@@ -165,10 +193,10 @@ impl MotorSound {
         audio.drone(self.base)
     }
 
-    pub fn set(&self, drone: &Drone, spin: f32, scale: f32) {
+    pub fn set(&self, drone: &Drone, spin: f32, gain: f32) {
         let ease = smoothstep(spin);
         drone.set(
-            self.gain * ease * scale,
+            self.gain * ease * gain,
             self.pitch_idle + self.pitch_span * ease,
         );
     }
@@ -179,8 +207,8 @@ impl StaticSound {
         audio.radio_static()
     }
 
-    pub fn set(&self, drone: &Drone, scale: f32) {
-        drone.set(self.gain * scale, 1.0);
+    pub fn set(&self, drone: &Drone, gain: f32) {
+        drone.set(self.gain * gain, 1.0);
     }
 }
 
@@ -189,8 +217,8 @@ impl SwarmSound {
         audio.swarm()
     }
 
-    pub fn set(&self, drone: &Drone, scale: f32) {
-        drone.set(self.gain * scale, 1.0);
+    pub fn set(&self, drone: &Drone, gain: f32) {
+        drone.set(self.gain * gain, 1.0);
     }
 }
 
@@ -199,9 +227,9 @@ impl HissSound {
         audio.hiss()
     }
 
-    pub fn set(&self, drone: &Drone, burst: f32, scale: f32) {
-        let (gain, pitch) = self.at(burst);
-        drone.set(gain * scale, pitch);
+    pub fn set(&self, drone: &Drone, burst: f32, gain: f32) {
+        let (level, pitch) = self.at(burst);
+        drone.set(level * gain, pitch);
     }
 
     pub fn at(&self, burst: f32) -> (f32, f32) {
@@ -336,15 +364,15 @@ impl Sfx {
             .collect()
     }
 
-    pub fn play(&self, audio: &Audio, scale: f32, pan: f32) -> Option<Drone> {
+    pub fn play(&self, audio: &Audio, gain: f32, pan: f32) -> Option<Drone> {
         match self {
-            Sfx::Blip(s) => s.play(audio, scale),
-            Sfx::Plop(s) => s.play(audio, scale, pan),
-            Sfx::Thump(s) => s.play(audio, scale, pan, PREVIEW_SEED),
-            Sfx::Chime(s) => s.play(audio, scale),
-            Sfx::Noise(s) => s.play(audio, scale),
-            Sfx::Buzz(s) => s.play(audio, scale),
-            Sfx::Tone(s) => s.play(audio, scale),
+            Sfx::Blip(s) => s.play_scaled(audio, gain),
+            Sfx::Plop(s) => s.play_scaled(audio, gain, pan),
+            Sfx::Thump(s) => s.play_scaled(audio, gain, pan, PREVIEW_SEED),
+            Sfx::Chime(s) => s.play_scaled(audio, gain),
+            Sfx::Noise(s) => s.play_scaled(audio, gain),
+            Sfx::Buzz(s) => s.play_scaled(audio, gain),
+            Sfx::Tone(s) => s.play_scaled(audio, gain),
             Sfx::Motor(s) => return s.drone(audio),
             Sfx::Static(s) => return s.drone(audio),
             Sfx::Swarm(s) => return s.drone(audio),
@@ -353,12 +381,12 @@ impl Sfx {
         None
     }
 
-    pub fn sustain(&self, drone: &Drone, spin: f32, scale: f32, pan: f32) {
+    pub fn sustain(&self, drone: &Drone, spin: f32, gain: f32, pan: f32) {
         match self {
-            Sfx::Motor(s) => s.set(drone, spin, scale),
-            Sfx::Static(s) => s.set(drone, scale),
-            Sfx::Swarm(s) => s.set(drone, scale),
-            Sfx::Hiss(s) => s.set(drone, spin, scale),
+            Sfx::Motor(s) => s.set(drone, spin, gain),
+            Sfx::Static(s) => s.set(drone, gain),
+            Sfx::Swarm(s) => s.set(drone, gain),
+            Sfx::Hiss(s) => s.set(drone, spin, gain),
             _ => {}
         }
         drone.pan(pan);

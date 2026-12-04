@@ -81,9 +81,7 @@ impl App {
 
     pub fn new(mut world: World, frame_ui: FrameUi) -> Self {
         install_core(&mut world);
-        if let Some(audio) = Audio::new() {
-            world.insert_resource(audio);
-        }
+        Audio::install(&mut world);
 
         App {
             world,
@@ -245,6 +243,7 @@ pub fn tick(world: &mut World, ui: &mut UI, frame_ui: Option<FrameUi>, w: f32, h
         .map(|v| v.screen_to_world(cursor))
         .unwrap_or_default();
     world.insert_resource(CursorWorld(cursor_world));
+    crate::audio::sync_volume(world);
 
     world.run();
     #[cfg(feature = "perf-overlay")]
