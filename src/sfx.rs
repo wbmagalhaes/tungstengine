@@ -1201,7 +1201,9 @@ mod tests {
         }
         sound::<BlipSound>(&world, "a").play();
         sound::<PlopSound>(&world, "a").play_scaled(0.5, 0.2);
-        sound::<ThumpSound>(&world, "a").vary(0, 1.0, &mut || 0.5).play(3);
+        sound::<ThumpSound>(&world, "a")
+            .vary(0, 1.0, &mut || 0.5)
+            .play(3);
         sound::<ChimeSound>(&world, "a").play();
         sound::<NoiseSound>(&world, "a").play_scaled(0.5);
         sound::<BuzzSound>(&world, "a").play();
