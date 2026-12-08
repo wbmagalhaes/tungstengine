@@ -15,6 +15,7 @@ scene = ["dep:uuid"]
 3d = ["dep:gltf", "scene", "wgpu/glsl", "wgpu/naga-ir"]
 dialog = ["dep:yarnspinner"]
 perf-overlay = []
+shots = []
 
 [dependencies]
 bytemuck = { version = "1.25.0", features = ["derive"] }
