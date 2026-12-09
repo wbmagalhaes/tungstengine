@@ -23,7 +23,8 @@ pub use transition::{Transition, TransitionDef, TransitionMask, TransitionView};
 pub use view::{
     Awake, CELL_VEC4S, CameraView, Cell, CellParams, CellSet, CursorRay, Lighting, MAX_CELLS,
     MeshRegistry, OverlayHook, ParamCell, RenderItem, RenderStats, Scene, SceneOverride, SizeCull,
-    Sleeping, TransformTree, Vertex, ViewAspect, VisibleCells, is_awake, propagate_transforms,
+    JOINT_ROWS, SkinVertex, Sleeping, TransformTree, Vertex, ViewAspect, VisibleCells, is_awake,
+    propagate_transforms, push_joint_palette,
     update_sleeping,
 };
 

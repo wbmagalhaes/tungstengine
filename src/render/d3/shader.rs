@@ -75,6 +75,9 @@ layout(location = 10) in vec2 in_mr;
 layout(location = 11) in vec4 in_uvt;
 layout(location = 12) in vec3 in_emissive;
 layout(location = 13) in uint in_cell;
+layout(location = 14) in uvec4 in_joints;
+layout(location = 15) in vec4 in_weights;
+layout(set = 0, binding = 8) uniform Joints { vec4 rows[1024]; } joints;
 layout(location = 0) out vec3 v_normal;
 layout(location = 1) out vec4 v_color;
 layout(location = 2) out vec3 v_world;
@@ -83,7 +86,29 @@ layout(location = 4) out vec2 v_uv;
 layout(location = 5) out vec2 v_mr;
 layout(location = 7) out vec3 v_emissive;
 layout(location = 8) flat out uint v_cell;
-vec4 cell_param(int i) { return cells.rows[int(in_cell) * CELL_VEC4S + i]; }
+vec4 cell_param(int i) { return cells.rows[int(in_cell & 0xFFFFu) * CELL_VEC4S + i]; }
+mat4 joint_matrix(uint j) {
+    vec4 r0 = joints.rows[j * 3u];
+    vec4 r1 = joints.rows[j * 3u + 1u];
+    vec4 r2 = joints.rows[j * 3u + 2u];
+    return mat4(vec4(r0.x, r1.x, r2.x, 0.0), vec4(r0.y, r1.y, r2.y, 0.0), vec4(r0.z, r1.z, r2.z, 0.0), vec4(r0.w, r1.w, r2.w, 1.0));
+}
+mat4 skin_matrix() {
+    uint tag = in_cell >> 16;
+    if (tag == 0u) {
+        return mat4(1.0);
+    }
+    uint base = tag - 1u;
+    mat4 m = mat4(0.0);
+    float total = 0.0;
+    for (int i = 0; i < 4; i++) {
+        if (in_weights[i] > 0.0) {
+            m += joint_matrix(base + in_joints[i]) * in_weights[i];
+            total += in_weights[i];
+        }
+    }
+    return total > 0.0 ? m : mat4(1.0);
+}
 vec4 sample_base(vec2 uv) { return vec4(1.0); }
 vec4 sample_detail(vec2 uv) { return vec4(1.0); }
 float shadow_factor(vec3 world, vec3 n, float ndl) { return 1.0; }
@@ -94,7 +119,7 @@ vec4 sample_mirror() { return vec4(0.0); }
 const VERTEX_MAIN: &str = r#"
 void main() {
     vec3 p = vert(in_position);
-    mat4 model = mat4(m0, m1, m2, m3);
+    mat4 model = mat4(m0, m1, m2, m3) * skin_matrix();
     vec4 world = model * vec4(p, 1.0);
     gl_Position = clip(camera.view_proj * world);
     v_normal = normalize((model * vec4(in_normal, 0.0)).xyz);
@@ -104,7 +129,7 @@ void main() {
     v_uv = in_uv * in_uvt.xy + in_uvt.zw;
     v_mr = in_mr;
     v_emissive = in_emissive;
-    v_cell = in_cell;
+    v_cell = in_cell & 0xFFFFu;
 }
 "#;
 

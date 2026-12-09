@@ -6,6 +6,7 @@ use crate::ecs::prelude::*;
 use crate::render::d3::{Renderer, Sleeping};
 
 pub struct Joint {
+    pub name: String,
     pub parent: Option<usize>,
     pub base: Mat4,
     pub bind_local: Mat4,
@@ -31,6 +32,10 @@ pub struct Skeleton {
 }
 
 impl Skeleton {
+    pub fn joint_index(&self, name: &str) -> Option<usize> {
+        self.joints.iter().position(|j| j.name == name)
+    }
+
     pub fn clip_index(&self, name: &str) -> Option<usize> {
         self.clips.iter().position(|c| c.name == name)
     }
@@ -66,6 +71,20 @@ impl Animator {
             prev_time: 0.0,
             fade: 1.0,
             deltas: vec![Mat4::IDENTITY; count],
+        }
+    }
+
+    pub fn skeleton(&self) -> &Skeleton {
+        &self.skeleton
+    }
+
+    pub fn joint(&self, name: &str) -> Option<usize> {
+        self.skeleton.joint_index(name)
+    }
+
+    pub fn set_delta(&mut self, joint: usize, delta: Mat4) {
+        if let Some(d) = self.deltas.get_mut(joint) {
+            *d = delta;
         }
     }
 
@@ -127,10 +146,9 @@ impl Animator {
             }
         }
 
-        let Some(clip) = self.skeleton.clips.get(self.clip) else {
-            return;
-        };
-        let t = loop_time(self.time, clip.duration, self.looping);
+        let clip = self.skeleton.clips.get(self.clip);
+        let t = clip.map_or(0.0, |c| loop_time(self.time, c.duration, self.looping));
+        let still = JointAnim::default();
         let prev = self.prev.and_then(|i| self.skeleton.clips.get(i));
         let prev_t = prev.map(|c| loop_time(self.prev_time, c.duration, self.looping));
         let fade = self.fade.clamp(0.0, 1.0);
@@ -139,7 +157,8 @@ impl Animator {
         self.deltas.clear();
         self.deltas.resize(joints.len(), Mat4::IDENTITY);
         for (i, joint) in joints.iter().enumerate() {
-            let (mut tr, mut ro, mut sc) = sample_trs(&clip.joints[i], joint.bind_local, t);
+            let anim = clip.and_then(|c| c.joints.get(i)).unwrap_or(&still);
+            let (mut tr, mut ro, mut sc) = sample_trs(anim, joint.bind_local, t);
             if let (Some(p), Some(pt)) = (prev, prev_t) {
                 let (ptr, pro, psc) = sample_trs(&p.joints[i], joint.bind_local, pt);
                 tr = ptr.lerp(tr, fade);
@@ -149,7 +168,7 @@ impl Animator {
             let local = Mat4::from_scale_rotation_translation(sc, ro, tr);
             self.deltas[i] = match joint.parent {
                 Some(p) => self.deltas[p] * local,
-                None => joint.base,
+                None => joint.base * local,
             };
         }
         for (delta, joint) in self.deltas.iter_mut().zip(joints) {

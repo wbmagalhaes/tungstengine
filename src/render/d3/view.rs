@@ -480,6 +480,28 @@ pub struct Scene {
     pub post: std::sync::Arc<[super::post::PostPass]>,
     pub cell_params: CellParams,
     pub mirrors: Vec<super::mirror::MirrorView>,
+    pub joints: Vec<[f32; 4]>,
+}
+
+pub const JOINT_ROWS: usize = 1024;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct SkinVertex {
+    pub joints: [u16; 4],
+    pub weights: [f32; 4],
+}
+
+pub fn push_joint_palette(rows: &mut Vec<[f32; 4]>, joints: impl ExactSizeIterator<Item = Mat4>) -> Option<u32> {
+    let base = rows.len() / 3;
+    if rows.len() + joints.len() * 3 > JOINT_ROWS || base >= u16::MAX as usize {
+        return None;
+    }
+    for m in joints {
+        let t = m.transpose();
+        rows.extend([t.x_axis.to_array(), t.y_axis.to_array(), t.z_axis.to_array()]);
+    }
+    Some(((base + 1) as u32) << 16)
 }
 
 #[repr(C)]
@@ -864,6 +886,7 @@ pub struct MeshRegistry {
     merged: HashMap<String, Vec<MergedSlot>>,
     retired: HashMap<String, Vec<Mesh>>,
     keep_apart: Vec<String>,
+    skins: HashMap<usize, Vec<SkinVertex>>,
 }
 
 #[derive(Clone)]
@@ -1252,7 +1275,8 @@ impl MeshRegistry {
     }
 
     fn mergeable(&self, name: &str, slot: &RenderSlot) -> bool {
-        slot.material.color.a >= OPAQUE_ALPHA
+        !self.skins.contains_key(&slot.mesh.index())
+            && slot.material.color.a >= OPAQUE_ALPHA
             && !self.keep_apart.iter().any(|p| name.starts_with(p.as_str()))
     }
 
@@ -1368,6 +1392,9 @@ impl MeshRegistry {
             let mesh = self.push_mesh(prim.verts, prim.indices);
             self.dirty.push(mesh.index());
             self.mesh_tex[mesh.index()] = prim.image.map(|i| image_base + i);
+            if let Some(skin) = prim.skin {
+                self.skins.insert(mesh.index(), skin);
+            }
             slots.push(RenderSlot {
                 mesh,
                 material: prim.material,
@@ -1504,6 +1531,24 @@ impl MeshRegistry {
         if let Some(entry) = self.overrides.get_mut(path) {
             entry.1 = mtime;
         }
+    }
+
+    pub fn skin_data(&self, mesh: usize) -> Option<&[SkinVertex]> {
+        self.skins.get(&mesh).map(Vec::as_slice)
+    }
+
+    pub fn copy_skin(&mut self, from: Mesh, to: Mesh) {
+        let Some(skin) = self.skins.get(&from.index()).cloned() else {
+            return;
+        };
+        if self.data.get(to.index()).is_some_and(|d| d.0.len() == skin.len()) {
+            self.skins.insert(to.index(), skin);
+            self.dirty.push(to.index());
+        }
+    }
+
+    pub fn is_skinned(&self, mesh: Mesh) -> bool {
+        self.skins.contains_key(&mesh.index())
     }
 
     pub fn skeleton(&self, path: &str) -> Option<Arc<Skeleton>> {
@@ -1650,6 +1695,7 @@ pub struct LoadedPrimitive {
     pub node: String,
     pub image: Option<usize>,
     pub bone: Option<usize>,
+    pub skin: Option<Vec<SkinVertex>>,
 }
 
 pub struct LoadedModel {
@@ -1697,6 +1743,13 @@ pub fn load_glb(path: &str) -> Option<LoadedModel> {
 
     // animated node set -> compact joint list
     let mut animated: Vec<usize> = Vec::new();
+    for skin in gltf.skins() {
+        for joint in skin.joints() {
+            if !animated.contains(&joint.index()) {
+                animated.push(joint.index());
+            }
+        }
+    }
     for anim in gltf.animations() {
         for ch in anim.channels() {
             let n = ch.target().node().index();
@@ -1745,6 +1798,11 @@ pub fn load_glb(path: &str) -> Option<LoadedModel> {
         let joints = animated
             .iter()
             .map(|&n| Joint {
+                name: gltf
+                    .nodes()
+                    .nth(n)
+                    .and_then(|node| node.name().map(str::to_string))
+                    .unwrap_or_default(),
                 parent: parent[n].and_then(nearest_joint),
                 base: parent[n].map(|p| world[p]).unwrap_or(Mat4::IDENTITY),
                 bind_local: local[n],
@@ -1813,9 +1871,22 @@ pub fn load_glb(path: &str) -> Option<LoadedModel> {
         };
         let nidx = node.index();
         let wm = world[nidx];
-        let normal_mat = glam::Mat3::from_mat4(wm).inverse().transpose();
         let bone = nearest_joint(nidx);
         let node_name = node.name().unwrap_or_default().to_string();
+        let skin_joints: Option<Vec<(usize, Mat4)>> = node.skin().map(|skin| {
+            let reader = skin.reader(|b| buffers.get(b.index()).copied());
+            let ibms: Vec<Mat4> = reader
+                .read_inverse_bind_matrices()
+                .map(|it| it.map(|m| Mat4::from_cols_array_2d(&m)).collect())
+                .unwrap_or_default();
+            skin.joints()
+                .enumerate()
+                .map(|(k, j)| {
+                    let ibm = ibms.get(k).copied().unwrap_or(Mat4::IDENTITY);
+                    (node_joint[j.index()].unwrap_or(0), world[j.index()] * ibm)
+                })
+                .collect()
+        });
         for prim in mesh.primitives() {
             let reader = prim.reader(|b| buffers.get(b.index()).copied());
             let positions: Vec<[f32; 3]> = match reader.read_positions() {
@@ -1838,11 +1909,48 @@ pub fn load_glb(path: &str) -> Option<LoadedModel> {
                 .read_tex_coords(tex_coord)
                 .map(|t| t.into_f32().collect())
                 .unwrap_or_default();
+            let raw_skin: Option<(Vec<[u16; 4]>, Vec<[f32; 4]>)> =
+                skin_joints.as_ref().and_then(|_| {
+                    Some((
+                        reader.read_joints(0)?.into_u16().collect(),
+                        reader.read_weights(0)?.into_f32().collect(),
+                    ))
+                });
+            let bind = |idx: usize| -> Mat4 {
+                let (Some(sj), Some((joints, weights))) = (&skin_joints, &raw_skin) else {
+                    return wm;
+                };
+                let (Some(j), Some(w)) = (joints.get(idx), weights.get(idx)) else {
+                    return wm;
+                };
+                let mut m = Mat4::ZERO;
+                for (k, weight) in j.iter().zip(w) {
+                    if let Some((_, b)) = sj.get(*k as usize)
+                        && *weight > 0.0
+                    {
+                        m += *b * *weight;
+                    }
+                }
+                if m == Mat4::ZERO { wm } else { m }
+            };
+            let skin: Option<Vec<SkinVertex>> = skin_joints.as_ref().zip(raw_skin.as_ref()).map(
+                |(sj, (joints, weights))| {
+                    joints
+                        .iter()
+                        .zip(weights)
+                        .map(|(j, w)| SkinVertex {
+                            joints: j.map(|k| sj.get(k as usize).map_or(0, |s| s.0 as u16)),
+                            weights: *w,
+                        })
+                        .collect()
+                },
+            );
             let mut verts = Vec::with_capacity(positions.len());
             for (idx, position) in positions.iter().enumerate() {
-                let p = wm.transform_point3(Vec3::from_array(*position)).to_array();
+                let m = bind(idx);
+                let p = m.transform_point3(Vec3::from_array(*position)).to_array();
                 let n = normals.get(idx).copied().unwrap_or([0.0, 1.0, 0.0]);
-                let n = (normal_mat * Vec3::from_array(n))
+                let n = (glam::Mat3::from_mat4(m).inverse().transpose() * Vec3::from_array(n))
                     .normalize_or_zero()
                     .to_array();
                 let mut vert = Vertex::new(p, n);
@@ -1888,7 +1996,8 @@ pub fn load_glb(path: &str) -> Option<LoadedModel> {
                 name,
                 node: node_name.clone(),
                 image,
-                bone,
+                bone: if skin.is_some() { None } else { bone },
+                skin,
             });
         }
     }

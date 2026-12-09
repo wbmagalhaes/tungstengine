@@ -406,6 +406,7 @@ fn prepare(reg: &mut MeshRegistry, path: &str) -> Prepared {
         let indices = reg.data().get(s.mesh.index()).map(|d| d.1.clone());
         let mesh = indices.map_or(s.mesh, |i| reg.add(p.verts.clone(), i));
         reg.assign_mesh_texture(mesh, p.image);
+        reg.copy_skin(s.mesh, mesh);
         textured.push(mesh);
     }
     let shown: Vec<RenderSlot> = slots
@@ -424,7 +425,9 @@ fn prepare(reg: &mut MeshRegistry, path: &str) -> Prepared {
         .sum();
     for s in &shown {
         let data = reg.data().get(s.mesh.index()).cloned();
-        plain.push(data.map_or(s.mesh, |(v, i)| reg.add(v, i)));
+        let copy = data.map_or(s.mesh, |(v, i)| reg.add(v, i));
+        reg.copy_skin(s.mesh, copy);
+        plain.push(copy);
         wire.push(wire_mesh(reg, s.mesh).unwrap_or(Mesh::CUBE));
         normals.push(
             normal_mesh(reg, s.mesh, radius * NORMAL_LEN, radius * NORMAL_WIDTH)
@@ -669,6 +672,7 @@ pub fn scene(world: &World) -> Option<Scene> {
         far: v.distance * 100.0,
     };
     let mut items = Vec::new();
+    let mut joints = Vec::new();
     let backdrop = Mat4::from_scale_rotation_translation(
         Vec3::splat(v.distance * 40.0),
         Quat::IDENTITY,
@@ -692,6 +696,18 @@ pub fn scene(world: &World) -> Option<Scene> {
             ));
         }
         let animator = v.animator.as_ref().filter(|_| v.animate);
+        let skin_tag = p
+            .skeleton
+            .as_ref()
+            .and_then(|sk| {
+                tungstengine::render::d3::push_joint_palette(
+                    &mut joints,
+                    (0..sk.joints.len())
+                        .map(|j| animator.map_or(Mat4::IDENTITY, |a| a.delta(Some(j)))),
+                )
+            })
+            .unwrap_or(0);
+        let first_item = items.len();
         for (i, s) in p.slots.iter().enumerate() {
             let part = v.draft.part(i).cloned().unwrap_or_default();
             let offset = part.matrix(p.pivots[i]);
@@ -724,6 +740,9 @@ pub fn scene(world: &World) -> Option<Scene> {
                     DepthLayer::Normal,
                 ));
             }
+        }
+        for it in &mut items[first_item..] {
+            it.cell |= skin_tag;
         }
         if v.bones
             && let Some(sk) = &p.skeleton
@@ -782,6 +801,7 @@ pub fn scene(world: &World) -> Option<Scene> {
             ..Default::default()
         },
         time: world.resource::<Time>().map_or(0.0, |t| t.elapsed),
+        joints,
         ..Default::default()
     })
 }

@@ -172,6 +172,8 @@ pub fn gather_scene(world: &World) -> Scene {
     let mut items = Vec::new();
     let mut reflectable: Vec<(RenderItem, Option<(Vec3, f32)>)> = Vec::new();
     let mut panes = Vec::new();
+    let mut joints = Vec::new();
+    let mut skin_tags = std::collections::HashMap::new();
     for (e, g, r) in world
         .query::<(&GlobalTransform, &Renderer)>()
         .without::<crate::render::d3::Hidden>()
@@ -182,7 +184,23 @@ pub fn gather_scene(world: &World) -> Scene {
         }
         let cell = crate::render::d3::view::param_row(world, e, resolved);
         let reflection_only = world.has::<crate::render::d3::ReflectionOnly>(e);
+        let skinned = |s: &RenderSlot| meshes.is_some_and(|m| m.is_skinned(s.mesh));
+        let skin_tag = world
+            .get::<Animator>(e)
+            .filter(|_| r.slots.iter().any(skinned))
+            .and_then(|a| {
+                let count = a.skeleton().joints.len();
+                crate::render::d3::push_joint_palette(
+                    &mut joints,
+                    (0..count).map(|i| a.delta(Some(i))),
+                )
+            })
+            .unwrap_or(0);
+        if skin_tag != 0 {
+            skin_tags.insert(e, skin_tag);
+        }
         for_each_slot(world, e, g, r, |model, s| {
+            let cell = if skinned(s) { cell | skin_tag } else { cell };
             let mut visible = !reflection_only;
             let mut sphere = None;
             if let Some((center, radius)) = meshes.and_then(|m| m.bounds(s.mesh)) {
@@ -295,7 +313,13 @@ pub fn gather_scene(world: &World) -> Scene {
                 continue;
             };
             let cell = crate::render::d3::view::param_cell_of(world, n);
+            let skin_tag = skin_tags.get(&n).copied().unwrap_or(0);
             for_each_slot(world, n, g, r, |model, s| {
+                let cell = if meshes.is_some_and(|m| m.is_skinned(s.mesh)) {
+                    cell | skin_tag
+                } else {
+                    cell
+                };
                 if !r.outline || s.material.blend == crate::render::d3::Blend::Additive {
                     return;
                 }
@@ -340,6 +364,7 @@ pub fn gather_scene(world: &World) -> Scene {
         lighting,
         time,
         post,
+        joints,
         cell_params: world
             .resource::<crate::render::d3::CellParams>()
             .cloned()

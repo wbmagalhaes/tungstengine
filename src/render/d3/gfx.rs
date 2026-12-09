@@ -49,6 +49,8 @@ impl Default for GfxConfig {
 const SHADOW_WGSL: &str = r#"
 struct Light { light_vp: mat4x4<f32> };
 @group(0) @binding(0) var<uniform> light: Light;
+struct Joints { rows: array<vec4<f32>, 1024> };
+@group(0) @binding(1) var<uniform> joints: Joints;
 
 struct VsIn {
     @location(0) position: vec3<f32>,
@@ -56,11 +58,40 @@ struct VsIn {
     @location(3) m1: vec4<f32>,
     @location(4) m2: vec4<f32>,
     @location(5) m3: vec4<f32>,
+    @location(7) cell: u32,
+    @location(14) bones: vec4<u32>,
+    @location(15) weights: vec4<f32>,
 };
+
+fn joint_matrix(j: u32) -> mat4x4<f32> {
+    let r0 = joints.rows[j * 3u];
+    let r1 = joints.rows[j * 3u + 1u];
+    let r2 = joints.rows[j * 3u + 2u];
+    return mat4x4<f32>(
+        vec4<f32>(r0.x, r1.x, r2.x, 0.0),
+        vec4<f32>(r0.y, r1.y, r2.y, 0.0),
+        vec4<f32>(r0.z, r1.z, r2.z, 0.0),
+        vec4<f32>(r0.w, r1.w, r2.w, 1.0),
+    );
+}
 
 @vertex
 fn vs(in: VsIn) -> @builtin(position) vec4<f32> {
-    let model = mat4x4<f32>(in.m0, in.m1, in.m2, in.m3);
+    var model = mat4x4<f32>(in.m0, in.m1, in.m2, in.m3);
+    let tag = in.cell >> 16u;
+    if (tag != 0u) {
+        var skin = mat4x4<f32>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
+        var total = 0.0;
+        for (var i = 0; i < 4; i++) {
+            if (in.weights[i] > 0.0) {
+                skin += joint_matrix(tag - 1u + in.bones[i]) * in.weights[i];
+                total += in.weights[i];
+            }
+        }
+        if (total > 0.0) {
+            model = model * skin;
+        }
+    }
     return light.light_vp * model * vec4<f32>(in.position, 1.0);
 }
 
@@ -472,15 +503,39 @@ struct PostProgram {
     has_params: bool,
 }
 
+const SKIN_ATTRS: [wgpu::VertexAttribute; 2] =
+    wgpu::vertex_attr_array![14 => Uint16x4, 15 => Float32x4];
+
+const JOINT_BUFFER_BYTES: u64 = (view::JOINT_ROWS * 16) as u64;
+
 struct MeshBuf {
     vertices: wgpu::Buffer,
+    skin: wgpu::Buffer,
     indices: wgpu::Buffer,
     count: u32,
     verts: usize,
 }
 
-fn mesh_buf(device: &wgpu::Device, verts: &[view::Vertex], indices: &[u32]) -> MeshBuf {
+fn mesh_buf(
+    device: &wgpu::Device,
+    verts: &[view::Vertex],
+    indices: &[u32],
+    skin: Option<&[view::SkinVertex]>,
+) -> MeshBuf {
+    let unskinned;
+    let skin = match skin {
+        Some(s) if s.len() == verts.len() => s,
+        _ => {
+            unskinned = vec![view::SkinVertex::default(); verts.len().max(1)];
+            &unskinned[..]
+        }
+    };
     MeshBuf {
+        skin: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("mesh-skin"),
+            contents: bytemuck::cast_slice(skin),
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        }),
         vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("mesh-verts"),
             contents: bytemuck::cast_slice(verts),
@@ -806,6 +861,7 @@ struct CameraBindings<'a> {
     shadow_view: &'a wgpu::TextureView,
     shadow_sampler: &'a wgpu::Sampler,
     cells: &'a wgpu::Buffer,
+    joints: &'a wgpu::Buffer,
     mirror: &'a wgpu::TextureView,
     mirror_sampler: &'a wgpu::Sampler,
 }
@@ -851,6 +907,10 @@ fn make_camera_bind_group(
                 binding: 7,
                 resource: wgpu::BindingResource::Sampler(b.mirror_sampler),
             },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: b.joints.as_entire_binding(),
+            },
         ],
     })
 }
@@ -883,6 +943,7 @@ pub struct Gfx {
     camera_buffer: wgpu::Buffer,
     light_buffer: wgpu::Buffer,
     cell_buffer: wgpu::Buffer,
+    joint_buffer: wgpu::Buffer,
     cell_version: u64,
     camera_bind_group: wgpu::BindGroup,
     shadow_sampler: wgpu::Sampler,
@@ -1120,6 +1181,12 @@ impl Gfx {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let joint_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("joint-palette"),
+            size: JOINT_BUFFER_BYTES,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let cell_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cell-params"),
             size: CELL_BUFFER_BYTES,
@@ -1245,6 +1312,16 @@ impl Gfx {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let mirror_camera_buffers: Vec<_> = (0..super::mirror::MAX_MIRRORS)
@@ -1288,6 +1365,7 @@ impl Gfx {
                 shadow_view: &shadow_color_view,
                 shadow_sampler: &shadow_sampler,
                 cells: &cell_buffer,
+                joints: &joint_buffer,
                 mirror: &mirror_targets.color,
                 mirror_sampler: &mirror_sampler,
             },
@@ -1306,6 +1384,7 @@ impl Gfx {
                         shadow_view: &shadow_color_view,
                         shadow_sampler: &shadow_sampler,
                         cells: &cell_buffer,
+                        joints: &joint_buffer,
                         mirror: &mirror_blank_view,
                         mirror_sampler: &mirror_sampler,
                     },
@@ -1314,8 +1393,8 @@ impl Gfx {
             .collect();
         let shadow_pass_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("shadow-pass-bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
+            entries: &[0, 1].map(|binding| wgpu::BindGroupLayoutEntry {
+                binding,
                 visibility: wgpu::ShaderStages::VERTEX,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
@@ -1323,15 +1402,21 @@ impl Gfx {
                     min_binding_size: None,
                 },
                 count: None,
-            }],
+            }),
         });
         let shadow_pass_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("shadow-pass-bg"),
             layout: &shadow_pass_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: shadow_buffer.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: shadow_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: joint_buffer.as_entire_binding(),
+                },
+            ],
         });
 
         let material_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1632,6 +1717,11 @@ impl Gfx {
                             step_mode: wgpu::VertexStepMode::Instance,
                             attributes: &inst_attrs,
                         },
+                        wgpu::VertexBufferLayout {
+                            array_stride: std::mem::size_of::<view::SkinVertex>() as u64,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &SKIN_ATTRS,
+                        },
                     ],
                 },
                 primitive: wgpu::PrimitiveState::default(),
@@ -1658,7 +1748,7 @@ impl Gfx {
             })
         };
 
-        let make_mesh = |verts: &[view::Vertex], indices: &[u32]| mesh_buf(device, verts, indices);
+        let make_mesh = |verts: &[view::Vertex], indices: &[u32]| mesh_buf(device, verts, indices, None);
 
         let meshes: Vec<MeshBuf> = registry
             .data()
@@ -1927,6 +2017,7 @@ impl Gfx {
             camera_buffer,
             light_buffer,
             cell_buffer,
+            joint_buffer,
             cell_version: 0,
             camera_bind_group,
             shadow_sampler,
@@ -2090,6 +2181,11 @@ impl Gfx {
                                 step_mode: wgpu::VertexStepMode::Instance,
                                 attributes: &inst_attrs,
                             },
+                            wgpu::VertexBufferLayout {
+                                array_stride: std::mem::size_of::<view::SkinVertex>() as u64,
+                                step_mode: wgpu::VertexStepMode::Vertex,
+                                attributes: &SKIN_ATTRS,
+                            },
                         ],
                     },
                     primitive: wgpu::PrimitiveState {
@@ -2170,6 +2266,11 @@ impl Gfx {
                                     step_mode: wgpu::VertexStepMode::Instance,
                                     attributes: &inst_attrs,
                                 },
+                                wgpu::VertexBufferLayout {
+                                    array_stride: std::mem::size_of::<view::SkinVertex>() as u64,
+                                    step_mode: wgpu::VertexStepMode::Vertex,
+                                    attributes: &SKIN_ATTRS,
+                                },
                             ],
                         },
                         primitive: wgpu::PrimitiveState::default(),
@@ -2242,17 +2343,22 @@ impl Gfx {
             let device = &self.gpu.device;
             if i >= self.meshes.len() {
                 while self.meshes.len() < i {
-                    self.meshes.push(mesh_buf(device, &[], &[]));
+                    self.meshes.push(mesh_buf(device, &[], &[], None));
                 }
-                self.meshes.push(mesh_buf(device, verts, indices));
+                self.meshes.push(mesh_buf(device, verts, indices, registry.skin_data(i)));
             } else if self.meshes[i].verts == verts.len() {
                 self.gpu.queue.write_buffer(
                     &self.meshes[i].vertices,
                     0,
                     bytemuck::cast_slice(verts),
                 );
+                if let Some(skin) = registry.skin_data(i).filter(|s| s.len() == verts.len()) {
+                    self.gpu
+                        .queue
+                        .write_buffer(&self.meshes[i].skin, 0, bytemuck::cast_slice(skin));
+                }
             } else {
-                self.meshes[i] = mesh_buf(device, verts, indices);
+                self.meshes[i] = mesh_buf(device, verts, indices, registry.skin_data(i));
             }
             while self.mesh_textures.len() < self.meshes.len() {
                 self.mesh_textures.push(self.plain_texture.clone());
@@ -2597,6 +2703,7 @@ impl Gfx {
             }
             if geometry.change(draw.mesh) {
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_vertex_buffer(2, mesh.skin.slice(..));
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
             }
             pass.set_vertex_buffer(1, instance_slice(&draw.buffer, draw.offset, draw.count));
@@ -2774,6 +2881,7 @@ impl Gfx {
                 shadow_view: &self.shadow_color_view,
                 shadow_sampler: &self.shadow_sampler,
                 cells: &self.cell_buffer,
+                joints: &self.joint_buffer,
                 mirror: &self.mirror_targets.color,
                 mirror_sampler: &self.mirror_sampler,
             },
@@ -2961,6 +3069,14 @@ impl Gfx {
             .write_buffer(&self.shadow_buffer, 0, bytemuck::cast_slice(&light_vp));
 
         self.write_cell_params(&scene.cell_params);
+        if !scene.joints.is_empty() {
+            let rows = scene.joints.len().min(view::JOINT_ROWS);
+            self.gpu.queue.write_buffer(
+                &self.joint_buffer,
+                0,
+                bytemuck::cast_slice(&scene.joints[..rows]),
+            );
+        }
         let (param_bgs, scene_draws) = self.prepare_draws(&scene.items);
 
         self.last_stats = view::RenderStats {
@@ -3115,6 +3231,7 @@ impl Gfx {
                     let mesh = &self.meshes[draw.mesh];
                     if geometry.change(draw.mesh) {
                         pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                        pass.set_vertex_buffer(2, mesh.skin.slice(..));
                         pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                     }
                     pass.set_vertex_buffer(
@@ -3293,6 +3410,7 @@ impl Gfx {
                     );
                     pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                     pass.set_vertex_buffer(1, instance_slice(&outline_buffer, *offset, *count));
+                    pass.set_vertex_buffer(2, mesh.skin.slice(..));
                     pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..mesh.count, 0, 0..*count);
                 }
@@ -3635,6 +3753,17 @@ mod tests {
 
     fn world_offset(slope_scale: f32, rows: u32) -> f32 {
         slope_scale / rows as f32
+    }
+
+    #[test]
+    fn shadow_shader_with_skinning_validates() {
+        let module = wgpu::naga::front::wgsl::parse_str(SHADOW_WGSL).expect("parse");
+        wgpu::naga::valid::Validator::new(
+            wgpu::naga::valid::ValidationFlags::all(),
+            wgpu::naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .expect("validate");
     }
 
     #[test]
