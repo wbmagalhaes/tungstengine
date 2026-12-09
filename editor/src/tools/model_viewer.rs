@@ -99,6 +99,7 @@ const EMISSIVE_MAX: f32 = 8.0;
 struct Prepared {
     slots: Vec<RenderSlot>,
     names: Vec<String>,
+    nodes: Vec<String>,
     base: Vec<Material>,
     pivots: Vec<Vec3>,
     textured: Vec<Mesh>,
@@ -433,10 +434,13 @@ fn prepare(reg: &mut MeshRegistry, path: &str) -> Prepared {
     let grid = grid_mesh(reg);
     let mut names = reg.part_names(path);
     names.resize(slots.len(), String::new());
+    let mut nodes = reg.part_nodes(path);
+    nodes.resize(slots.len(), String::new());
     Prepared {
         base: pristine.iter().map(|p| p.material).collect(),
         pivots: pristine.iter().map(|p| p.pivot).collect(),
         names,
+        nodes,
         textured,
         slots,
         plain,
@@ -1220,6 +1224,7 @@ fn editor(world: &mut World, ui: &mut UI) -> Option<EditAction> {
     ui.fill(panel, ui.theme.panel_bg);
     let p = v.cache.get(&path)?;
     let names = p.names.clone();
+    let nodes = p.nodes.clone();
     let base = p.base.clone();
     let radius = p.radius;
     let body = Rect::new(
@@ -1262,20 +1267,21 @@ fn editor(world: &mut World, ui: &mut UI) -> Option<EditAction> {
                         .with_z(Z + 0.3);
                     ui.fill(sw, m.color.with_alpha(1.0));
                     let edited = draft.part(i).is_some_and(|o| !o.is_empty());
-                    let label = if name.is_empty() {
-                        format!("part {i}")
-                    } else {
-                        name.clone()
+                    let node = nodes.get(i).filter(|n| !n.is_empty());
+                    let title = match node {
+                        Some(n) => n.clone(),
+                        None if name.is_empty() => format!("part {i}"),
+                        None => name.clone(),
                     };
-                    let label = if edited { format!("{label} *") } else { label };
-                    ui.label(
-                        ox + SWATCH + 14.0,
-                        y + (ROW_H - TEXT) * 0.5,
-                        &label,
-                        ui.theme.label,
-                        TEXT,
-                        Z + 0.3,
-                    );
+                    let title = if edited { format!("{title} *") } else { title };
+                    let tx = ox + SWATCH + 14.0;
+                    let ty = y + (ROW_H - TEXT) * 0.5;
+                    ui.label(tx, ty, &title, ui.theme.label, TEXT, Z + 0.3);
+                    if node.is_some() && !name.is_empty() {
+                        let mx = tx + ui.text_width(TEXT, &title);
+                        let material = format!(" - {name}");
+                        ui.label(mx, ty, &material, Color::GRAY_500, TEXT, Z + 0.3);
+                    }
                     if resp.clicked() {
                         picked_part = Some(i);
                     }

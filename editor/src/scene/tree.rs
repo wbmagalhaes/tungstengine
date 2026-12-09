@@ -462,7 +462,7 @@ pub fn frame(world: &mut World, ui: &mut UI, panel: Rect, escape: bool) -> Optio
         let is_selected = row.editable && selected.as_ref() == Some(&row.node);
         let target = dragging.is_some() && row.editable && row.node.path.is_empty();
         if is_selected {
-            ui.fill(r, Color::BLUE_700);
+            ui.fill(r, ui.theme.selected.with_alpha(0.15));
         } else if target && hit.hovered() {
             ui.fill(r, Color::BLUE_900);
         } else if hit.hovered() {
@@ -486,6 +486,7 @@ pub fn frame(world: &mut World, ui: &mut UI, panel: Rect, escape: bool) -> Optio
             (_, _, 0) => Color::GRAY_100,
             _ => Color::GRAY_300,
         };
+        let fg = if is_selected { ui.theme.selected } else { fg };
         let fg = if dim { fg.with_alpha(0.45) } else { fg };
         ui.add(
             Text::new(x + 14.0, y + 4.0, &row.label)

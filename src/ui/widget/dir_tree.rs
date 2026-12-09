@@ -209,16 +209,11 @@ impl Widget for DirTree<'_> {
                     }
                 };
                 let text = fit_label(ui, font, &text, r.w - LABEL_PAD);
-                if ui
-                    .add(
-                        Button::new(r, &text)
-                            .id((id, i))
-                            .enabled(!on)
-                            .text_left()
-                            .z(r.z),
-                    )
-                    .clicked()
-                {
+                let mut button = Button::new(r, &text).id((id, i)).text_left().z(r.z);
+                if on {
+                    button = button.fg(ui.theme.selected);
+                }
+                if ui.add(button).clicked() && !on {
                     clicked = Some(row.clone());
                 }
                 y += ROW;
