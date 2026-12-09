@@ -12,6 +12,8 @@ const PITCH_LIMIT: f32 = 1.55;
 const BASE_SPEED: f32 = 6.0;
 const FAST: f32 = 3.0;
 const FOCUS_DIST: f32 = 6.0;
+const FRAME_MARGIN: f32 = 1.2;
+const SPEED_PER_DIST: f32 = 1.0;
 
 #[derive(Resource)]
 pub struct EditorCamera {
@@ -60,9 +62,16 @@ pub fn setup(world: &mut World) {
     });
 }
 
-pub fn focus(world: &mut World, target: Vec3) {
+pub fn focus(world: &mut World, target: Vec3, radius: Option<f32>) {
+    let fov = world
+        .main_cam()
+        .and_then(|e| world.get::<Camera>(e))
+        .map_or(1.0, |c| c.fov);
     if let Ok(c) = world.resource_mut::<EditorCamera>() {
-        c.dist = FOCUS_DIST;
+        c.dist = radius.map_or(FOCUS_DIST, |r| {
+            (r.max(0.05) * FRAME_MARGIN / (fov * 0.5).sin()).max(0.3)
+        });
+        c.speed = (c.dist * SPEED_PER_DIST).clamp(0.3, 80.0);
         c.pos = target - c.forward() * c.dist;
     }
 }

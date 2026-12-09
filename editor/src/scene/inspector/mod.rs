@@ -129,8 +129,8 @@ pub fn frame(world: &mut World, ui: &mut UI, panel: Rect, scroll: f32, enter: bo
     } else {
         d.prefab_child
             .and_then(|_| node::base(world, &n))
-            .map(|b| def_label(&b))
-            .unwrap_or_else(|| def_label(&d))
+            .map(|b| def_label(&b, &s.gameobjs))
+            .unwrap_or_else(|| def_label(&d, &s.gameobjs))
     };
     let mut offset = s.inspector_scroll;
     let buf = s.field_buf.clone();
@@ -162,7 +162,7 @@ pub fn frame(world: &mut World, ui: &mut UI, panel: Rect, scroll: f32, enter: bo
     f.open = open_items;
     let start = f.y;
 
-    name::draw(&mut f, &mut name, &fallback);
+    let delete = name::draw(&mut f, &mut name, &fallback);
     if let Some(t) = &template {
         f.row_colored(
             "prefab",
@@ -218,6 +218,10 @@ pub fn frame(world: &mut World, ui: &mut UI, panel: Rect, scroll: f32, enter: bo
     }
     if (pos, rot, scale) != (pos0, rot0, scale0) {
         node::set_local(world, &n, pos, rot, scale);
+    }
+    if delete {
+        crate::scene::document::delete_selected(world);
+        return;
     }
     if let Some(a) = action {
         structural(world, &n, a);

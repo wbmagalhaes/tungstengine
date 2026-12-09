@@ -3,7 +3,7 @@ mod dialog;
 mod document;
 mod files;
 mod format;
-mod gizmo;
+pub mod gizmo;
 mod grid;
 mod inspector;
 pub(crate) mod menu;
@@ -268,14 +268,19 @@ fn run_cmd(world: &mut World, cmd: Cmd) {
             }
         }
         Cmd::Focus => {
-            let target = world
-                .resource::<EditorState>()
-                .ok()
-                .and_then(node::selected)
-                .and_then(|n| node::world_xf(world, &n))
+            let n = world.resource::<EditorState>().ok().and_then(node::selected);
+            let pos = n
+                .as_ref()
+                .and_then(|n| node::world_xf(world, n))
                 .map(|xf| xf.position);
-            if let Some(t) = target {
-                camera::focus(world, t);
+            let sphere = n
+                .as_ref()
+                .and_then(|n| node::entity(world, n))
+                .and_then(|e| subtree_sphere(world, e));
+            match (sphere, pos) {
+                (Some((c, r)), _) => camera::focus(world, c, Some(r)),
+                (None, Some(p)) => camera::focus(world, p, None),
+                _ => {}
             }
         }
         Cmd::Tool(t) => {
@@ -522,4 +527,34 @@ pub fn pick_object(world: &World) -> Option<uuid::Uuid> {
     let s = world.resource::<EditorState>().ok()?;
     let ray = world.resource::<CursorRay>().copied().ok()?;
     pick::pick(world, &s.placed, &ray).map(|(i, _)| s.placed[i].def.id)
+}
+
+fn subtree_sphere(world: &World, root: Entity) -> Option<(glam::Vec3, f32)> {
+    let meshes = world.resource::<MeshRegistry>().ok()?;
+    let under = |e: Entity| {
+        let mut cur = Some(e);
+        while let Some(c) = cur {
+            if c == root {
+                return true;
+            }
+            cur = world.get::<Parent>(c).map(|p| p.0);
+        }
+        false
+    };
+    use glam::Vec3;
+    let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for (e, r) in world.query::<(&Renderer,)>().filter(|(e, _)| under(*e)) {
+        let m = world.get::<GlobalTransform>(e).map_or(glam::Mat4::IDENTITY, |g| g.matrix());
+        let scale = m.to_scale_rotation_translation().0.max_element();
+        for slot in &r.slots {
+            let Some((c, rad)) = meshes.bounds(slot.mesh) else {
+                continue;
+            };
+            let wc = m.transform_point3(c);
+            let wr = rad * scale;
+            min = min.min(wc - Vec3::splat(wr));
+            max = max.max(wc + Vec3::splat(wr));
+        }
+    }
+    (min.x <= max.x).then(|| ((min + max) * 0.5, (max - min).length() * 0.5))
 }

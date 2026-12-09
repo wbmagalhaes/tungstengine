@@ -92,6 +92,7 @@ pub struct FrameInput {
 #[derive(Resource)]
 pub struct EditorState {
     pub gameobjs: Vec<(Uuid, String)>,
+    pub tree_click: Option<(Vec<usize>, std::time::Instant)>,
     pub doc: DocKind,
     pub path: Option<PathBuf>,
     pub header: SceneHeader,
@@ -139,6 +140,7 @@ impl EditorState {
     pub fn new(gameobjs: Vec<(Uuid, String)>) -> Self {
         EditorState {
             gameobjs,
+            tree_click: None,
             doc: DocKind::Scene,
             path: None,
             header: SceneHeader::default(),

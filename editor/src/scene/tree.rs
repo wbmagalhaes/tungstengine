@@ -44,10 +44,15 @@ pub fn placed_label(p: &Placed, gameobjs: &[(Uuid, String)]) -> String {
         .unwrap_or_else(|| "Empty".into())
 }
 
-pub fn def_label(d: &GameObjDef) -> String {
+pub fn def_label(d: &GameObjDef, gameobjs: &[(Uuid, String)]) -> String {
     d.name
         .clone()
         .filter(|n| !n.is_empty())
+        .or_else(|| {
+            d.from
+                .and_then(|id| gameobjs.iter().find(|(g, _)| *g == id))
+                .map(|(_, n)| n.clone())
+        })
         .or_else(|| {
             d.mesh().map(|m| {
                 Path::new(&m)
@@ -79,6 +84,10 @@ fn push_def(
     label: String,
     expanded: Option<&HashSet<Vec<usize>>>,
 ) {
+    let gameobjs = world
+        .resource::<EditorState>()
+        .map(|s| s.gameobjs.clone())
+        .unwrap_or_default();
     let base = node::base(world, &n);
     let inherited = base
         .as_ref()
@@ -108,7 +117,7 @@ fn push_def(
                 let mut path = n.path.clone();
                 path.push(j);
                 let child = NodeRef { root: n.root, path };
-                let name = d.children[j].name.clone().unwrap_or_else(|| def_label(c));
+                let name = d.children[j].name.clone().unwrap_or_else(|| def_label(c, &gameobjs));
                 let at = out.len();
                 push_def(world, out, child, &d.children[j], name, expanded);
                 out[at].inherited = Some((n.clone(), i, false));
@@ -116,7 +125,7 @@ fn push_def(
             None => out.push(Row {
                 node: n.clone(),
                 depth: depth + 1,
-                label: def_label(c),
+                label: def_label(c, &gameobjs),
                 has_children: false,
                 editable: false,
                 prefab: true,
@@ -133,7 +142,7 @@ fn push_def(
         let mut path = n.path.clone();
         path.push(j);
         let child = NodeRef { root: n.root, path };
-        push_def(world, out, child, c, def_label(c), expanded);
+        push_def(world, out, child, c, def_label(c, &gameobjs), expanded);
     }
 }
 
@@ -362,6 +371,8 @@ fn reparent(world: &mut World, from: usize, child: usize, to: usize) {
     }
 }
 
+const DOUBLE_CLICK: f32 = 0.35;
+
 pub fn frame(world: &mut World, ui: &mut UI, panel: Rect, escape: bool) -> Option<Cmd> {
     let follow = follow_selection(world);
     let misplaced = world
@@ -443,6 +454,7 @@ pub fn frame(world: &mut World, ui: &mut UI, panel: Rect, escape: bool) -> Optio
     let warn_x = eye_x - 22.0;
     let button_x = warn_x - 12.0;
     let mut select = None;
+    let mut double = false;
     let mut toggle = None;
     let mut toggle_child = None;
     let mut toggle_hidden = None;
@@ -600,6 +612,13 @@ pub fn frame(world: &mut World, ui: &mut UI, panel: Rect, escape: bool) -> Optio
             s.expanded.insert(k);
         }
         if let Some(n) = select {
+            let now = std::time::Instant::now();
+            let key = n.key();
+            double = s
+                .tree_click
+                .as_ref()
+                .is_some_and(|(k, t)| *k == key && now.duration_since(*t).as_secs_f32() < DOUBLE_CLICK);
+            s.tree_click = (!double).then_some((key, now));
             node::select(s, Some(n));
         }
         if let Some(n) = toggle_hidden
@@ -631,6 +650,9 @@ pub fn frame(world: &mut World, ui: &mut UI, panel: Rect, escape: bool) -> Optio
             }
         }
         node::respawn(world, n.root);
+    }
+    if double {
+        return Some(Cmd::Focus);
     }
     cmd
 }

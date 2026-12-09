@@ -14,6 +14,9 @@ use super::file::Prefabs;
 #[derive(Component)]
 pub struct SceneObject;
 
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SceneId(pub Uuid);
+
 #[derive(Resource, Default)]
 pub struct DeferredSpawns {
     items: Vec<(GameObjDef, Vec<String>)>,
@@ -182,6 +185,7 @@ fn spawn_child(world: &mut World, obj: &GameObjDef, parent: Option<Entity>) -> O
 
     let e = world.spawn();
     world.insert(e, SceneObject);
+    world.insert(e, SceneId(obj.id));
     for raw in &components {
         let Some(tag) = component_type(raw) else {
             continue;
