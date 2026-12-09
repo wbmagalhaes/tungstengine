@@ -479,7 +479,7 @@ pub struct Scene {
     pub time: f32,
     pub post: std::sync::Arc<[super::post::PostPass]>,
     pub cell_params: CellParams,
-    pub mirror: Option<super::mirror::MirrorView>,
+    pub mirrors: Vec<super::mirror::MirrorView>,
 }
 
 #[repr(C)]

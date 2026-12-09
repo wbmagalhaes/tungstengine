@@ -8,13 +8,17 @@ use super::view::{CameraView, RenderItem, Vertex};
 pub struct MirrorSettings {
     pub range: f32,
     pub enabled: bool,
+    pub max_passes: usize,
 }
+
+pub const MAX_MIRRORS: usize = 4;
 
 impl Default for MirrorSettings {
     fn default() -> Self {
         MirrorSettings {
             range: 8.0,
             enabled: true,
+            max_passes: MAX_MIRRORS,
         }
     }
 }
@@ -91,6 +95,27 @@ impl Pane {
     }
 }
 
+pub fn same_plane(a: Vec4, b: Vec4) -> bool {
+    a.truncate().dot(b.truncate()) > 0.999 && (a.w - b.w).abs() < 0.05
+}
+
+pub fn group_planes(panes: impl IntoIterator<Item = Pane>, eye: Vec3, range: f32) -> Vec<Vec4> {
+    let mut groups: Vec<(Vec4, f32)> = Vec::new();
+    for pane in panes.into_iter().filter_map(|p| p.facing(eye)) {
+        let dist = pane.distance(eye);
+        if dist > range {
+            continue;
+        }
+        let plane = pane.plane();
+        match groups.iter_mut().find(|(p, _)| same_plane(*p, plane)) {
+            Some(g) => g.1 = g.1.min(dist),
+            None => groups.push((plane, dist)),
+        }
+    }
+    groups.sort_by(|a, b| a.1.total_cmp(&b.1));
+    groups.into_iter().map(|(p, _)| p).collect()
+}
+
 pub fn reflection(plane: Vec4) -> Mat4 {
     let n = plane.truncate();
     let d = plane.w;
@@ -142,6 +167,29 @@ mod tests {
         let forward = -r.z_axis.truncate();
         assert!(forward.abs_diff_eq(Vec3::Z, 1e-5));
         assert!((r.determinant() - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn coplanar_panes_share_a_plane_and_the_nearest_comes_first() {
+        let eye = Vec3::new(0.0, 1.5, 3.0);
+        let a = wall_pane();
+        let b = Pane {
+            center: Vec3::new(2.5, 1.5, 0.0),
+            ..a
+        };
+        let side = Pane {
+            center: Vec3::new(1.5, 1.5, 3.0),
+            normal: Vec3::X,
+            axes: [Vec3::Z, Vec3::Y * 0.5],
+        };
+        let far = Pane {
+            center: Vec3::new(0.0, 1.5, 40.0),
+            ..a
+        };
+        let planes = group_planes([a, b, side, far], eye, 10.0);
+        assert_eq!(planes.len(), 2);
+        assert!(same_plane(planes[0], side.facing(eye).unwrap().plane()));
+        assert!(same_plane(planes[1], a.plane()));
     }
 
     #[test]

@@ -50,7 +50,7 @@ layout(set = 0, binding = 1) uniform Light {
     vec4 sky;
     vec4 cam_pos;
     vec4 screen;
-    vec4 mirror;
+    vec4 mirrors[4];
 } light;
 struct Surface { vec3 normal; vec3 world; vec3 local; vec4 color; vec2 uv; float metallic; float roughness; vec3 emissive; };
 #define u_time (light.cam_pos.w)
@@ -153,14 +153,29 @@ float shadow_factor(vec3 world, vec3 n, float ndl) {
     }
     return sum / 9.0;
 }
-layout(set = 0, binding = 6) uniform texture2D mirror_tex;
+layout(set = 0, binding = 6) uniform texture2DArray mirror_tex;
 layout(set = 0, binding = 7) uniform sampler mirror_samp;
+int mirror_layer = -1;
+int mirror_find(vec3 world) {
+    int n = int(light.screen.z + 0.5);
+    for (int i = 0; i < 4; i++) {
+        if (i < n && abs(dot(light.mirrors[i].xyz, world) + light.mirrors[i].w) < 0.05) {
+            return i;
+        }
+    }
+    return -1;
+}
 bool mirror_active(vec3 world) {
-    return light.screen.z > 0.5 && abs(dot(light.mirror.xyz, world) + light.mirror.w) < 0.05;
+    mirror_layer = mirror_find(world);
+    return mirror_layer >= 0;
 }
 vec4 sample_mirror() {
+    int layer = mirror_layer >= 0 ? mirror_layer : mirror_find(v_world);
+    if (layer < 0) {
+        return vec4(0.0);
+    }
     vec2 uv = gl_FragCoord.xy / u_resolution;
-    return texture(sampler2D(mirror_tex, mirror_samp), vec2(1.0 - uv.x, uv.y));
+    return texture(sampler2DArray(mirror_tex, mirror_samp), vec3(1.0 - uv.x, uv.y, float(layer)));
 }
 "#;
 

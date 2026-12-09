@@ -38,9 +38,9 @@ pub mod save;
 #[cfg(feature = "scene")]
 pub mod scene;
 pub mod settings;
+pub mod sfx;
 #[cfg(all(feature = "shots", feature = "3d"))]
 pub mod shots;
-pub mod sfx;
 pub mod sprites;
 pub mod storage;
 pub mod texture;

@@ -168,7 +168,7 @@ pub fn gather_scene(world: &World) -> Scene {
         .ok()
         .copied()
         .unwrap_or_default();
-    let mirrors = settings.enabled && shaders.is_some_and(|sh| sh.any_mirror());
+    let reflecting = settings.enabled && shaders.is_some_and(|sh| sh.any_mirror());
     let mut items = Vec::new();
     let mut reflectable: Vec<(RenderItem, Option<(Vec3, f32)>)> = Vec::new();
     let mut panes = Vec::new();
@@ -218,7 +218,7 @@ pub fn gather_scene(world: &World) -> Scene {
                 cell,
                 visible,
             };
-            let glass = mirrors
+            let glass = reflecting
                 && shaders.is_some_and(|sh| sh.samples_mirror(s.material.shader.0 as usize));
             if glass {
                 if visible
@@ -228,7 +228,7 @@ pub fn gather_scene(world: &World) -> Scene {
                 {
                     panes.push(pane);
                 }
-            } else if mirrors {
+            } else if reflecting {
                 reflectable.push((item, sphere));
             }
             if visible || r.cast_shadows {
@@ -240,13 +240,14 @@ pub fn gather_scene(world: &World) -> Scene {
     let aspect = world
         .resource::<crate::render::d3::ViewAspect>()
         .map_or(16.0 / 9.0, |a| a.0);
-    let mirror = panes
+    let mirrors = crate::render::d3::mirror::group_planes(panes, eye, settings.range)
         .into_iter()
-        .filter_map(|p| p.facing(eye))
-        .filter(|p| p.distance(eye) <= settings.range)
-        .min_by(|a, b| a.distance(eye).total_cmp(&b.distance(eye)))
-        .map(|pane| {
-            let plane = pane.plane();
+        .take(
+            settings
+                .max_passes
+                .min(crate::render::d3::mirror::MAX_MIRRORS),
+        )
+        .map(|plane| {
             let world = crate::render::d3::mirror::reflected_camera(camera.world, plane);
             let reflected = crate::render::d3::view::Frustum::new(
                 world,
@@ -277,7 +278,8 @@ pub fn gather_scene(world: &World) -> Scene {
                 plane,
                 items,
             }
-        });
+        })
+        .collect();
 
     let mut outlines = Vec::new();
     let mut outline_color = [0.0; 4];
@@ -342,7 +344,7 @@ pub fn gather_scene(world: &World) -> Scene {
             .resource::<crate::render::d3::CellParams>()
             .cloned()
             .unwrap_or_default(),
-        mirror,
+        mirrors,
     }
 }
 
@@ -1005,7 +1007,7 @@ mod tests {
         assert_eq!(main.len(), 1);
         assert!(!main[0].visible);
         assert!(main[0].cast_shadows);
-        let mirror = scene.mirror.expect("mirror");
+        let mirror = scene.mirrors.first().expect("mirror");
         assert!(mirror.items.iter().any(|i| at(&i.model) && i.visible));
 
         world.remove::<ReflectionOnly>(body);

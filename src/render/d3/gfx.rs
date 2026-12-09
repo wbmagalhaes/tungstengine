@@ -189,7 +189,7 @@ struct LightUniform {
     sky: [f32; 4],
     cam_pos: [f32; 4],
     screen: [f32; 4],
-    mirror: [f32; 4],
+    mirrors: [[f32; 4]; super::mirror::MAX_MIRRORS],
 }
 
 type DrawKey = (usize, usize, usize, usize, usize, usize, usize, usize, bool);
@@ -660,6 +660,42 @@ fn make_offscreen(
     (tex, view)
 }
 
+fn make_layered(
+    device: &wgpu::Device,
+    size: (u32, u32),
+    count: u32,
+) -> (wgpu::Texture, wgpu::TextureView, Vec<wgpu::TextureView>) {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("mirror-layers"),
+        size: wgpu::Extent3d {
+            width: size.0.max(1),
+            height: size.1.max(1),
+            depth_or_array_layers: count.max(1),
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: HDR_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let all = tex.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
+    let layers = (0..count.max(1))
+        .map(|i| {
+            tex.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: i,
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+        })
+        .collect();
+    (tex, all, layers)
+}
+
 fn make_mask(device: &wgpu::Device, size: (u32, u32)) -> wgpu::TextureView {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("outline-mask"),
@@ -740,6 +776,7 @@ struct MirrorTargets {
     size: (u32, u32),
     _color: wgpu::Texture,
     color: wgpu::TextureView,
+    layers: Vec<wgpu::TextureView>,
     _depth_target: wgpu::Texture,
     depth_target: wgpu::TextureView,
     depth: wgpu::TextureView,
@@ -748,12 +785,13 @@ struct MirrorTargets {
 
 fn make_mirror_targets(device: &wgpu::Device, scene: (u32, u32), samples: u32) -> MirrorTargets {
     let size = ((scene.0 / 2).max(1), (scene.1 / 2).max(1));
-    let (color_tex, color) = make_offscreen(device, size, HDR_FORMAT);
+    let (color_tex, color, layers) = make_layered(device, size, super::mirror::MAX_MIRRORS as u32);
     let (depth_tex, depth_target) = make_offscreen(device, size, DEPTH_TARGET);
     MirrorTargets {
         size,
         _color: color_tex,
         color,
+        layers,
         _depth_target: depth_tex,
         depth_target,
         depth: make_depth(device, size),
@@ -848,12 +886,12 @@ pub struct Gfx {
     cell_version: u64,
     camera_bind_group: wgpu::BindGroup,
     shadow_sampler: wgpu::Sampler,
-    mirror_camera_buffer: wgpu::Buffer,
-    mirror_light_buffer: wgpu::Buffer,
+    mirror_camera_buffers: Vec<wgpu::Buffer>,
+    mirror_light_buffers: Vec<wgpu::Buffer>,
     mirror_sampler: wgpu::Sampler,
     _mirror_blank: wgpu::Texture,
     mirror_targets: MirrorTargets,
-    mirror_bind_group: wgpu::BindGroup,
+    mirror_bind_groups: Vec<wgpu::BindGroup>,
 
     shadow_enabled: bool,
     shadow_buffer: wgpu::Buffer,
@@ -1196,7 +1234,7 @@ impl Gfx {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
                         multisampled: false,
                     },
                     count: None,
@@ -1209,18 +1247,26 @@ impl Gfx {
                 },
             ],
         });
-        let mirror_camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("mirror-camera"),
-            size: 64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mirror_light_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("mirror-light"),
-            size: std::mem::size_of::<LightUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let mirror_camera_buffers: Vec<_> = (0..super::mirror::MAX_MIRRORS)
+            .map(|_| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("mirror-camera"),
+                    size: 64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            })
+            .collect();
+        let mirror_light_buffers: Vec<_> = (0..super::mirror::MAX_MIRRORS)
+            .map(|_| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("mirror-light"),
+                    size: std::mem::size_of::<LightUniform>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            })
+            .collect();
         let mirror_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("mirror-sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -1229,7 +1275,7 @@ impl Gfx {
             min_filter: wgpu::FilterMode::Nearest,
             ..Default::default()
         });
-        let (mirror_blank, mirror_blank_view) = make_offscreen(device, (1, 1), HDR_FORMAT);
+        let (mirror_blank, mirror_blank_view, _) = make_layered(device, (1, 1), 1);
         let mirror_targets =
             make_mirror_targets(device, (config.width.max(1), config.height.max(1)), samples);
         let camera_bind_group = make_camera_bind_group(
@@ -1246,20 +1292,26 @@ impl Gfx {
                 mirror_sampler: &mirror_sampler,
             },
         );
-        let mirror_bind_group = make_camera_bind_group(
-            device,
-            &camera_bgl,
-            &CameraBindings {
-                camera: &mirror_camera_buffer,
-                light: &mirror_light_buffer,
-                shadow: &shadow_buffer,
-                shadow_view: &shadow_color_view,
-                shadow_sampler: &shadow_sampler,
-                cells: &cell_buffer,
-                mirror: &mirror_blank_view,
-                mirror_sampler: &mirror_sampler,
-            },
-        );
+        let mirror_bind_groups = mirror_camera_buffers
+            .iter()
+            .zip(&mirror_light_buffers)
+            .map(|(camera, light)| {
+                make_camera_bind_group(
+                    device,
+                    &camera_bgl,
+                    &CameraBindings {
+                        camera,
+                        light,
+                        shadow: &shadow_buffer,
+                        shadow_view: &shadow_color_view,
+                        shadow_sampler: &shadow_sampler,
+                        cells: &cell_buffer,
+                        mirror: &mirror_blank_view,
+                        mirror_sampler: &mirror_sampler,
+                    },
+                )
+            })
+            .collect();
         let shadow_pass_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("shadow-pass-bgl"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -1878,12 +1930,12 @@ impl Gfx {
             cell_version: 0,
             camera_bind_group,
             shadow_sampler,
-            mirror_camera_buffer,
-            mirror_light_buffer,
+            mirror_camera_buffers,
+            mirror_light_buffers,
             mirror_sampler,
             _mirror_blank: mirror_blank,
             mirror_targets,
-            mirror_bind_group,
+            mirror_bind_groups,
             shadow_enabled,
             shadow_buffer,
             shadow_pipeline,
@@ -2416,7 +2468,7 @@ impl Gfx {
             sky: [sky[0], sky[1], sky[2], lt.fresnel],
             cam_pos: [cam_pos.x, cam_pos.y, cam_pos.z, scene.time],
             screen: [self.scene_size.0 as f32, self.scene_size.1 as f32, 0.0, 0.0],
-            mirror: [0.0; 4],
+            mirrors: [[0.0; 4]; super::mirror::MAX_MIRRORS],
         };
         self.gpu
             .queue
@@ -2828,6 +2880,7 @@ impl Gfx {
         let sun = lt.sun_color.to_array();
         let amb = lt.ambient.to_array();
         let sky = lt.sky.to_array();
+        let mirror_count = scene.mirrors.len().min(super::mirror::MAX_MIRRORS);
         let light = LightUniform {
             sun_dir: [lt.sun_dir.x, lt.sun_dir.y, lt.sun_dir.z, lt.shininess],
             sun_color: [sun[0], sun[1], sun[2], lt.sun_intensity],
@@ -2837,46 +2890,52 @@ impl Gfx {
             screen: [
                 self.scene_size.0 as f32,
                 self.scene_size.1 as f32,
-                if scene.mirror.is_some() { 1.0 } else { 0.0 },
+                mirror_count as f32,
                 0.0,
             ],
-            mirror: scene
-                .mirror
-                .as_ref()
-                .map_or([0.0; 4], |m| m.plane.to_array()),
+            mirrors: std::array::from_fn(|i| {
+                scene
+                    .mirrors
+                    .get(i)
+                    .map_or([0.0; 4], |m| m.plane.to_array())
+            }),
         };
         self.gpu
             .queue
             .write_buffer(&self.light_buffer, 0, bytemuck::bytes_of(&light));
-        let mirror_draws = scene.mirror.as_ref().map(|m| {
-            let size = self.mirror_targets.size;
-            let proj = glam::camera::rh::proj::directx::perspective(
-                m.camera.fov,
-                aspect,
-                m.camera.near,
-                m.camera.far,
-            );
-            let proj = super::mirror::oblique_projection(proj, m.camera.world, m.plane);
-            let view_proj = (proj * m.camera.world.inverse()).to_cols_array();
-            self.gpu.queue.write_buffer(
-                &self.mirror_camera_buffer,
-                0,
-                bytemuck::cast_slice(&view_proj),
-            );
-            let eye = m.camera.world.w_axis.truncate();
-            let mirrored = LightUniform {
-                cam_pos: [eye.x, eye.y, eye.z, scene.time],
-                screen: [size.0 as f32, size.1 as f32, 0.0, 0.0],
-                mirror: [0.0; 4],
-                ..light
-            };
-            self.gpu.queue.write_buffer(
-                &self.mirror_light_buffer,
-                0,
-                bytemuck::bytes_of(&mirrored),
-            );
-            self.prepare_draws(&m.items)
-        });
+        let mirror_draws: Vec<_> = scene.mirrors[..mirror_count]
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let size = self.mirror_targets.size;
+                let proj = glam::camera::rh::proj::directx::perspective(
+                    m.camera.fov,
+                    aspect,
+                    m.camera.near,
+                    m.camera.far,
+                );
+                let proj = super::mirror::oblique_projection(proj, m.camera.world, m.plane);
+                let view_proj = (proj * m.camera.world.inverse()).to_cols_array();
+                self.gpu.queue.write_buffer(
+                    &self.mirror_camera_buffers[i],
+                    0,
+                    bytemuck::cast_slice(&view_proj),
+                );
+                let eye = m.camera.world.w_axis.truncate();
+                let mirrored = LightUniform {
+                    cam_pos: [eye.x, eye.y, eye.z, scene.time],
+                    screen: [size.0 as f32, size.1 as f32, 0.0, 0.0],
+                    mirrors: [[0.0; 4]; super::mirror::MAX_MIRRORS],
+                    ..light
+                };
+                self.gpu.queue.write_buffer(
+                    &self.mirror_light_buffers[i],
+                    0,
+                    bytemuck::bytes_of(&mirrored),
+                );
+                self.prepare_draws(&m.items)
+            })
+            .collect();
 
         // sun shadow: orthographic frustum looking down the sun direction at the scene center
         let light_dir = lt.sun_dir.normalize_or_zero();
@@ -3067,11 +3126,11 @@ impl Gfx {
             }
         }
 
-        if let Some((mirror_params, mirror_scene)) = &mirror_draws {
+        for (i, (mirror_params, mirror_scene)) in mirror_draws.iter().enumerate() {
             let t = &self.mirror_targets;
             let (color_view, color_resolve) = match &t.ms.color {
-                Some(ms) => (ms, Some(&t.color)),
-                None => (&t.color, None),
+                Some(ms) => (ms, Some(&t.layers[i])),
+                None => (&t.layers[i], None),
             };
             let (dtgt_view, dtgt_resolve) = match &t.ms.depth_target {
                 Some(ms) => (ms, Some(&t.depth_target)),
@@ -3122,7 +3181,7 @@ impl Gfx {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_bind_group(0, &self.mirror_bind_group, &[]);
+            pass.set_bind_group(0, &self.mirror_bind_groups[i], &[]);
             self.draw_scene(&mut pass, mirror_scene, mirror_params);
         }
 
