@@ -17,9 +17,9 @@ pub use file::{
     write_scene_file,
 };
 pub use spawn::{
-    DeferredSpawns, FinalizeFn, SceneId, SceneObject, SpawnDecision, SpawnFilter, SpawnFn, SpawnInfo,
-    SpawnRegistry, activate_deferred, defaults_of, register_builtin, spawn_gameobj, spawn_object,
-    spawn_object_under,
+    DeferredSpawns, FinalizeFn, SceneId, SceneObject, SpawnDecision, SpawnFilter, SpawnFn,
+    SpawnInfo, SpawnRegistry, activate_deferred, defaults_of, register_builtin, spawn_gameobj,
+    spawn_object, spawn_object_under,
 };
 
 #[cfg(feature = "3d")]

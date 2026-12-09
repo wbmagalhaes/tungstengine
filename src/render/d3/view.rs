@@ -485,6 +485,8 @@ pub struct Scene {
 
 pub const JOINT_ROWS: usize = 1024;
 
+type RawSkin = (Vec<[u16; 4]>, Vec<[f32; 4]>);
+
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct SkinVertex {
@@ -492,14 +494,21 @@ pub struct SkinVertex {
     pub weights: [f32; 4],
 }
 
-pub fn push_joint_palette(rows: &mut Vec<[f32; 4]>, joints: impl ExactSizeIterator<Item = Mat4>) -> Option<u32> {
+pub fn push_joint_palette(
+    rows: &mut Vec<[f32; 4]>,
+    joints: impl ExactSizeIterator<Item = Mat4>,
+) -> Option<u32> {
     let base = rows.len() / 3;
     if rows.len() + joints.len() * 3 > JOINT_ROWS || base >= u16::MAX as usize {
         return None;
     }
     for m in joints {
         let t = m.transpose();
-        rows.extend([t.x_axis.to_array(), t.y_axis.to_array(), t.z_axis.to_array()]);
+        rows.extend([
+            t.x_axis.to_array(),
+            t.y_axis.to_array(),
+            t.z_axis.to_array(),
+        ]);
     }
     Some(((base + 1) as u32) << 16)
 }
@@ -1541,7 +1550,11 @@ impl MeshRegistry {
         let Some(skin) = self.skins.get(&from.index()).cloned() else {
             return;
         };
-        if self.data.get(to.index()).is_some_and(|d| d.0.len() == skin.len()) {
+        if self
+            .data
+            .get(to.index())
+            .is_some_and(|d| d.0.len() == skin.len())
+        {
             self.skins.insert(to.index(), skin);
             self.dirty.push(to.index());
         }
@@ -1909,13 +1922,12 @@ pub fn load_glb(path: &str) -> Option<LoadedModel> {
                 .read_tex_coords(tex_coord)
                 .map(|t| t.into_f32().collect())
                 .unwrap_or_default();
-            let raw_skin: Option<(Vec<[u16; 4]>, Vec<[f32; 4]>)> =
-                skin_joints.as_ref().and_then(|_| {
-                    Some((
-                        reader.read_joints(0)?.into_u16().collect(),
-                        reader.read_weights(0)?.into_f32().collect(),
-                    ))
-                });
+            let raw_skin: Option<RawSkin> = skin_joints.as_ref().and_then(|_| {
+                Some((
+                    reader.read_joints(0)?.into_u16().collect(),
+                    reader.read_weights(0)?.into_f32().collect(),
+                ))
+            });
             let bind = |idx: usize| -> Mat4 {
                 let (Some(sj), Some((joints, weights))) = (&skin_joints, &raw_skin) else {
                     return wm;
@@ -1933,18 +1945,20 @@ pub fn load_glb(path: &str) -> Option<LoadedModel> {
                 }
                 if m == Mat4::ZERO { wm } else { m }
             };
-            let skin: Option<Vec<SkinVertex>> = skin_joints.as_ref().zip(raw_skin.as_ref()).map(
-                |(sj, (joints, weights))| {
-                    joints
-                        .iter()
-                        .zip(weights)
-                        .map(|(j, w)| SkinVertex {
-                            joints: j.map(|k| sj.get(k as usize).map_or(0, |s| s.0 as u16)),
-                            weights: *w,
-                        })
-                        .collect()
-                },
-            );
+            let skin: Option<Vec<SkinVertex>> =
+                skin_joints
+                    .as_ref()
+                    .zip(raw_skin.as_ref())
+                    .map(|(sj, (joints, weights))| {
+                        joints
+                            .iter()
+                            .zip(weights)
+                            .map(|(j, w)| SkinVertex {
+                                joints: j.map(|k| sj.get(k as usize).map_or(0, |s| s.0 as u16)),
+                                weights: *w,
+                            })
+                            .collect()
+                    });
             let mut verts = Vec::with_capacity(positions.len());
             for (idx, position) in positions.iter().enumerate() {
                 let m = bind(idx);

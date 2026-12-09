@@ -1,5 +1,5 @@
-use tungstengine::color::Color;
 use crate::scene::menu::flat_button;
+use tungstengine::color::Color;
 use tungstengine::ui::prelude::*;
 
 use super::form::{EDIT_H, Form};

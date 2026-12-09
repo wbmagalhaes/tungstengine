@@ -117,7 +117,10 @@ fn push_def(
                 let mut path = n.path.clone();
                 path.push(j);
                 let child = NodeRef { root: n.root, path };
-                let name = d.children[j].name.clone().unwrap_or_else(|| def_label(c, &gameobjs));
+                let name = d.children[j]
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| def_label(c, &gameobjs));
                 let at = out.len();
                 push_def(world, out, child, &d.children[j], name, expanded);
                 out[at].inherited = Some((n.clone(), i, false));
@@ -614,10 +617,9 @@ pub fn frame(world: &mut World, ui: &mut UI, panel: Rect, escape: bool) -> Optio
         if let Some(n) = select {
             let now = std::time::Instant::now();
             let key = n.key();
-            double = s
-                .tree_click
-                .as_ref()
-                .is_some_and(|(k, t)| *k == key && now.duration_since(*t).as_secs_f32() < DOUBLE_CLICK);
+            double = s.tree_click.as_ref().is_some_and(|(k, t)| {
+                *k == key && now.duration_since(*t).as_secs_f32() < DOUBLE_CLICK
+            });
             s.tree_click = (!double).then_some((key, now));
             node::select(s, Some(n));
         }

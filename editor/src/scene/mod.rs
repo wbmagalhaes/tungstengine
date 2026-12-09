@@ -268,7 +268,10 @@ fn run_cmd(world: &mut World, cmd: Cmd) {
             }
         }
         Cmd::Focus => {
-            let n = world.resource::<EditorState>().ok().and_then(node::selected);
+            let n = world
+                .resource::<EditorState>()
+                .ok()
+                .and_then(node::selected);
             let pos = n
                 .as_ref()
                 .and_then(|n| node::world_xf(world, n))
@@ -544,7 +547,9 @@ fn subtree_sphere(world: &World, root: Entity) -> Option<(glam::Vec3, f32)> {
     use glam::Vec3;
     let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     for (e, r) in world.query::<(&Renderer,)>().filter(|(e, _)| under(*e)) {
-        let m = world.get::<GlobalTransform>(e).map_or(glam::Mat4::IDENTITY, |g| g.matrix());
+        let m = world
+            .get::<GlobalTransform>(e)
+            .map_or(glam::Mat4::IDENTITY, |g| g.matrix());
         let scale = m.to_scale_rotation_translation().0.max_element();
         for slot in &r.slots {
             let Some((c, rad)) = meshes.bounds(slot.mesh) else {

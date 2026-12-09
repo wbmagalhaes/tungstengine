@@ -188,7 +188,6 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 "#;
 
-
 const SHADOW_RANGE: f32 = 22.0;
 const SHADOW_FOCUS_MAX: f32 = 40.0;
 const SHADOW_FOCUS_DEFAULT: f32 = 15.0;
@@ -2574,7 +2573,13 @@ impl Gfx {
                 while self.meshes.len() < i {
                     self.meshes.push(mesh_buf(device, &[], &[], None, false));
                 }
-                self.meshes.push(mesh_buf(device, verts, indices, registry.skin_data(i), compute));
+                self.meshes.push(mesh_buf(
+                    device,
+                    verts,
+                    indices,
+                    registry.skin_data(i),
+                    compute,
+                ));
             } else if self.meshes[i].verts == verts.len() {
                 self.gpu.queue.write_buffer(
                     &self.meshes[i].vertices,
@@ -2762,7 +2767,10 @@ impl Gfx {
         self.meshes.get(mesh).and_then(|m| m.skin.as_ref())
     }
 
-    fn remap_skinned<'a>(&self, items: &'a [view::RenderItem]) -> std::borrow::Cow<'a, [view::RenderItem]> {
+    fn remap_skinned<'a>(
+        &self,
+        items: &'a [view::RenderItem],
+    ) -> std::borrow::Cow<'a, [view::RenderItem]> {
         if self.skin_map.is_empty() {
             return std::borrow::Cow::Borrowed(items);
         }
@@ -2883,36 +2891,39 @@ impl Gfx {
             let Some(weights) = &source.skin else {
                 continue;
             };
-            let bg = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("skinning-bg"),
-                layout: &skin.bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: source.vertices.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: weights.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: out.buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: self.joint_buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                            buffer: &skin.params,
-                            offset: 0,
-                            size: std::num::NonZeroU64::new(16),
-                        }),
-                    },
-                ],
-            });
+            let bg = self
+                .gpu
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("skinning-bg"),
+                    layout: &skin.bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: source.vertices.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: weights.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: out.buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: self.joint_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &skin.params,
+                                offset: 0,
+                                size: std::num::NonZeroU64::new(16),
+                            }),
+                        },
+                    ],
+                });
             pass.set_bind_group(0, &bg, &[job.out as u32 * SKIN_PARAM_STRIDE as u32]);
             pass.dispatch_workgroups((out.verts as u32).div_ceil(64), 1, 1);
         }

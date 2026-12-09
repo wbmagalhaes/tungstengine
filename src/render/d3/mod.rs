@@ -21,11 +21,10 @@ pub use resolution::{RenderResolution, UpscaleFilter};
 pub use shader::{MATERIAL_FLOATS, ParamSpec, SKY_DEPTH, ShaderRegistry};
 pub use transition::{Transition, TransitionDef, TransitionMask, TransitionView};
 pub use view::{
-    Awake, CELL_VEC4S, CameraView, Cell, CellParams, CellSet, CursorRay, Lighting, MAX_CELLS,
-    MeshRegistry, OverlayHook, ParamCell, RenderItem, RenderStats, Scene, SceneOverride, SizeCull,
-    JOINT_ROWS, SkinVertex, Sleeping, TransformTree, Vertex, ViewAspect, VisibleCells, is_awake,
-    propagate_transforms, push_joint_palette,
-    update_sleeping,
+    Awake, CELL_VEC4S, CameraView, Cell, CellParams, CellSet, CursorRay, JOINT_ROWS, Lighting,
+    MAX_CELLS, MeshRegistry, OverlayHook, ParamCell, RenderItem, RenderStats, Scene, SceneOverride,
+    SizeCull, SkinVertex, Sleeping, TransformTree, Vertex, ViewAspect, VisibleCells, is_awake,
+    propagate_transforms, push_joint_palette, update_sleeping,
 };
 
 pub mod prelude {

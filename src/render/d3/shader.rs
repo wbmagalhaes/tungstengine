@@ -524,7 +524,10 @@ mod tests {
     #[test]
     fn vertex_skinning_only_in_the_skinned_variant() {
         let mut reg = ShaderRegistry::new();
-        let handle = reg.intern("plain", "vec4 frag(Surface s) { return s.color; }".to_string());
+        let handle = reg.intern(
+            "plain",
+            "vec4 frag(Surface s) { return s.color; }".to_string(),
+        );
         let vertex = reg.vertex_source(handle as usize).to_string();
         compiles(&vertex, naga::ShaderStage::Vertex, "VERTEX");
         let skinned = vertex.replacen("#version 450\n", "#version 450\n#define SKINNED 1\n", 1);

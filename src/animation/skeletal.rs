@@ -167,8 +167,12 @@ impl Animator {
             let (mut tr, mut ro, mut sc) =
                 sample_trs(anim, joint.bind_local, t, &mut self.cursors[i]);
             if let (Some(p), Some(pt)) = (prev, prev_t) {
-                let (ptr, pro, psc) =
-                    sample_trs(&p.joints[i], joint.bind_local, pt, &mut self.prev_cursors[i]);
+                let (ptr, pro, psc) = sample_trs(
+                    &p.joints[i],
+                    joint.bind_local,
+                    pt,
+                    &mut self.prev_cursors[i],
+                );
                 tr = ptr.lerp(tr, fade);
                 ro = pro.slerp(ro, fade);
                 sc = psc.lerp(sc, fade);
@@ -268,12 +272,18 @@ mod tests {
 
     #[test]
     fn keyframe_cursor_matches_a_fresh_search() {
-        let keys: Vec<(f32, Vec3)> = (0..12).map(|i| (i as f32 * 0.25, Vec3::splat(i as f32))).collect();
+        let keys: Vec<(f32, Vec3)> = (0..12)
+            .map(|i| (i as f32 * 0.25, Vec3::splat(i as f32)))
+            .collect();
         let mut cursor = 0;
         for step in 0..200 {
             let t = (step as f32 * 0.173).rem_euclid(3.2) - 0.1;
             let mut fresh = 0;
-            assert_eq!(frame(&keys, t, &mut cursor), frame(&keys, t, &mut fresh), "t={t}");
+            assert_eq!(
+                frame(&keys, t, &mut cursor),
+                frame(&keys, t, &mut fresh),
+                "t={t}"
+            );
         }
     }
 }
