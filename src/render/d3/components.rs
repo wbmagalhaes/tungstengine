@@ -215,6 +215,9 @@ impl MainCamExt for World {
 #[derive(Component, Clone, Copy)]
 pub struct Hidden;
 
+#[derive(Component, Clone, Copy)]
+pub struct ReflectionOnly;
+
 #[derive(Clone, Copy)]
 pub struct RenderSlot {
     pub mesh: Mesh,

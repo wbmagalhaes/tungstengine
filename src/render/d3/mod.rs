@@ -1,5 +1,6 @@
 mod components;
 pub mod gfx;
+pub mod mirror;
 pub mod model_override;
 mod post;
 mod resolution;
@@ -11,9 +12,10 @@ pub use view::{PristineSlot, load_models, refresh_renderers, reload_model_overri
 
 pub use components::{
     Blend, Camera, DepthLayer, Faces, Hidden, Hovered, MainCam, MainCamExt, Material, Mesh,
-    Outline, RenderSlot, Renderer, Shader,
+    Outline, ReflectionOnly, RenderSlot, Renderer, Shader,
 };
 pub use gfx::GfxConfig;
+pub use mirror::{MirrorSettings, MirrorView};
 pub use post::{PostChain, PostPass, PostRegistry, PostResolution};
 pub use resolution::{RenderResolution, UpscaleFilter};
 pub use shader::{MATERIAL_FLOATS, ParamSpec, SKY_DEPTH, ShaderRegistry};

@@ -420,6 +420,7 @@ impl Default for Lighting {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct RenderItem {
     pub mesh: Mesh,
     pub model: Mat4,
@@ -478,6 +479,7 @@ pub struct Scene {
     pub time: f32,
     pub post: std::sync::Arc<[super::post::PostPass]>,
     pub cell_params: CellParams,
+    pub mirror: Option<super::mirror::MirrorView>,
 }
 
 #[repr(C)]
@@ -1803,7 +1805,7 @@ pub fn load_glb(path: &str) -> Option<LoadedModel> {
     });
 
     let mut images: Vec<Texture2D> = Vec::new();
-    let mut image_index: HashMap<usize, usize> = HashMap::new();
+    let mut image_index: HashMap<String, usize> = HashMap::new();
     let mut prims = Vec::new();
     for node in gltf.nodes() {
         let Some(mesh) = node.mesh() else {
@@ -1853,6 +1855,7 @@ pub fn load_glb(path: &str) -> Option<LoadedModel> {
             };
             let image = base.and_then(|b| {
                 load_image(
+                    path,
                     b.texture().source().source(),
                     &buffers,
                     &mut images,
@@ -1897,34 +1900,60 @@ pub fn load_glb(path: &str) -> Option<LoadedModel> {
 }
 
 fn load_image(
+    model: &str,
     source: gltf::image::Source,
     buffers: &[&[u8]],
     images: &mut Vec<Texture2D>,
-    image_index: &mut HashMap<usize, usize>,
+    image_index: &mut HashMap<String, usize>,
 ) -> Option<usize> {
-    let gltf::image::Source::View { view, mime_type } = source else {
-        return None;
+    let (key, png) = match source {
+        gltf::image::Source::View { view, mime_type } => {
+            if mime_type != "image/png" {
+                return None;
+            }
+            let key = format!("view:{}", view.index());
+            if let Some(&i) = image_index.get(&key) {
+                return Some(i);
+            }
+            let buffer = buffers.get(view.buffer().index()).copied()?;
+            let start = view.offset();
+            (key, buffer.get(start..start + view.length())?.to_vec())
+        }
+        gltf::image::Source::Uri { uri, .. } => {
+            let path = sibling_path(model, uri);
+            if let Some(&i) = image_index.get(&path) {
+                return Some(i);
+            }
+            let png = crate::assets::read(&path).ok()?;
+            (path, png)
+        }
     };
-    if mime_type != "image/png" {
-        return None;
-    }
-    let key = view.index();
-    if let Some(&i) = image_index.get(&key) {
-        return Some(i);
-    }
-    let buffer = buffers.get(view.buffer().index()).copied()?;
-    let start = view.offset();
-    let png = buffer.get(start..start + view.length())?;
-    let tex = Texture2D::from_png(png)?;
+    let tex = Texture2D::from_png(&png)?;
     let i = images.len();
     images.push(tex);
     image_index.insert(key, i);
     Some(i)
 }
 
+fn sibling_path(model: &str, uri: &str) -> String {
+    match model.rfind('/') {
+        Some(i) => format!("{}/{uri}", &model[..i]),
+        None => uri.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_texture_resolves_next_to_the_model() {
+        assert_eq!(
+            sibling_path("assets/models/janitor/janitor.glb", "janitor.png"),
+            "assets/models/janitor/janitor.png"
+        );
+        assert_eq!(sibling_path("a.glb", "a.png"), "a.png");
+    }
 
     #[test]
     fn child_world_composes_with_parent() {

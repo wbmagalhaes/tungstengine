@@ -15,11 +15,15 @@ pub struct GameSettings {
     #[serde(deserialize_with = "lenient_fps_limit")]
     pub fps_limit: Option<u32>,
     pub mouse_sensitivity: f32,
+    pub fov: f32,
     pub effects: BTreeMap<String, bool>,
 }
 
 pub const MOUSE_SENSITIVITY_MIN: f32 = 0.1;
 pub const MOUSE_SENSITIVITY_MAX: f32 = 4.0;
+pub const FOV_DEFAULT: f32 = 70.0;
+pub const FOV_MIN: f32 = 50.0;
+pub const FOV_MAX: f32 = 110.0;
 pub const FPS_LIMIT_MIN: u32 = 20;
 pub const FPS_LIMIT_MAX: u32 = 1000;
 
@@ -32,6 +36,7 @@ impl Default for GameSettings {
             vsync: true,
             fps_limit: None,
             mouse_sensitivity: 1.0,
+            fov: FOV_DEFAULT,
             effects: BTreeMap::new(),
         }
     }
@@ -62,6 +67,11 @@ impl GameSettings {
         self
     }
 
+    pub fn fov(mut self, degrees: f32) -> Self {
+        self.fov = clamp_fov(degrees);
+        self
+    }
+
     pub fn effects(mut self, effects: BTreeMap<String, bool>) -> Self {
         self.effects = effects;
         self
@@ -79,6 +89,7 @@ impl GameSettings {
         s.sfx = s.sfx.clamp(0.0, 1.0);
         s.bgm = s.bgm.clamp(0.0, 1.0);
         s.mouse_sensitivity = clamp_sensitivity(s.mouse_sensitivity);
+        s.fov = clamp_fov(s.fov);
         s
     }
 
@@ -115,6 +126,14 @@ pub fn clamp_sensitivity(sensitivity: f32) -> f32 {
         sensitivity.clamp(MOUSE_SENSITIVITY_MIN, MOUSE_SENSITIVITY_MAX)
     } else {
         1.0
+    }
+}
+
+pub fn clamp_fov(degrees: f32) -> f32 {
+    if degrees.is_finite() {
+        degrees.clamp(FOV_MIN, FOV_MAX)
+    } else {
+        FOV_DEFAULT
     }
 }
 
@@ -158,6 +177,17 @@ mod tests {
         assert!(!back.vsync);
         assert_eq!(back.mouse_sensitivity, 2.5);
         assert_eq!(back, s);
+    }
+
+    #[test]
+    fn fov_defaults_and_clamps() {
+        assert_eq!(GameSettings::parse("").fov, FOV_DEFAULT);
+        assert_eq!(GameSettings::parse("fov = 200.0\n").fov, FOV_MAX);
+        assert_eq!(GameSettings::parse("fov = 10.0\n").fov, FOV_MIN);
+        assert_eq!(GameSettings::default().fov(f32::NAN).fov, FOV_DEFAULT);
+        let back =
+            GameSettings::parse(&toml::to_string(&GameSettings::default().fov(90.0)).unwrap());
+        assert_eq!(back.fov, 90.0);
     }
 
     #[test]

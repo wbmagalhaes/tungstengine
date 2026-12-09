@@ -38,6 +38,13 @@ impl Shots {
     }
 }
 
+pub fn active(world: &World) -> Option<Take> {
+    world
+        .resource::<Shots>()
+        .ok()
+        .and_then(|s| s.current().cloned())
+}
+
 pub fn install(world: &mut World, takes: Vec<Take>) {
     world.insert_resource(Shots {
         takes,
@@ -55,12 +62,12 @@ fn step(world: &mut World) -> SysResult {
     let shots = world.resource_mut::<Shots>()?;
     if shots.next >= shots.takes.len() {
         shots.current = None;
-        log::info!("SHOT DONE");
+        log::warn!("SHOT DONE");
         return Ok(());
     }
     shots.current = Some(shots.next);
     shots.next += 1;
-    log::info!("SHOT {}", shots.takes[shots.next - 1].name);
+    log::warn!("SHOT {}", shots.takes[shots.next - 1].name);
     Ok(())
 }
 

@@ -50,6 +50,7 @@ layout(set = 0, binding = 1) uniform Light {
     vec4 sky;
     vec4 cam_pos;
     vec4 screen;
+    vec4 mirror;
 } light;
 struct Surface { vec3 normal; vec3 world; vec3 local; vec4 color; vec2 uv; float metallic; float roughness; vec3 emissive; };
 #define u_time (light.cam_pos.w)
@@ -86,6 +87,8 @@ vec4 cell_param(int i) { return cells.rows[int(in_cell) * CELL_VEC4S + i]; }
 vec4 sample_base(vec2 uv) { return vec4(1.0); }
 vec4 sample_detail(vec2 uv) { return vec4(1.0); }
 float shadow_factor(vec3 world, vec3 n, float ndl) { return 1.0; }
+bool mirror_active(vec3 world) { return false; }
+vec4 sample_mirror() { return vec4(0.0); }
 "#;
 
 const VERTEX_MAIN: &str = r#"
@@ -149,6 +152,15 @@ float shadow_factor(vec3 world, vec3 n, float ndl) {
         }
     }
     return sum / 9.0;
+}
+layout(set = 0, binding = 6) uniform texture2D mirror_tex;
+layout(set = 0, binding = 7) uniform sampler mirror_samp;
+bool mirror_active(vec3 world) {
+    return light.screen.z > 0.5 && abs(dot(light.mirror.xyz, world) + light.mirror.w) < 0.05;
+}
+vec4 sample_mirror() {
+    vec2 uv = gl_FragCoord.xy / u_resolution;
+    return texture(sampler2D(mirror_tex, mirror_samp), vec2(1.0 - uv.x, uv.y));
 }
 "#;
 
@@ -221,6 +233,7 @@ struct ShaderEntry {
     vertex: String,
     fragment: String,
     params: Vec<ParamField>,
+    mirror: bool,
     path: Option<String>,
     mtime: Option<std::time::SystemTime>,
 }
@@ -325,6 +338,7 @@ impl ShaderRegistry {
         let mtime = path.as_deref().and_then(file_mtime);
         let handle = self.entries.len() as u32;
         self.entries.push(ShaderEntry {
+            mirror: samples_mirror(&fragment),
             vertex,
             fragment,
             params,
@@ -348,6 +362,7 @@ impl ShaderRegistry {
             entry.mtime = mtime;
             if let Ok(source) = crate::assets::read_to_string(&path) {
                 let (vertex, fragment, params) = compile(source);
+                entry.mirror = samples_mirror(&fragment);
                 entry.vertex = vertex;
                 entry.fragment = fragment;
                 entry.params = params;
@@ -404,6 +419,18 @@ impl ShaderRegistry {
     pub fn has_params(&self, handle: usize) -> bool {
         !self.entries[handle].params.is_empty()
     }
+
+    pub fn any_mirror(&self) -> bool {
+        self.entries.iter().any(|e| e.mirror)
+    }
+
+    pub fn samples_mirror(&self, handle: usize) -> bool {
+        self.entries.get(handle).is_some_and(|e| e.mirror)
+    }
+}
+
+fn samples_mirror(fragment: &str) -> bool {
+    fragment.matches("sample_mirror()").count() > 1
 }
 
 pub fn reflect_params(source: &str) -> Vec<ParamField> {
@@ -492,6 +519,30 @@ mod tests {
         );
         compiles(
             reg.fragment_source(handle as usize),
+            naga::ShaderStage::Fragment,
+            "FRAGMENT",
+        );
+    }
+
+    #[test]
+    fn mirror_sampling_compiles_and_is_flagged() {
+        let mut reg = ShaderRegistry::new();
+        let glass = reg.intern(
+            "glass",
+            "vec4 frag(Surface s) { return mirror_active(s.world) ? sample_mirror() : s.color; }"
+                .to_string(),
+        ) as usize;
+        let plain = reg.intern("plain", UNLIT_GLSL.to_string()) as usize;
+        assert!(reg.samples_mirror(glass));
+        assert!(!reg.samples_mirror(plain));
+        assert!(!reg.samples_mirror(0));
+        compiles(
+            reg.vertex_source(glass),
+            naga::ShaderStage::Vertex,
+            "VERTEX",
+        );
+        compiles(
+            reg.fragment_source(glass),
             naga::ShaderStage::Fragment,
             "FRAGMENT",
         );

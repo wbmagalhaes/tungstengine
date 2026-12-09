@@ -15,10 +15,11 @@ use crate::ui::UI;
 
 use crate::input::{Input, PadBackend};
 use crate::render::d3::gfx::{Gfx, GpuContext};
+use crate::render::d3::mirror::Pane;
 use crate::render::d3::{
-    Camera, CameraView, CursorRay, Faces, Hovered, Lighting, MainCamExt, MeshRegistry, Outline,
-    OverlayHook, PostChain, PostRegistry, RenderItem, RenderSlot, Renderer, Scene, ShaderRegistry,
-    Transition, TransitionMask, propagate_transforms, update_sleeping,
+    Camera, CameraView, CursorRay, Faces, Hovered, Lighting, MainCamExt, MeshRegistry, MirrorView,
+    Outline, OverlayHook, PostChain, PostRegistry, RenderItem, RenderSlot, Renderer, Scene,
+    ShaderRegistry, Transition, TransitionMask, propagate_transforms, update_sleeping,
 };
 
 #[derive(Default, Resource)]
@@ -161,7 +162,16 @@ pub fn gather_scene(world: &World) -> Scene {
         .copied()
         .unwrap_or_default();
     let tree = world.resource::<crate::render::d3::TransformTree>().ok();
+    let shaders = world.resource::<crate::render::d3::ShaderRegistry>().ok();
+    let settings = world
+        .resource::<crate::render::d3::MirrorSettings>()
+        .ok()
+        .copied()
+        .unwrap_or_default();
+    let mirrors = settings.enabled && shaders.is_some_and(|sh| sh.any_mirror());
     let mut items = Vec::new();
+    let mut reflectable: Vec<(RenderItem, Option<(Vec3, f32)>)> = Vec::new();
+    let mut panes = Vec::new();
     for (e, g, r) in world
         .query::<(&GlobalTransform, &Renderer)>()
         .without::<crate::render::d3::Hidden>()
@@ -171,8 +181,10 @@ pub fn gather_scene(world: &World) -> Scene {
             continue;
         }
         let cell = crate::render::d3::view::param_row(world, e, resolved);
+        let reflection_only = world.has::<crate::render::d3::ReflectionOnly>(e);
         for_each_slot(world, e, g, r, |model, s| {
-            let mut visible = true;
+            let mut visible = !reflection_only;
+            let mut sphere = None;
             if let Some((center, radius)) = meshes.and_then(|m| m.bounds(s.mesh)) {
                 let scale = model
                     .x_axis
@@ -182,13 +194,12 @@ pub fn gather_scene(world: &World) -> Scene {
                     .max(model.z_axis.truncate().length_squared())
                     .sqrt();
                 let center = model.transform_point3(center);
-                visible = frustum.sees(center, radius * scale)
+                sphere = Some((center, radius * scale));
+                visible = !reflection_only
+                    && frustum.sees(center, radius * scale)
                     && !size_cull.is_some_and(|c| !c.keeps(eye, center, radius * scale));
             }
-            if !visible && !r.cast_shadows {
-                return;
-            }
-            items.push(RenderItem {
+            let item = RenderItem {
                 mesh: s.mesh,
                 model,
                 color: s.material.color,
@@ -206,9 +217,67 @@ pub fn gather_scene(world: &World) -> Scene {
                 outline_occlude: r.outline_occlude,
                 cell,
                 visible,
-            });
+            };
+            let glass = mirrors
+                && shaders.is_some_and(|sh| sh.samples_mirror(s.material.shader.0 as usize));
+            if glass {
+                if visible
+                    && let Some(pane) = meshes
+                        .and_then(|m| m.data().get(s.mesh.index()))
+                        .and_then(|(verts, _)| Pane::from_mesh(verts, model))
+                {
+                    panes.push(pane);
+                }
+            } else if mirrors {
+                reflectable.push((item, sphere));
+            }
+            if visible || r.cast_shadows {
+                items.push(item);
+            }
         });
     }
+
+    let aspect = world
+        .resource::<crate::render::d3::ViewAspect>()
+        .map_or(16.0 / 9.0, |a| a.0);
+    let mirror = panes
+        .into_iter()
+        .filter_map(|p| p.facing(eye))
+        .filter(|p| p.distance(eye) <= settings.range)
+        .min_by(|a, b| a.distance(eye).total_cmp(&b.distance(eye)))
+        .map(|pane| {
+            let plane = pane.plane();
+            let world = crate::render::d3::mirror::reflected_camera(camera.world, plane);
+            let reflected = crate::render::d3::view::Frustum::new(
+                world,
+                camera.fov,
+                camera.near,
+                camera.far,
+                aspect,
+            );
+            let items = reflectable
+                .iter()
+                .filter(|(_, sphere)| {
+                    sphere.is_none_or(|(c, r)| {
+                        plane.truncate().dot(c) + plane.w > -r && reflected.sees(c, r)
+                    })
+                })
+                .map(|(item, _)| RenderItem {
+                    visible: true,
+                    ..*item
+                })
+                .collect();
+            MirrorView {
+                camera: CameraView {
+                    world,
+                    fov: camera.fov,
+                    near: camera.near,
+                    far: camera.far,
+                },
+                plane,
+                items,
+            }
+        });
 
     let mut outlines = Vec::new();
     let mut outline_color = [0.0; 4];
@@ -273,6 +342,7 @@ pub fn gather_scene(world: &World) -> Scene {
             .resource::<crate::render::d3::CellParams>()
             .cloned()
             .unwrap_or_default(),
+        mirror,
     }
 }
 
@@ -877,5 +947,69 @@ impl ApplicationHandler for App {
         if let Some(window) = &self.window {
             self.pacer.wait(event_loop, window);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::d3::{Material, Mesh, ReflectionOnly, Shader, ShaderRegistry};
+
+    fn spawn_box(world: &mut World, at: Vec3, size: Vec3, material: Material) -> Entity {
+        let e = world.spawn();
+        world.insert(
+            e,
+            GlobalTransform(Mat4::from_scale_rotation_translation(
+                size,
+                glam::Quat::IDENTITY,
+                at,
+            )),
+        );
+        world.insert(e, Renderer::new(Mesh::CUBE, material));
+        e
+    }
+
+    #[test]
+    fn reflection_only_is_left_out_of_the_main_view_but_drawn_in_the_mirror() {
+        let mut world = World::new();
+        world.insert_resource(MeshRegistry::new());
+        let mut shaders = ShaderRegistry::new();
+        let glass = shaders.source(
+            "glass",
+            "vec4 frag(Surface s) { return mirror_active(s.world) ? sample_mirror() : s.color; }",
+        );
+        world.insert_resource(shaders);
+        let cam = world.spawn();
+        world.insert(cam, GlobalTransform(Mat4::IDENTITY));
+        world.insert(cam, Camera::default());
+        world.insert(cam, crate::render::d3::MainCam);
+        let mut pane = Material::LIT;
+        pane.shader = Shader(glass);
+        spawn_box(
+            &mut world,
+            Vec3::new(0.0, 0.0, -3.0),
+            Vec3::new(2.0, 2.0, 0.02),
+            pane,
+        );
+        let body = spawn_box(
+            &mut world,
+            Vec3::new(0.0, 0.0, -0.5),
+            Vec3::splat(0.3),
+            Material::LIT,
+        );
+        world.insert(body, ReflectionOnly);
+        let at = |m: &Mat4| m.w_axis.truncate().distance(Vec3::new(0.0, 0.0, -0.5)) < 1e-4;
+
+        let scene = gather_scene(&world);
+        let main: Vec<_> = scene.items.iter().filter(|i| at(&i.model)).collect();
+        assert_eq!(main.len(), 1);
+        assert!(!main[0].visible);
+        assert!(main[0].cast_shadows);
+        let mirror = scene.mirror.expect("mirror");
+        assert!(mirror.items.iter().any(|i| at(&i.model) && i.visible));
+
+        world.remove::<ReflectionOnly>(body);
+        let scene = gather_scene(&world);
+        assert!(scene.items.iter().any(|i| at(&i.model) && i.visible));
     }
 }
