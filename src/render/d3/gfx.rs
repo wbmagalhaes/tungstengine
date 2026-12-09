@@ -49,6 +49,30 @@ impl Default for GfxConfig {
 const SHADOW_WGSL: &str = r#"
 struct Light { light_vp: mat4x4<f32> };
 @group(0) @binding(0) var<uniform> light: Light;
+
+struct VsIn {
+    @location(0) position: vec3<f32>,
+    @location(2) m0: vec4<f32>,
+    @location(3) m1: vec4<f32>,
+    @location(4) m2: vec4<f32>,
+    @location(5) m3: vec4<f32>,
+};
+
+@vertex
+fn vs(in: VsIn) -> @builtin(position) vec4<f32> {
+    let model = mat4x4<f32>(in.m0, in.m1, in.m2, in.m3);
+    return light.light_vp * model * vec4<f32>(in.position, 1.0);
+}
+
+@fragment
+fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    return vec4<f32>(p.z, 0.0, 0.0, 1.0);
+}
+"#;
+
+const SHADOW_SKINNED_WGSL: &str = r#"
+struct Light { light_vp: mat4x4<f32> };
+@group(0) @binding(0) var<uniform> light: Light;
 struct Joints { rows: array<vec4<f32>, 1024> };
 @group(0) @binding(1) var<uniform> joints: Joints;
 
@@ -100,6 +124,70 @@ fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(p.z, 0.0, 0.0, 1.0);
 }
 "#;
+const SKIN_COMPUTE_WGSL: &str = r#"
+struct Joints { rows: array<vec4<f32>, 1024> };
+struct Params { base: u32, count: u32, pad0: u32, pad1: u32 };
+@group(0) @binding(0) var<storage, read> src: array<f32>;
+@group(0) @binding(1) var<storage, read> skin: array<u32>;
+@group(0) @binding(2) var<storage, read_write> dst: array<f32>;
+@group(0) @binding(3) var<uniform> joints: Joints;
+@group(0) @binding(4) var<uniform> params: Params;
+
+fn joint_matrix(j: u32) -> mat4x4<f32> {
+    let r0 = joints.rows[j * 3u];
+    let r1 = joints.rows[j * 3u + 1u];
+    let r2 = joints.rows[j * 3u + 2u];
+    return mat4x4<f32>(
+        vec4<f32>(r0.x, r1.x, r2.x, 0.0),
+        vec4<f32>(r0.y, r1.y, r2.y, 0.0),
+        vec4<f32>(r0.z, r1.z, r2.z, 0.0),
+        vec4<f32>(r0.w, r1.w, r2.w, 1.0),
+    );
+}
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let v = id.x;
+    if (v >= params.count) {
+        return;
+    }
+    let s = v * 6u;
+    let o = v * 12u;
+    let bones = vec4<u32>(skin[s] & 0xFFFFu, skin[s] >> 16u, skin[s + 1u] & 0xFFFFu, skin[s + 1u] >> 16u);
+    let weights = vec4<f32>(
+        bitcast<f32>(skin[s + 2u]),
+        bitcast<f32>(skin[s + 3u]),
+        bitcast<f32>(skin[s + 4u]),
+        bitcast<f32>(skin[s + 5u]),
+    );
+    var m = mat4x4<f32>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
+    var total = 0.0;
+    for (var i = 0; i < 4; i++) {
+        if (weights[i] > 0.0) {
+            m += joint_matrix(params.base + bones[i]) * weights[i];
+            total += weights[i];
+        }
+    }
+    let p = vec3<f32>(src[o], src[o + 1u], src[o + 2u]);
+    let n = vec3<f32>(src[o + 3u], src[o + 4u], src[o + 5u]);
+    var sp = p;
+    var sn = n;
+    if (total > 0.0) {
+        sp = (m * vec4<f32>(p, 1.0)).xyz;
+        sn = normalize((m * vec4<f32>(n, 0.0)).xyz);
+    }
+    dst[o] = sp.x;
+    dst[o + 1u] = sp.y;
+    dst[o + 2u] = sp.z;
+    dst[o + 3u] = sn.x;
+    dst[o + 4u] = sn.y;
+    dst[o + 5u] = sn.z;
+    for (var k = 6u; k < 12u; k++) {
+        dst[o + k] = src[o + k];
+    }
+}
+"#;
+
 
 const SHADOW_RANGE: f32 = 22.0;
 const SHADOW_FOCUS_MAX: f32 = 40.0;
@@ -430,6 +518,7 @@ struct OutputTargets {
 
 struct ProgramStages {
     vs: wgpu::ShaderModule,
+    vs_skinned: Option<wgpu::ShaderModule>,
     fs: wgpu::ShaderModule,
     mask_fs: wgpu::ShaderModule,
     layout: wgpu::PipelineLayout,
@@ -440,7 +529,14 @@ struct ShaderProgram {
     pipelines: Vec<wgpu::RenderPipeline>,
     additive: Vec<wgpu::RenderPipeline>,
     mask: Vec<wgpu::RenderPipeline>,
+    skinned: Option<SkinnedPipelines>,
     has_params: bool,
+}
+
+struct SkinnedPipelines {
+    pipelines: Vec<wgpu::RenderPipeline>,
+    additive: Vec<wgpu::RenderPipeline>,
+    mask: Vec<wgpu::RenderPipeline>,
 }
 
 const MASK_FRAGMENT_WGSL: &str = r#"
@@ -468,12 +564,24 @@ impl ShaderProgram {
         face: usize,
         depth_write: bool,
         blend: usize,
+        skinned: bool,
     ) -> &wgpu::RenderPipeline {
+        let (pipelines, additive) = match (&self.skinned, skinned) {
+            (Some(s), true) => (&s.pipelines, &s.additive),
+            _ => (&self.pipelines, &self.additive),
+        };
         if blend == crate::render::d3::Blend::Additive.index() {
-            return &self.additive[layer * FACE_MODES + face];
+            return &additive[layer * FACE_MODES + face];
         }
         let write = depth_write as usize;
-        &self.pipelines[(write * DEPTH_LAYERS + layer) * FACE_MODES + face]
+        &pipelines[(write * DEPTH_LAYERS + layer) * FACE_MODES + face]
+    }
+
+    fn mask(&self, layer: usize, skinned: bool) -> &wgpu::RenderPipeline {
+        match (&self.skinned, skinned) {
+            (Some(s), true) => &s.mask[layer],
+            _ => &self.mask[layer],
+        }
     }
 }
 
@@ -508,9 +616,13 @@ const SKIN_ATTRS: [wgpu::VertexAttribute; 2] =
 
 const JOINT_BUFFER_BYTES: u64 = (view::JOINT_ROWS * 16) as u64;
 
+const VIRTUAL_MESH: usize = 1 << 30;
+const SKIN_PARAM_STRIDE: u64 = 256;
+const MAX_SKIN_JOBS: usize = 64;
+
 struct MeshBuf {
     vertices: wgpu::Buffer,
-    skin: wgpu::Buffer,
+    skin: Option<wgpu::Buffer>,
     indices: wgpu::Buffer,
     count: u32,
     verts: usize,
@@ -521,25 +633,26 @@ fn mesh_buf(
     verts: &[view::Vertex],
     indices: &[u32],
     skin: Option<&[view::SkinVertex]>,
+    compute: bool,
 ) -> MeshBuf {
-    let unskinned;
-    let skin = match skin {
-        Some(s) if s.len() == verts.len() => s,
-        _ => {
-            unskinned = vec![view::SkinVertex::default(); verts.len().max(1)];
-            &unskinned[..]
-        }
+    let skin = skin.filter(|s| s.len() == verts.len() && !s.is_empty());
+    let storage = if skin.is_some() && compute {
+        wgpu::BufferUsages::STORAGE
+    } else {
+        wgpu::BufferUsages::empty()
     };
     MeshBuf {
-        skin: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("mesh-skin"),
-            contents: bytemuck::cast_slice(skin),
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        skin: skin.map(|s| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("mesh-skin"),
+                contents: bytemuck::cast_slice(s),
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | storage,
+            })
         }),
         vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("mesh-verts"),
             contents: bytemuck::cast_slice(verts),
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | storage,
         }),
         indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("mesh-indices"),
@@ -549,6 +662,91 @@ fn mesh_buf(
         count: indices.len() as u32,
         verts: verts.len(),
     }
+}
+
+struct SkinOut {
+    source: usize,
+    verts: usize,
+    buffer: wgpu::Buffer,
+}
+
+struct SkinCompute {
+    pipeline: wgpu::ComputePipeline,
+    bgl: wgpu::BindGroupLayout,
+    params: wgpu::Buffer,
+    outs: Vec<SkinOut>,
+}
+
+fn skin_compute(device: &wgpu::Device) -> Option<SkinCompute> {
+    let limits = device.limits();
+    if limits.max_storage_buffers_per_shader_stage < 3
+        || limits.max_compute_invocations_per_workgroup < 64
+    {
+        return None;
+    }
+    let storage = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    let uniform = |binding: u32, dynamic: bool| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: dynamic,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("skin-compute-bgl"),
+        entries: &[
+            storage(0, true),
+            storage(1, true),
+            storage(2, false),
+            uniform(3, false),
+            uniform(4, true),
+        ],
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("skin-compute-layout"),
+        bind_group_layouts: &[Some(&bgl)],
+        immediate_size: 0,
+    });
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("skin-compute"),
+        source: wgpu::ShaderSource::Wgsl(SKIN_COMPUTE_WGSL.into()),
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("skin-compute"),
+        layout: Some(&layout),
+        module: &module,
+        entry_point: Some("main"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let params = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("skin-params"),
+        size: SKIN_PARAM_STRIDE * MAX_SKIN_JOBS as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    Some(SkinCompute {
+        pipeline,
+        bgl,
+        params,
+        outs: Vec::new(),
+    })
+}
+
+struct SkinJob {
+    out: usize,
 }
 
 fn make_depth(device: &wgpu::Device, size: (u32, u32)) -> wgpu::TextureView {
@@ -957,6 +1155,11 @@ pub struct Gfx {
     shadow_enabled: bool,
     shadow_buffer: wgpu::Buffer,
     shadow_pipeline: wgpu::RenderPipeline,
+    shadow_skinned: Option<wgpu::RenderPipeline>,
+    skin: Option<SkinCompute>,
+    skin_jobs: Vec<SkinJob>,
+    skin_map: FastMap<(usize, u32), usize>,
+    joint_shadow: Vec<[f32; 4]>,
     shadow_pass_bg: wgpu::BindGroup,
     shadow_depth_view: wgpu::TextureView,
     shadow_color_view: wgpu::TextureView,
@@ -1030,7 +1233,7 @@ fn group_items(
     let mut groups: FastMap<DrawKey, Vec<Instance>> = FastMap::default();
     for item in items {
         let mesh = item.mesh.index();
-        if mesh >= meshes {
+        if mesh >= meshes && mesh < VIRTUAL_MESH {
             continue;
         }
         let prog = (item.shader.0 as usize).min(nprog.saturating_sub(1));
@@ -1689,10 +1892,11 @@ impl Gfx {
         ];
         let programs: Vec<ShaderProgram> = Vec::new();
 
-        let shadow_pipeline = {
+        let skin = skin_compute(device);
+        let make_shadow = |source: &str, skinned: bool| {
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("shadow-shader"),
-                source: wgpu::ShaderSource::Wgsl(SHADOW_WGSL.into()),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
             });
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("shadow-layout"),
@@ -1722,7 +1926,7 @@ impl Gfx {
                             step_mode: wgpu::VertexStepMode::Vertex,
                             attributes: &SKIN_ATTRS,
                         },
-                    ],
+                    ][..if skinned { 3 } else { 2 }],
                 },
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: Some(wgpu::DepthStencilState {
@@ -1747,13 +1951,19 @@ impl Gfx {
                 cache: None,
             })
         };
+        let shadow_pipeline = make_shadow(SHADOW_WGSL, false);
+        let shadow_skinned = skin
+            .is_none()
+            .then(|| make_shadow(SHADOW_SKINNED_WGSL, true));
 
-        let make_mesh = |verts: &[view::Vertex], indices: &[u32]| mesh_buf(device, verts, indices, None);
-
+        let compute = skin.is_some();
         let meshes: Vec<MeshBuf> = registry
             .data()
             .iter()
-            .map(|(verts, indices)| make_mesh(verts, indices))
+            .enumerate()
+            .map(|(i, (verts, indices))| {
+                mesh_buf(device, verts, indices, registry.skin_data(i), compute)
+            })
             .collect();
 
         let vram_bytes: u64 = registry
@@ -2030,6 +2240,11 @@ impl Gfx {
             shadow_enabled,
             shadow_buffer,
             shadow_pipeline,
+            shadow_skinned,
+            skin,
+            skin_jobs: Vec::new(),
+            skin_map: FastMap::default(),
+            joint_shadow: Vec::new(),
             shadow_pass_bg,
             shadow_depth_view,
             shadow_color_view,
@@ -2098,6 +2313,12 @@ impl Gfx {
             glsl_module(&self.gpu.device, "scene-shader", src, stage)
         };
         let vs = glsl(vertex_src, wgpu::naga::ShaderStage::Vertex);
+        let vs_skinned = self.skin.is_none().then(|| {
+            glsl(
+                &vertex_src.replacen("#version 450\n", "#version 450\n#define SKINNED 1\n", 1),
+                wgpu::naga::ShaderStage::Vertex,
+            )
+        });
         let fs = glsl(fragment_src, wgpu::naga::ShaderStage::Fragment);
 
         let layouts: Vec<&wgpu::BindGroupLayout> =
@@ -2121,6 +2342,7 @@ impl Gfx {
             });
         let stages = ProgramStages {
             vs,
+            vs_skinned,
             fs,
             mask_fs,
             layout,
@@ -2129,17 +2351,57 @@ impl Gfx {
     }
 
     fn build_pipelines(&self, stages: ProgramStages, has_params: bool) -> ShaderProgram {
+        let base = self.pipeline_set(&stages, &stages.vs, false);
+        let skinned = stages
+            .vs_skinned
+            .as_ref()
+            .map(|vs| self.pipeline_set(&stages, vs, true));
+        ShaderProgram {
+            pipelines: base.pipelines,
+            additive: base.additive,
+            mask: base.mask,
+            skinned,
+            stages,
+            has_params,
+        }
+    }
+
+    fn pipeline_set(
+        &self,
+        stages: &ProgramStages,
+        vs: &wgpu::ShaderModule,
+        skinned: bool,
+    ) -> SkinnedPipelines {
         let ProgramStages {
-            vs,
             fs,
             mask_fs,
             layout,
-        } = &stages;
+            ..
+        } = stages;
         let rows = self.scene_size.1;
         let mesh_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 8 => Float32x4, 9 => Float32x2];
         let inst_attrs = wgpu::vertex_attr_array![
             2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Uint32, 10 => Float32x2, 11 => Float32x4, 12 => Float32x3, 13 => Uint32
         ];
+        let mut buffers = vec![
+            wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<view::Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &mesh_attrs,
+            },
+            wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Instance>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &inst_attrs,
+            },
+        ];
+        if skinned {
+            buffers.push(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<view::SkinVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &SKIN_ATTRS,
+            });
+        }
         let make = |cull: Option<wgpu::Face>, depth_write: bool, layer: usize, additive: bool| {
             let add = wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::SrcAlpha,
@@ -2170,23 +2432,7 @@ impl Gfx {
                         module: vs,
                         entry_point: Some("main"),
                         compilation_options: Default::default(),
-                        buffers: &[
-                            wgpu::VertexBufferLayout {
-                                array_stride: std::mem::size_of::<view::Vertex>() as u64,
-                                step_mode: wgpu::VertexStepMode::Vertex,
-                                attributes: &mesh_attrs,
-                            },
-                            wgpu::VertexBufferLayout {
-                                array_stride: std::mem::size_of::<Instance>() as u64,
-                                step_mode: wgpu::VertexStepMode::Instance,
-                                attributes: &inst_attrs,
-                            },
-                            wgpu::VertexBufferLayout {
-                                array_stride: std::mem::size_of::<view::SkinVertex>() as u64,
-                                step_mode: wgpu::VertexStepMode::Vertex,
-                                attributes: &SKIN_ATTRS,
-                            },
-                        ],
+                        buffers: &buffers,
                     },
                     primitive: wgpu::PrimitiveState {
                         cull_mode: cull,
@@ -2255,23 +2501,7 @@ impl Gfx {
                             module: vs,
                             entry_point: Some("main"),
                             compilation_options: Default::default(),
-                            buffers: &[
-                                wgpu::VertexBufferLayout {
-                                    array_stride: std::mem::size_of::<view::Vertex>() as u64,
-                                    step_mode: wgpu::VertexStepMode::Vertex,
-                                    attributes: &mesh_attrs,
-                                },
-                                wgpu::VertexBufferLayout {
-                                    array_stride: std::mem::size_of::<Instance>() as u64,
-                                    step_mode: wgpu::VertexStepMode::Instance,
-                                    attributes: &inst_attrs,
-                                },
-                                wgpu::VertexBufferLayout {
-                                    array_stride: std::mem::size_of::<view::SkinVertex>() as u64,
-                                    step_mode: wgpu::VertexStepMode::Vertex,
-                                    attributes: &SKIN_ATTRS,
-                                },
-                            ],
+                            buffers: &buffers,
                         },
                         primitive: wgpu::PrimitiveState::default(),
                         depth_stencil: Some(wgpu::DepthStencilState {
@@ -2300,12 +2530,10 @@ impl Gfx {
                     })
             })
             .collect();
-        ShaderProgram {
-            stages,
+        SkinnedPipelines {
             pipelines,
             additive,
             mask,
-            has_params,
         }
     }
 
@@ -2336,6 +2564,7 @@ impl Gfx {
 
     pub fn sync_meshes(&mut self, registry: &mut view::MeshRegistry) {
         self.sync_textures(registry);
+        let compute = self.skin.is_some();
         for i in registry.take_dirty() {
             let Some((verts, indices)) = registry.data().get(i) else {
                 continue;
@@ -2343,22 +2572,24 @@ impl Gfx {
             let device = &self.gpu.device;
             if i >= self.meshes.len() {
                 while self.meshes.len() < i {
-                    self.meshes.push(mesh_buf(device, &[], &[], None));
+                    self.meshes.push(mesh_buf(device, &[], &[], None, false));
                 }
-                self.meshes.push(mesh_buf(device, verts, indices, registry.skin_data(i)));
+                self.meshes.push(mesh_buf(device, verts, indices, registry.skin_data(i), compute));
             } else if self.meshes[i].verts == verts.len() {
                 self.gpu.queue.write_buffer(
                     &self.meshes[i].vertices,
                     0,
                     bytemuck::cast_slice(verts),
                 );
-                if let Some(skin) = registry.skin_data(i).filter(|s| s.len() == verts.len()) {
+                if let (Some(buf), Some(skin)) = (&self.meshes[i].skin, registry.skin_data(i))
+                    && skin.len() == verts.len()
+                {
                     self.gpu
                         .queue
-                        .write_buffer(&self.meshes[i].skin, 0, bytemuck::cast_slice(skin));
+                        .write_buffer(buf, 0, bytemuck::cast_slice(skin));
                 }
             } else {
-                self.meshes[i] = mesh_buf(device, verts, indices, registry.skin_data(i));
+                self.meshes[i] = mesh_buf(device, verts, indices, registry.skin_data(i), compute);
             }
             while self.mesh_textures.len() < self.meshes.len() {
                 self.mesh_textures.push(self.plain_texture.clone());
@@ -2504,6 +2735,189 @@ impl Gfx {
         }
     }
 
+    fn geometry(&self, mesh: usize) -> (&wgpu::Buffer, &MeshBuf) {
+        match self.skin.as_ref().filter(|_| mesh >= VIRTUAL_MESH) {
+            Some(skin) => {
+                let out = &skin.outs[mesh - VIRTUAL_MESH];
+                (&out.buffer, &self.meshes[out.source])
+            }
+            None => {
+                let m = &self.meshes[mesh];
+                (&m.vertices, m)
+            }
+        }
+    }
+
+    fn source_mesh(&self, mesh: usize) -> usize {
+        match self.skin.as_ref().filter(|_| mesh >= VIRTUAL_MESH) {
+            Some(skin) => skin.outs[mesh - VIRTUAL_MESH].source,
+            None => mesh,
+        }
+    }
+
+    fn vertex_skin(&self, mesh: usize) -> Option<&wgpu::Buffer> {
+        if self.skin.is_some() || mesh >= VIRTUAL_MESH {
+            return None;
+        }
+        self.meshes.get(mesh).and_then(|m| m.skin.as_ref())
+    }
+
+    fn remap_skinned<'a>(&self, items: &'a [view::RenderItem]) -> std::borrow::Cow<'a, [view::RenderItem]> {
+        if self.skin_map.is_empty() {
+            return std::borrow::Cow::Borrowed(items);
+        }
+        std::borrow::Cow::Owned(
+            items
+                .iter()
+                .map(|item| {
+                    let key = (item.mesh.index(), item.cell >> 16);
+                    match self.skin_map.get(&key) {
+                        Some(&k) => view::RenderItem {
+                            mesh: crate::render::d3::Mesh((VIRTUAL_MESH + k) as u32),
+                            cell: item.cell & 0xFFFF,
+                            ..*item
+                        },
+                        None => *item,
+                    }
+                })
+                .collect(),
+        )
+    }
+
+    fn upload_joints(&mut self, rows: &[[f32; 4]]) {
+        let rows = &rows[..rows.len().min(view::JOINT_ROWS)];
+        let shadow = &mut self.joint_shadow;
+        if shadow.len() < rows.len() {
+            shadow.resize(rows.len(), [f32::NAN; 4]);
+        }
+        let mut start = None;
+        for i in 0..=rows.len() {
+            let changed = i < rows.len() && rows[i] != shadow[i];
+            match (changed, start) {
+                (true, None) => start = Some(i),
+                (false, Some(from)) => {
+                    self.gpu.queue.write_buffer(
+                        &self.joint_buffer,
+                        (from * 16) as u64,
+                        bytemuck::cast_slice(&rows[from..i]),
+                    );
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+        shadow[..rows.len()].copy_from_slice(rows);
+    }
+
+    fn plan_skinning(&mut self, scene: &Scene) {
+        self.skin_map.clear();
+        self.skin_jobs.clear();
+        let Some(skin) = self.skin.as_mut() else {
+            return;
+        };
+        let device = &self.gpu.device;
+        let lists = std::iter::once(&scene.items)
+            .chain(std::iter::once(&scene.outlines))
+            .chain(scene.mirrors.iter().map(|m| &m.items));
+        let mut params = Vec::new();
+        for item in lists.flatten() {
+            let tag = item.cell >> 16;
+            let mesh = item.mesh.index();
+            if tag == 0 || self.skin_map.contains_key(&(mesh, tag)) {
+                continue;
+            }
+            let Some(source) = self.meshes.get(mesh).filter(|m| m.skin.is_some()) else {
+                continue;
+            };
+            let k = self.skin_jobs.len();
+            if k >= MAX_SKIN_JOBS {
+                break;
+            }
+            let bytes = (source.verts * std::mem::size_of::<view::Vertex>()) as u64;
+            let stale = skin
+                .outs
+                .get(k)
+                .is_none_or(|o| o.source != mesh || o.verts != source.verts);
+            if stale {
+                let out = SkinOut {
+                    source: mesh,
+                    verts: source.verts,
+                    buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("skinned-verts"),
+                        size: bytes.max(48),
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
+                        mapped_at_creation: false,
+                    }),
+                };
+                if k < skin.outs.len() {
+                    skin.outs[k] = out;
+                } else {
+                    skin.outs.push(out);
+                }
+            }
+            self.skin_map.insert((mesh, tag), k);
+            self.skin_jobs.push(SkinJob { out: k });
+            params.resize((k + 1) * SKIN_PARAM_STRIDE as usize / 4, 0u32);
+            params[k * SKIN_PARAM_STRIDE as usize / 4] = tag - 1;
+            params[k * SKIN_PARAM_STRIDE as usize / 4 + 1] = source.verts as u32;
+        }
+        if !params.is_empty() {
+            self.gpu
+                .queue
+                .write_buffer(&skin.params, 0, bytemuck::cast_slice(&params));
+        }
+    }
+
+    fn dispatch_skinning(&self, encoder: &mut wgpu::CommandEncoder) {
+        let Some(skin) = self.skin.as_ref().filter(|_| !self.skin_jobs.is_empty()) else {
+            return;
+        };
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("skinning"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&skin.pipeline);
+        for job in &self.skin_jobs {
+            let out = &skin.outs[job.out];
+            let source = &self.meshes[out.source];
+            let Some(weights) = &source.skin else {
+                continue;
+            };
+            let bg = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("skinning-bg"),
+                layout: &skin.bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: source.vertices.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: weights.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: out.buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: self.joint_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &skin.params,
+                            offset: 0,
+                            size: std::num::NonZeroU64::new(16),
+                        }),
+                    },
+                ],
+            });
+            pass.set_bind_group(0, &bg, &[job.out as u32 * SKIN_PARAM_STRIDE as u32]);
+            pass.dispatch_workgroups((out.verts as u32).div_ceil(64), 1, 1);
+        }
+    }
+
     fn prepare_draws(
         &mut self,
         items: &[view::RenderItem],
@@ -2516,7 +2930,11 @@ impl Gfx {
             .collect();
 
         let keys = &self.mesh_texture_keys;
-        let ordered = order_groups(groups, |mesh| keys.get(mesh).copied().unwrap_or(NO_TEXTURE));
+        let ordered = order_groups(groups, |mesh| {
+            keys.get(self.source_mesh(mesh))
+                .copied()
+                .unwrap_or(NO_TEXTURE)
+        });
         let (packed, ranges) = pack_instances(ordered.iter().map(|(_, insts)| insts.as_slice()));
         let (buffer, base) = self.upload_instances(&packed);
         let scene_draws: Vec<SceneDraw> = ordered
@@ -2539,7 +2957,7 @@ impl Gfx {
                         shown,
                         tex: self
                             .mesh_texture_keys
-                            .get(mesh)
+                            .get(self.source_mesh(mesh))
                             .copied()
                             .unwrap_or(NO_TEXTURE),
                         buffer: buffer.clone(),
@@ -2683,8 +3101,15 @@ impl Gfx {
                 continue;
             }
             let program = &self.programs[draw.prog];
-            let mesh = &self.meshes[draw.mesh];
-            let pipe = program.pipeline(draw.layer, draw.face, draw.occlude != 0, draw.blend);
+            let (vertices, mesh) = self.geometry(draw.mesh);
+            let skin = self.vertex_skin(draw.mesh);
+            let pipe = program.pipeline(
+                draw.layer,
+                draw.face,
+                draw.occlude != 0,
+                draw.blend,
+                skin.is_some(),
+            );
             if pipeline.change(pipe) {
                 pass.set_pipeline(pipe);
             }
@@ -2696,14 +3121,16 @@ impl Gfx {
             if material.change(params) {
                 pass.set_bind_group(1, params, &[]);
             }
-            if let Some(tex_bg) = self.mesh_textures.get(draw.mesh)
+            if let Some(tex_bg) = self.mesh_textures.get(self.source_mesh(draw.mesh))
                 && texture.change(draw.tex)
             {
                 pass.set_bind_group(2, tex_bg, &[]);
             }
             if geometry.change(draw.mesh) {
-                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                pass.set_vertex_buffer(2, mesh.skin.slice(..));
+                pass.set_vertex_buffer(0, vertices.slice(..));
+                if let Some(skin) = skin {
+                    pass.set_vertex_buffer(2, skin.slice(..));
+                }
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
             }
             pass.set_vertex_buffer(1, instance_slice(&draw.buffer, draw.offset, draw.count));
@@ -2972,6 +3399,8 @@ impl Gfx {
     ) {
         self.instance_cursor = 0;
         self.param_cursor = 0;
+        self.upload_joints(&scene.joints);
+        self.plan_skinning(scene);
         // camera (from the MainCam entity)
         let aspect = self.gpu.config.width as f32 / self.gpu.config.height.max(1) as f32;
         let cam = &scene.camera;
@@ -3041,7 +3470,8 @@ impl Gfx {
                     0,
                     bytemuck::bytes_of(&mirrored),
                 );
-                self.prepare_draws(&m.items)
+                let items = self.remap_skinned(&m.items).into_owned();
+                self.prepare_draws(&items)
             })
             .collect();
 
@@ -3069,15 +3499,8 @@ impl Gfx {
             .write_buffer(&self.shadow_buffer, 0, bytemuck::cast_slice(&light_vp));
 
         self.write_cell_params(&scene.cell_params);
-        if !scene.joints.is_empty() {
-            let rows = scene.joints.len().min(view::JOINT_ROWS);
-            self.gpu.queue.write_buffer(
-                &self.joint_buffer,
-                0,
-                bytemuck::cast_slice(&scene.joints[..rows]),
-            );
-        }
-        let (param_bgs, scene_draws) = self.prepare_draws(&scene.items);
+        let items = self.remap_skinned(&scene.items).into_owned();
+        let (param_bgs, scene_draws) = self.prepare_draws(&items);
 
         self.last_stats = view::RenderStats {
             draw_calls: scene_draws.iter().filter(|d| d.shown).count() as u32,
@@ -3089,7 +3512,7 @@ impl Gfx {
             triangles: scene_draws
                 .iter()
                 .filter(|d| d.shown)
-                .map(|d| self.meshes[d.mesh].count / 3 * d.count)
+                .map(|d| self.geometry(d.mesh).1.count / 3 * d.count)
                 .sum(),
             vram_bytes: self.vram_bytes,
         };
@@ -3099,9 +3522,10 @@ impl Gfx {
             (usize, usize, usize, [u32; MATERIAL_FLOATS]),
             Vec<Instance>,
         > = FastMap::default();
-        for item in &scene.outlines {
+        let outlines = self.remap_skinned(&scene.outlines).into_owned();
+        for item in &outlines {
             let idx = item.mesh.index();
-            if idx >= self.meshes.len() || nprog == 0 {
+            if (idx >= self.meshes.len() && idx < VIRTUAL_MESH) || nprog == 0 {
                 continue;
             }
             let prog = (item.shader.0 as usize).min(nprog - 1);
@@ -3190,6 +3614,8 @@ impl Gfx {
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
 
+        self.dispatch_skinning(&mut encoder);
+
         // shadow pass: render scene depth from the sun's point of view
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -3227,11 +3653,22 @@ impl Gfx {
                     scene_draws.iter().filter(|d| d.cast != 0).collect();
                 casters.sort_by_key(|d| d.mesh);
                 let mut geometry = Bound::new();
+                let mut shadow_pipe = Bound::new();
                 for draw in casters {
-                    let mesh = &self.meshes[draw.mesh];
+                    let (vertices, mesh) = self.geometry(draw.mesh);
+                    let skin = self.vertex_skin(draw.mesh);
+                    let pipe = match (skin, &self.shadow_skinned) {
+                        (Some(_), Some(p)) => p,
+                        _ => &self.shadow_pipeline,
+                    };
+                    if shadow_pipe.change(pipe) {
+                        pass.set_pipeline(pipe);
+                    }
                     if geometry.change(draw.mesh) {
-                        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                        pass.set_vertex_buffer(2, mesh.skin.slice(..));
+                        pass.set_vertex_buffer(0, vertices.slice(..));
+                        if let Some(skin) = skin {
+                            pass.set_vertex_buffer(2, skin.slice(..));
+                        }
                         pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                     }
                     pass.set_vertex_buffer(
@@ -3394,8 +3831,9 @@ impl Gfx {
                 });
                 pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 for (prog, mesh_idx, layer, params, offset, count) in &outline_draws {
-                    let mesh = &self.meshes[*mesh_idx];
-                    pass.set_pipeline(&self.programs[*prog].mask[*layer]);
+                    let (vertices, mesh) = self.geometry(*mesh_idx);
+                    let skin = self.vertex_skin(*mesh_idx);
+                    pass.set_pipeline(self.programs[*prog].mask(*layer, skin.is_some()));
                     if self.programs[*prog].has_params {
                         pass.set_bind_group(1, params, &[]);
                     } else {
@@ -3404,13 +3842,15 @@ impl Gfx {
                     pass.set_bind_group(
                         2,
                         self.mesh_textures
-                            .get(*mesh_idx)
+                            .get(self.source_mesh(*mesh_idx))
                             .unwrap_or(&self.plain_texture),
                         &[],
                     );
-                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                    pass.set_vertex_buffer(0, vertices.slice(..));
                     pass.set_vertex_buffer(1, instance_slice(&outline_buffer, *offset, *count));
-                    pass.set_vertex_buffer(2, mesh.skin.slice(..));
+                    if let Some(skin) = skin {
+                        pass.set_vertex_buffer(2, skin.slice(..));
+                    }
                     pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..mesh.count, 0, 0..*count);
                 }
@@ -3590,7 +4030,8 @@ impl Gfx {
 
         if let Some(ex) = examine {
             self.write_camera_light(ex);
-            let (ex_param_bgs, ex_draws) = self.prepare_draws(&ex.items);
+            let ex_items = self.remap_skinned(&ex.items).into_owned();
+            let (ex_param_bgs, ex_draws) = self.prepare_draws(&ex_items);
             let mut enc = self
                 .gpu
                 .device
@@ -3756,14 +4197,16 @@ mod tests {
     }
 
     #[test]
-    fn shadow_shader_with_skinning_validates() {
-        let module = wgpu::naga::front::wgsl::parse_str(SHADOW_WGSL).expect("parse");
-        wgpu::naga::valid::Validator::new(
-            wgpu::naga::valid::ValidationFlags::all(),
-            wgpu::naga::valid::Capabilities::empty(),
-        )
-        .validate(&module)
-        .expect("validate");
+    fn skinning_wgsl_shaders_validate() {
+        for src in [SHADOW_WGSL, SHADOW_SKINNED_WGSL, SKIN_COMPUTE_WGSL] {
+            let module = wgpu::naga::front::wgsl::parse_str(src).expect("parse");
+            wgpu::naga::valid::Validator::new(
+                wgpu::naga::valid::ValidationFlags::all(),
+                wgpu::naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .expect("validate");
+        }
     }
 
     #[test]

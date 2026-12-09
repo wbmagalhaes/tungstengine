@@ -54,6 +54,8 @@ pub struct Animator {
     prev_time: f32,
     fade: f32,
     deltas: Vec<Mat4>,
+    cursors: Vec<[usize; 3]>,
+    prev_cursors: Vec<[usize; 3]>,
 }
 
 impl Animator {
@@ -71,6 +73,8 @@ impl Animator {
             prev_time: 0.0,
             fade: 1.0,
             deltas: vec![Mat4::IDENTITY; count],
+            cursors: vec![[0; 3]; count],
+            prev_cursors: vec![[0; 3]; count],
         }
     }
 
@@ -102,6 +106,8 @@ impl Animator {
         {
             self.prev = Some(self.clip);
             self.prev_time = self.time;
+            std::mem::swap(&mut self.cursors, &mut self.prev_cursors);
+            self.cursors.fill([0; 3]);
             self.fade = 0.0;
             self.clip = i;
             self.time = 0.0;
@@ -158,9 +164,11 @@ impl Animator {
         self.deltas.resize(joints.len(), Mat4::IDENTITY);
         for (i, joint) in joints.iter().enumerate() {
             let anim = clip.and_then(|c| c.joints.get(i)).unwrap_or(&still);
-            let (mut tr, mut ro, mut sc) = sample_trs(anim, joint.bind_local, t);
+            let (mut tr, mut ro, mut sc) =
+                sample_trs(anim, joint.bind_local, t, &mut self.cursors[i]);
             if let (Some(p), Some(pt)) = (prev, prev_t) {
-                let (ptr, pro, psc) = sample_trs(&p.joints[i], joint.bind_local, pt);
+                let (ptr, pro, psc) =
+                    sample_trs(&p.joints[i], joint.bind_local, pt, &mut self.prev_cursors[i]);
                 tr = ptr.lerp(tr, fade);
                 ro = pro.slerp(ro, fade);
                 sc = psc.lerp(sc, fade);
@@ -189,10 +197,10 @@ fn loop_time(time: f32, duration: f32, looping: bool) -> f32 {
     }
 }
 
-fn sample_trs(anim: &JointAnim, bind: Mat4, t: f32) -> (Vec3, Quat, Vec3) {
-    let trans = sample_vec(&anim.trans, t);
-    let rot = sample_quat(&anim.rot, t);
-    let scale = sample_vec(&anim.scale, t);
+fn sample_trs(anim: &JointAnim, bind: Mat4, t: f32, cursor: &mut [usize; 3]) -> (Vec3, Quat, Vec3) {
+    let trans = sample_vec(&anim.trans, t, &mut cursor[0]);
+    let rot = sample_quat(&anim.rot, t, &mut cursor[1]);
+    let scale = sample_vec(&anim.scale, t, &mut cursor[2]);
     if let (Some(tr), Some(ro), Some(sc)) = (trans, rot, scale) {
         return (tr, ro, sc);
     }
@@ -205,34 +213,40 @@ fn decompose(m: Mat4) -> (Vec3, Quat, Vec3) {
     (t, r, s)
 }
 
-fn frame(times: &[(f32, impl Copy)], t: f32) -> Option<(usize, usize, f32)> {
+fn frame(times: &[(f32, impl Copy)], t: f32, cursor: &mut usize) -> Option<(usize, usize, f32)> {
     if times.is_empty() {
         return None;
     }
     if t <= times[0].0 {
+        *cursor = 0;
         return Some((0, 0, 0.0));
     }
     let last = times.len() - 1;
     if t >= times[last].0 {
+        *cursor = last;
         return Some((last, last, 0.0));
     }
-    let mut i = 0;
+    let mut i = (*cursor).min(last - 1);
+    if times[i].0 >= t {
+        i = 0;
+    }
     while i + 1 < times.len() && times[i + 1].0 < t {
         i += 1;
     }
+    *cursor = i;
     let (t0, _) = times[i];
     let (t1, _) = times[i + 1];
     let span = (t1 - t0).max(1e-6);
     Some((i, i + 1, (t - t0) / span))
 }
 
-fn sample_vec(keys: &[(f32, Vec3)], t: f32) -> Option<Vec3> {
-    let (a, b, f) = frame(keys, t)?;
+fn sample_vec(keys: &[(f32, Vec3)], t: f32, cursor: &mut usize) -> Option<Vec3> {
+    let (a, b, f) = frame(keys, t, cursor)?;
     Some(keys[a].1.lerp(keys[b].1, f))
 }
 
-fn sample_quat(keys: &[(f32, Quat)], t: f32) -> Option<Quat> {
-    let (a, b, f) = frame(keys, t)?;
+fn sample_quat(keys: &[(f32, Quat)], t: f32, cursor: &mut usize) -> Option<Quat> {
+    let (a, b, f) = frame(keys, t, cursor)?;
     Some(keys[a].1.slerp(keys[b].1, f))
 }
 
@@ -246,4 +260,20 @@ pub fn animator_update(world: &mut World) -> SysResult {
         a.advance(dt);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyframe_cursor_matches_a_fresh_search() {
+        let keys: Vec<(f32, Vec3)> = (0..12).map(|i| (i as f32 * 0.25, Vec3::splat(i as f32))).collect();
+        let mut cursor = 0;
+        for step in 0..200 {
+            let t = (step as f32 * 0.173).rem_euclid(3.2) - 0.1;
+            let mut fresh = 0;
+            assert_eq!(frame(&keys, t, &mut cursor), frame(&keys, t, &mut fresh), "t={t}");
+        }
+    }
 }

@@ -75,9 +75,6 @@ layout(location = 10) in vec2 in_mr;
 layout(location = 11) in vec4 in_uvt;
 layout(location = 12) in vec3 in_emissive;
 layout(location = 13) in uint in_cell;
-layout(location = 14) in uvec4 in_joints;
-layout(location = 15) in vec4 in_weights;
-layout(set = 0, binding = 8) uniform Joints { vec4 rows[1024]; } joints;
 layout(location = 0) out vec3 v_normal;
 layout(location = 1) out vec4 v_color;
 layout(location = 2) out vec3 v_world;
@@ -87,6 +84,10 @@ layout(location = 5) out vec2 v_mr;
 layout(location = 7) out vec3 v_emissive;
 layout(location = 8) flat out uint v_cell;
 vec4 cell_param(int i) { return cells.rows[int(in_cell & 0xFFFFu) * CELL_VEC4S + i]; }
+#ifdef SKINNED
+layout(location = 14) in uvec4 in_joints;
+layout(location = 15) in vec4 in_weights;
+layout(set = 0, binding = 8) uniform Joints { vec4 rows[1024]; } joints;
 mat4 joint_matrix(uint j) {
     vec4 r0 = joints.rows[j * 3u];
     vec4 r1 = joints.rows[j * 3u + 1u];
@@ -109,6 +110,9 @@ mat4 skin_matrix() {
     }
     return total > 0.0 ? m : mat4(1.0);
 }
+#else
+mat4 skin_matrix() { return mat4(1.0); }
+#endif
 vec4 sample_base(vec2 uv) { return vec4(1.0); }
 vec4 sample_detail(vec2 uv) { return vec4(1.0); }
 float shadow_factor(vec3 world, vec3 n, float ndl) { return 1.0; }
@@ -516,6 +520,17 @@ pub fn reflect_params(source: &str) -> Vec<ParamField> {
 mod tests {
     use super::*;
     use wgpu::naga;
+
+    #[test]
+    fn vertex_skinning_only_in_the_skinned_variant() {
+        let mut reg = ShaderRegistry::new();
+        let handle = reg.intern("plain", "vec4 frag(Surface s) { return s.color; }".to_string());
+        let vertex = reg.vertex_source(handle as usize).to_string();
+        compiles(&vertex, naga::ShaderStage::Vertex, "VERTEX");
+        let skinned = vertex.replacen("#version 450\n", "#version 450\n#define SKINNED 1\n", 1);
+        assert_ne!(skinned, vertex);
+        compiles(&skinned, naga::ShaderStage::Vertex, "VERTEX");
+    }
 
     fn compiles(src: &str, stage: naga::ShaderStage, define: &str) {
         let mut opts = naga::front::glsl::Options::from(stage);
