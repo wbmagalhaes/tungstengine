@@ -5,7 +5,7 @@ mod headless;
 pub use app::run_web;
 pub use app::{
     App, AppControl, FrameCost, FrameUi, SetupFn, WindowConfig, gather_scene, install_core, run,
-    tick,
+    tick, world_to_view,
 };
 pub use headless::Headless;
 

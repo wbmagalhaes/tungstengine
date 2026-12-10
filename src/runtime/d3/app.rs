@@ -94,6 +94,20 @@ fn main_camera(world: &World) -> Option<(Mat4, f32, f32, f32)> {
     Some((g.matrix(), c.fov, c.near, c.far))
 }
 
+pub fn world_to_view(world: &World, point: Vec3) -> Option<glam::Vec2> {
+    let (cam, fov, near, far) = main_camera(world)?;
+    let aspect = world
+        .resource::<crate::render::d3::ViewAspect>()
+        .map_or(16.0 / 9.0, |a| a.0);
+    let proj = glam::camera::rh::proj::directx::perspective(fov, aspect, near, far);
+    let clip = proj * cam.inverse() * point.extend(1.0);
+    if clip.w <= near {
+        return None;
+    }
+    let ndc = clip.truncate() / clip.w;
+    Some(glam::Vec2::new(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5))
+}
+
 fn for_each_slot(
     world: &World,
     e: Entity,
