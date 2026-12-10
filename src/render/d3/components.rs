@@ -267,7 +267,7 @@ impl Renderer {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct OutlineLook {
     pub pulse: f32,
     pub pulse_speed: f32,
@@ -277,6 +277,13 @@ pub struct OutlineLook {
     pub gap: f32,
     pub hard: bool,
     pub tear: f32,
+    pub opacity: f32,
+}
+
+impl Default for OutlineLook {
+    fn default() -> Self {
+        OutlineLook::PLAIN
+    }
 }
 
 impl OutlineLook {
@@ -289,6 +296,7 @@ impl OutlineLook {
         gap: 0.0,
         hard: false,
         tear: 0.0,
+        opacity: 1.0,
     };
 }
 

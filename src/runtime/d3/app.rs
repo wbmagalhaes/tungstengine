@@ -315,7 +315,7 @@ pub fn gather_scene(world: &World) -> Scene {
             continue;
         }
         let mut color = o.color.to_array();
-        color[3] *= (alpha * 16.0).round() / 16.0;
+        color[3] *= (alpha * 16.0).round() / 16.0 * o.look.opacity;
         let style = crate::render::d3::view::OutlineStyle {
             color,
             width: o.width,
