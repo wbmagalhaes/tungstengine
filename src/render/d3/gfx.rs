@@ -278,15 +278,18 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
         }
     }
     var tear = 0.0;
+    var band_px = 1.0;
     for (var i = 0; i < 8; i = i + 1) {
         tear = max(tear, o.looks[i].z);
+        band_px = max(band_px, o.looks[i].w);
     }
-    let band = floor(f32(px.y) / 5.0);
-    let roll = hash(vec2<f32>(band, floor(time * 9.0)));
-    let burst = hash(vec2<f32>(0.0, floor(time * 3.0)));
+    let band = floor(f32(px.y) / band_px);
+    let tick = floor(time * 14.0);
+    let roll = hash(vec2<f32>(band, tick));
+    let burst = hash(vec2<f32>(0.0, floor(time * 5.0)));
     var shift = 0.0;
-    if (burst > 0.55 && roll > 0.7) {
-        shift = (roll - 0.85) / 0.15 * tear;
+    if (burst > 0.35 && roll > 0.55) {
+        shift = (hash(vec2<f32>(band + 17.0, tick)) * 2.0 - 1.0) * tear;
     }
     let torn_px = px + vec2<i32>(i32(round(shift)), 0);
     var found = 0;
@@ -2169,7 +2172,7 @@ impl Gfx {
                 targets: &[Some(wgpu::ColorTargetState {
                     format: HDR_FORMAT,
                     blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
+                    write_mask: wgpu::ColorWrites::COLOR,
                 })],
             }),
             multiview_mask: None,
@@ -3797,6 +3800,7 @@ impl Gfx {
                 u[looks + i * 4] = l.ether;
                 u[looks + i * 4 + 1] = if l.hard { 1.0 } else { 0.0 };
                 u[looks + i * 4 + 2] = l.tear * scale;
+                u[looks + i * 4 + 3] = l.tear_band * scale;
                 let full = width + pulse;
                 let ring = if gap > 0.0 {
                     full + 0.5 + gap + (full * 0.5).max(1.0)

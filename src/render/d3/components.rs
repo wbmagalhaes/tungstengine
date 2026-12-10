@@ -277,6 +277,7 @@ pub struct OutlineLook {
     pub gap: f32,
     pub hard: bool,
     pub tear: f32,
+    pub tear_band: f32,
     pub opacity: f32,
 }
 
@@ -296,6 +297,7 @@ impl OutlineLook {
         gap: 0.0,
         hard: false,
         tear: 0.0,
+        tear_band: 0.0,
         opacity: 1.0,
     };
 }
@@ -305,6 +307,54 @@ pub struct Outline {
     pub color: Color,
     pub width: f32,
     pub look: OutlineLook,
+}
+
+impl Outline {
+    pub const fn new(color: Color, width: f32) -> Self {
+        Outline {
+            color,
+            width,
+            look: OutlineLook::PLAIN,
+        }
+    }
+
+    pub const fn pulse(mut self, size: f32, speed: f32) -> Self {
+        self.look.pulse = size;
+        self.look.pulse_speed = speed;
+        self
+    }
+
+    pub const fn fade(mut self, fade_in: f32, fade_out: f32) -> Self {
+        self.look.fade_in = fade_in;
+        self.look.fade_out = fade_out;
+        self
+    }
+
+    pub const fn ether(mut self, amount: f32) -> Self {
+        self.look.ether = amount;
+        self
+    }
+
+    pub const fn double(mut self, gap: f32) -> Self {
+        self.look.gap = gap;
+        self
+    }
+
+    pub const fn hard(mut self) -> Self {
+        self.look.hard = true;
+        self
+    }
+
+    pub const fn tear(mut self, strength: f32, band: f32) -> Self {
+        self.look.tear = strength;
+        self.look.tear_band = band;
+        self
+    }
+
+    pub const fn opacity(mut self, opacity: f32) -> Self {
+        self.look.opacity = opacity;
+        self
+    }
 }
 
 impl Default for Outline {
