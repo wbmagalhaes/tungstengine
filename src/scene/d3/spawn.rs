@@ -4,7 +4,7 @@ use crate::ecs::prelude::*;
 use crate::nav::WalkGrid;
 use crate::physics::Collider;
 use crate::render::d3::{
-    Camera, MainCam, Material, MeshRegistry, Outline, Renderer, ShaderRegistry,
+    Camera, MainCam, Material, MeshRegistry, Outline, RenderSlot, Renderer, ShaderRegistry, Tags,
 };
 use crate::scene::spawn::{SpawnRegistry, defaults_of, f32_value, vec3_value, with_fields};
 
@@ -119,11 +119,19 @@ fn spawn_renderer(world: &mut World, v: &toml::Value, e: Entity) {
     let Ok(r) = v.clone().try_into::<RendererDef>() else {
         return;
     };
-    let (mut slots, names) = world
+    let (mut slots, names, tags) = world
         .resource::<MeshRegistry>()
         .map(|reg| match r.materials.is_empty() {
-            true => (reg.resolve(&r.mesh), reg.slot_names(&r.mesh)),
-            false => (reg.resolve_parts(&r.mesh), reg.part_names(&r.mesh)),
+            true => (
+                reg.resolve(&r.mesh),
+                reg.slot_names(&r.mesh),
+                reg.slot_tags(&r.mesh),
+            ),
+            false => (
+                reg.resolve_parts(&r.mesh),
+                reg.part_names(&r.mesh),
+                reg.part_tags(&r.mesh),
+            ),
         })
         .unwrap_or_default();
     if world.resource::<ShaderRegistry>().is_err() {
@@ -136,15 +144,31 @@ fn spawn_renderer(world: &mut World, v: &toml::Value, e: Entity) {
     if let Ok(meshes) = world.resource_mut::<MeshRegistry>() {
         r.apply_textures(&slots, &names, meshes, &materials);
     }
-    world.insert(
-        e,
-        Renderer {
-            slots,
-            cast_shadows: r.cast_shadows.unwrap_or(true),
-            outline_occlude: r.outline_occlude.unwrap_or(true),
-            outline: r.outline.unwrap_or(true),
-        },
-    );
+    let renderer = |slots| Renderer {
+        slots,
+        cast_shadows: r.cast_shadows.unwrap_or(true),
+        outline_occlude: r.outline_occlude.unwrap_or(true),
+        outline: r.outline.unwrap_or(true),
+    };
+    let mut groups: Vec<(Vec<String>, Vec<RenderSlot>)> = Vec::new();
+    let mut plain = Vec::new();
+    for (i, slot) in slots.into_iter().enumerate() {
+        match tags.get(i).filter(|t| !t.is_empty()) {
+            None => plain.push(slot),
+            Some(t) => match groups.iter_mut().find(|(g, _)| g == t) {
+                Some((_, list)) => list.push(slot),
+                None => groups.push((t.clone(), vec![slot])),
+            },
+        }
+    }
+    world.insert(e, renderer(plain));
+    for (t, list) in groups {
+        let child = world.spawn();
+        world.insert(child, Transform::default());
+        world.insert(child, renderer(list));
+        world.insert(child, Tags(t));
+        crate::ecs::set_parent(world, child, e);
+    }
     if let Some(skeleton) = world
         .resource::<MeshRegistry>()
         .ok()

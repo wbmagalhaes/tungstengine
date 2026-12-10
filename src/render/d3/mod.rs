@@ -12,7 +12,7 @@ pub use view::{PristineSlot, load_models, refresh_renderers, reload_model_overri
 
 pub use components::{
     Blend, Camera, DepthLayer, Faces, Hidden, Hovered, MainCam, MainCamExt, Material, Mesh,
-    Outline, ReflectionOnly, RenderSlot, Renderer, Shader,
+    Outline, ReflectionOnly, RenderSlot, Renderer, Shader, Tags,
 };
 pub use gfx::GfxConfig;
 pub use mirror::{MirrorSettings, MirrorView};
@@ -31,6 +31,6 @@ pub mod prelude {
     pub use super::{
         Blend, Camera, CursorRay, DepthLayer, Faces, Hidden, Hovered, Lighting, MainCam,
         MainCamExt, Material, Mesh, MeshRegistry, Outline, RenderSlot, RenderStats, Renderer,
-        Shader, propagate_transforms,
+        Shader, Tags, propagate_transforms,
     };
 }

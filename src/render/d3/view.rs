@@ -885,6 +885,7 @@ pub struct MeshRegistry {
     models: HashMap<String, Vec<RenderSlot>>,
     names: HashMap<String, Vec<String>>,
     nodes: HashMap<String, Vec<String>>,
+    tags: HashMap<String, Vec<Vec<String>>>,
     skeletons: HashMap<String, Arc<Skeleton>>,
     tex_paths: HashMap<String, usize>,
     dirty: Vec<usize>,
@@ -1292,19 +1293,25 @@ impl MeshRegistry {
     fn merge(&mut self, path: &str) {
         let parts = self.models.get(path).cloned().unwrap_or_default();
         let names = self.names.get(path).cloned().unwrap_or_default();
-        let mut groups: Vec<(Option<Vec<u32>>, Vec<usize>)> = Vec::new();
+        let tags = self.tags.get(path).cloned().unwrap_or_default();
+        let no_tags = Vec::new();
+        let mut groups: Vec<(Option<Vec<u32>>, &Vec<String>, Vec<usize>)> = Vec::new();
         for (i, part) in parts.iter().enumerate() {
             let name = names.get(i).map_or("", String::as_str);
+            let tag = tags.get(i).unwrap_or(&no_tags);
             let image = self.mesh_tex.get(part.mesh.index()).copied().flatten();
             let key = self.mergeable(name, part).then(|| merge_key(part, image));
-            match groups.iter_mut().find(|(k, _)| key.is_some() && *k == key) {
-                Some((_, members)) => members.push(i),
-                None => groups.push((key, vec![i])),
+            match groups
+                .iter_mut()
+                .find(|(k, t, _)| key.is_some() && *k == key && *t == tag)
+            {
+                Some((_, _, members)) => members.push(i),
+                None => groups.push((key, tag, vec![i])),
             }
         }
         let previous = self.merged.remove(path).unwrap_or_default();
         let mut merged = Vec::with_capacity(groups.len());
-        for (_, members) in groups {
+        for (_, _, members) in groups {
             if let [only] = members[..] {
                 merged.push(MergedSlot {
                     slot: parts[only],
@@ -1390,6 +1397,7 @@ impl MeshRegistry {
         let mut slots = Vec::with_capacity(model.prims.len());
         let mut names = Vec::with_capacity(model.prims.len());
         let mut nodes = Vec::with_capacity(model.prims.len());
+        let mut tags = Vec::with_capacity(model.prims.len());
         for prim in model.prims {
             log::debug!(
                 "  prim node='{}' material='{}' verts={} tex={:?}",
@@ -1411,6 +1419,7 @@ impl MeshRegistry {
             });
             names.push(prim.name);
             nodes.push(prim.node);
+            tags.push(prim.tags);
         }
         let pristine = slots
             .iter()
@@ -1428,6 +1437,7 @@ impl MeshRegistry {
         self.models.insert(path.to_string(), slots);
         self.names.insert(path.to_string(), names);
         self.nodes.insert(path.to_string(), nodes);
+        self.tags.insert(path.to_string(), tags);
         let ov = ModelOverride::load(path).unwrap_or_default();
         let mtime = crate::assets::modified(sidecar_path(path));
         self.apply_override(path, ov);
@@ -1646,6 +1656,21 @@ impl MeshRegistry {
         self.names.get(name).cloned().unwrap_or_default()
     }
 
+    pub fn slot_tags(&self, name: &str) -> Vec<Vec<String>> {
+        let tags = self.tags.get(name).cloned().unwrap_or_default();
+        match self.merged.get(name) {
+            Some(merged) => merged
+                .iter()
+                .map(|m| tags.get(m.parts[0]).cloned().unwrap_or_default())
+                .collect(),
+            None => tags,
+        }
+    }
+
+    pub fn part_tags(&self, name: &str) -> Vec<Vec<String>> {
+        self.tags.get(name).cloned().unwrap_or_default()
+    }
+
     pub fn part_nodes(&self, name: &str) -> Vec<String> {
         self.nodes.get(name).cloned().unwrap_or_default()
     }
@@ -1706,9 +1731,27 @@ pub struct LoadedPrimitive {
     pub material: Material,
     pub name: String,
     pub node: String,
+    pub tags: Vec<String>,
     pub image: Option<usize>,
     pub bone: Option<usize>,
     pub skin: Option<Vec<SkinVertex>>,
+}
+
+fn tags_of(extras: &gltf::json::Extras) -> Vec<String> {
+    let Some(raw) = extras else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw.get()) else {
+        return Vec::new();
+    };
+    match value.get("tags") {
+        Some(serde_json::Value::Array(list)) => list
+            .iter()
+            .filter_map(|t| t.as_str().map(str::to_string))
+            .collect(),
+        Some(serde_json::Value::String(one)) => vec![one.clone()],
+        _ => Vec::new(),
+    }
 }
 
 pub struct LoadedModel {
@@ -1886,6 +1929,7 @@ pub fn load_glb(path: &str) -> Option<LoadedModel> {
         let wm = world[nidx];
         let bone = nearest_joint(nidx);
         let node_name = node.name().unwrap_or_default().to_string();
+        let node_tags = tags_of(node.extras());
         let skin_joints: Option<Vec<(usize, Mat4)>> = node.skin().map(|skin| {
             let reader = skin.reader(|b| buffers.get(b.index()).copied());
             let ibms: Vec<Mat4> = reader
@@ -2009,6 +2053,7 @@ pub fn load_glb(path: &str) -> Option<LoadedModel> {
                 material,
                 name,
                 node: node_name.clone(),
+                tags: node_tags.clone(),
                 image,
                 bone: if skin.is_some() { None } else { bone },
                 skin,

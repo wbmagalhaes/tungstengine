@@ -100,6 +100,7 @@ struct Prepared {
     slots: Vec<RenderSlot>,
     names: Vec<String>,
     nodes: Vec<String>,
+    tags: Vec<Vec<String>>,
     base: Vec<Material>,
     pivots: Vec<Vec3>,
     textured: Vec<Mesh>,
@@ -145,6 +146,7 @@ pub struct ModelViewer {
     glow_hsv: (f32, f32, f32),
     edit_scroll: (f32, f32),
     status: Option<String>,
+    hidden_tags: Vec<String>,
 }
 
 impl ModelViewer {
@@ -173,6 +175,7 @@ impl ModelViewer {
             wire_shader: Shader::UNLIT,
             grid_shader: Shader::UNLIT,
             textures: Vec::new(),
+            hidden_tags: Vec::new(),
             part: None,
             draft: ModelOverride::default(),
             saved: ModelOverride::default(),
@@ -439,7 +442,10 @@ fn prepare(reg: &mut MeshRegistry, path: &str) -> Prepared {
     names.resize(slots.len(), String::new());
     let mut nodes = reg.part_nodes(path);
     nodes.resize(slots.len(), String::new());
+    let mut tags = reg.part_tags(path);
+    tags.resize(slots.len(), Vec::new());
     Prepared {
+        tags,
         base: pristine.iter().map(|p| p.material).collect(),
         pivots: pristine.iter().map(|p| p.pivot).collect(),
         names,
@@ -709,6 +715,9 @@ pub fn scene(world: &World) -> Option<Scene> {
             .unwrap_or(0);
         let first_item = items.len();
         for (i, s) in p.slots.iter().enumerate() {
+            if p.tags[i].iter().any(|t| v.hidden_tags.contains(t)) {
+                continue;
+            }
             let part = v.draft.part(i).cloned().unwrap_or_default();
             let offset = part.matrix(p.pivots[i]);
             let model = animator.map_or(Mat4::IDENTITY, |a| a.delta(s.bone)) * offset;
@@ -966,6 +975,28 @@ pub fn draw(world: &mut World, ui: &mut UI) -> bool {
         let reset = Rect::new(x, y - 2.0, RESET_W, 28.0).with_z(Z + 0.1);
         if button(ui, reset, "reset camera", true, "model-viewer-reset") {
             v.reset_camera();
+        }
+        x += RESET_W + PAD * 2.0;
+        let mut tags: Vec<String> = v
+            .selected
+            .as_ref()
+            .and_then(|s| v.cache.get(s))
+            .map(|p| p.tags.iter().flatten().cloned().collect())
+            .unwrap_or_default();
+        tags.sort();
+        tags.dedup();
+        for tag in tags {
+            let mut shown = !v.hidden_tags.contains(&tag);
+            let r = ui.add(Checkbox::new(&mut shown, &tag).at(x, y).z(Z + 0.1));
+            x += r.rect.w + PAD;
+            let was = !v.hidden_tags.contains(&tag);
+            if shown != was {
+                if shown {
+                    v.hidden_tags.retain(|t| *t != tag);
+                } else {
+                    v.hidden_tags.push(tag);
+                }
+            }
         }
         axis_gizmo(
             ui,

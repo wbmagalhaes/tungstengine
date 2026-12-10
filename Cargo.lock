@@ -3218,6 +3218,7 @@ dependencies = [
  "pollster",
  "rodio",
  "serde",
+ "serde_json",
  "toml",
  "uuid 1.23.3",
  "wasm-bindgen",

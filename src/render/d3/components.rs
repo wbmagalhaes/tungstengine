@@ -215,6 +215,15 @@ impl MainCamExt for World {
 #[derive(Component, Clone, Copy)]
 pub struct Hidden;
 
+#[derive(Component, Clone, Default)]
+pub struct Tags(pub Vec<String>);
+
+impl Tags {
+    pub fn has(&self, tag: &str) -> bool {
+        self.0.iter().any(|t| t == tag)
+    }
+}
+
 #[derive(Component, Clone, Copy)]
 pub struct ReflectionOnly;
 
