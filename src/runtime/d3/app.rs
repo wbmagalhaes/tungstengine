@@ -345,6 +345,9 @@ pub fn gather_scene(world: &World) -> Scene {
         } as u8;
         let mut stack = vec![root];
         while let Some(n) = stack.pop() {
+            if world.has::<crate::render::d3::Hidden>(n) {
+                continue;
+            }
             if let Some(c) = world.get::<Children>(n) {
                 stack.extend(c.0.iter().copied());
             }
