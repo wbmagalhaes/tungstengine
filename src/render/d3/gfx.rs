@@ -232,6 +232,26 @@ fn id_at(px: vec2<i32>, size: vec2<i32>) -> i32 {
     return i32(round(textureLoad(mask, p, 0).r * 255.0));
 }
 
+fn nearest(px: vec2<i32>, size: vec2<i32>, reach: f32, hard: bool, torn: bool) -> vec2<f32> {
+    let steps = i32(clamp(ceil(reach), 1.0, 16.0));
+    for (var s = 1; s <= steps; s = s + 1) {
+        let d = reach * f32(s) / f32(steps);
+        for (var k = 0; k < 16; k = k + 1) {
+            let ang = f32(k) / 16.0 * 6.2831853;
+            var dir = vec2<f32>(cos(ang), sin(ang));
+            if (hard) {
+                dir = dir / max(abs(dir.x), abs(dir.y));
+            }
+            let id = id_at(px + vec2<i32>(round(dir * d)), size);
+            if (id >= 1 && id <= 8 && (o.looks[id - 1].y > 0.5) == hard
+                && (o.looks[id - 1].z > 0.0) == torn) {
+                return vec2<f32>(f32(id), d);
+            }
+        }
+    }
+    return vec2<f32>(0.0, 0.0);
+}
+
 fn hash(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2<f32>(12.9898, 78.233))) * 43758.5453);
 }
@@ -246,20 +266,45 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     }
     let reach = o.params.w;
     let time = o.params.z;
-    let steps = i32(clamp(ceil(reach), 1.0, 16.0));
+    var any_hard = false;
+    var any_round = false;
+    for (var i = 0; i < 8; i = i + 1) {
+        if (o.widths[i].x > 0.0) {
+            if (o.looks[i].y > 0.5) {
+                any_hard = true;
+            } else {
+                any_round = true;
+            }
+        }
+    }
+    var tear = 0.0;
+    for (var i = 0; i < 8; i = i + 1) {
+        tear = max(tear, o.looks[i].z);
+    }
+    let band = floor(f32(px.y) / 5.0);
+    let roll = hash(vec2<f32>(band, floor(time * 9.0)));
+    let burst = hash(vec2<f32>(0.0, floor(time * 3.0)));
+    var shift = 0.0;
+    if (burst > 0.55 && roll > 0.7) {
+        shift = (roll - 0.85) / 0.15 * tear;
+    }
+    let torn_px = px + vec2<i32>(i32(round(shift)), 0);
     var found = 0;
     var dist = 0.0;
-    for (var s = 1; s <= steps && found == 0; s = s + 1) {
-        let d = reach * f32(s) / f32(steps);
-        for (var k = 0; k < 16; k = k + 1) {
-            let ang = f32(k) / 16.0 * 6.2831853;
-            let off = vec2<i32>(round(vec2<f32>(cos(ang), sin(ang)) * d));
-            let id = id_at(px + off, size);
-            if (id >= 1 && id <= 8) {
-                found = id;
-                dist = d;
-                break;
-            }
+    for (var pass_i = 0; pass_i < 4; pass_i = pass_i + 1) {
+        let hard = pass_i % 2 == 1;
+        let torn = pass_i >= 2;
+        if ((hard && !any_hard) || (!hard && !any_round) || (torn && tear <= 0.0)) {
+            continue;
+        }
+        var at = px;
+        if (torn) {
+            at = torn_px;
+        }
+        let r = nearest(at, size, reach, hard, torn);
+        if (i32(r.x) != 0 && (found == 0 || r.y < dist)) {
+            found = i32(r.x);
+            dist = r.y;
         }
     }
     if (found == 0) {
@@ -3732,7 +3777,11 @@ impl Gfx {
             for (i, st) in scene.outline_styles.iter().enumerate() {
                 let l = st.look;
                 let width = st.width * scale;
-                let pulse = l.pulse * scale;
+                let pulse = if l.pulse > 0.0 {
+                    (l.pulse * scale).max(1.0)
+                } else {
+                    0.0
+                };
                 let gap = if l.gap > 0.0 {
                     (l.gap * scale).max(1.5)
                 } else {
@@ -3746,6 +3795,8 @@ impl Gfx {
                     gap,
                 ]);
                 u[looks + i * 4] = l.ether;
+                u[looks + i * 4 + 1] = if l.hard { 1.0 } else { 0.0 };
+                u[looks + i * 4 + 2] = l.tear * scale;
                 let full = width + pulse;
                 let ring = if gap > 0.0 {
                     full + 0.5 + gap + (full * 0.5).max(1.0)

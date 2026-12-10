@@ -275,6 +275,8 @@ pub struct OutlineLook {
     pub fade_out: f32,
     pub ether: f32,
     pub gap: f32,
+    pub hard: bool,
+    pub tear: f32,
 }
 
 impl OutlineLook {
@@ -285,6 +287,8 @@ impl OutlineLook {
         fade_out: 0.0,
         ether: 0.0,
         gap: 0.0,
+        hard: false,
+        tear: 0.0,
     };
 }
 
