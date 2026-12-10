@@ -77,6 +77,15 @@ pub fn register(reg: &mut SpawnRegistry) {
         camera_defaults,
     );
     reg.add_with_defaults("main_cam", |w, _, e| w.insert(e, MainCam), toml::Table::new);
+    reg.add("pose", |w, v, e| {
+        let Some(clip) = v.get("clip").and_then(|c| c.as_str()) else {
+            return;
+        };
+        let at_end = v.get("at").and_then(|a| a.as_str()) == Some("end");
+        if let Some(a) = w.get_mut::<Animator>(e) {
+            a.hold(clip, at_end);
+        }
+    });
     reg.add_with_defaults(
         "walk_grid",
         |w, v, e| {

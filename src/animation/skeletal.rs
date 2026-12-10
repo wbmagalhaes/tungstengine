@@ -115,6 +115,23 @@ impl Animator {
         }
     }
 
+    pub fn hold(&mut self, name: &str, at_end: bool) {
+        let Some(i) = self.skeleton.clip_index(name) else {
+            return;
+        };
+        self.clip = i;
+        self.prev = None;
+        self.fade = 1.0;
+        self.cursors.fill([0; 3]);
+        self.looping = false;
+        self.playing = false;
+        self.time = if at_end {
+            self.skeleton.clips[i].duration
+        } else {
+            0.0
+        };
+    }
+
     pub fn set_speed(&mut self, speed: f32) {
         self.speed = speed;
     }
