@@ -462,6 +462,7 @@ impl From<OutlineDef> for Outline {
                 .map(|c| Color::rgb(c[0], c[1], c[2]))
                 .unwrap_or(base.color),
             width: def.width.unwrap_or(base.width),
+            look: base.look,
         }
     }
 }

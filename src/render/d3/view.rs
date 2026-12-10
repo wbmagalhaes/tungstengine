@@ -468,13 +468,22 @@ pub struct RenderStats {
     pub vram_bytes: u64,
 }
 
+pub const MAX_OUTLINE_STYLES: usize = 8;
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct OutlineStyle {
+    pub color: [f32; 4],
+    pub width: f32,
+    pub look: super::OutlineLook,
+}
+
 #[derive(Default)]
 pub struct Scene {
     pub camera: CameraView,
     pub items: Vec<RenderItem>,
     pub outlines: Vec<RenderItem>,
-    pub outline_color: [f32; 4],
-    pub outline_width: f32,
+    pub outline_ids: Vec<u8>,
+    pub outline_styles: Vec<OutlineStyle>,
     pub lighting: Lighting,
     pub time: f32,
     pub post: std::sync::Arc<[super::post::PostPass]>,

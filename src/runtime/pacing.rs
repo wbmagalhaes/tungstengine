@@ -39,6 +39,7 @@ pub struct FramePacer {
 impl FramePacer {
     pub fn set_focused(&mut self, focused: bool) {
         self.unfocused = !focused;
+        crate::audio::set_focused(focused);
         if focused {
             self.deadline = None;
         }

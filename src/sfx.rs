@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
 
-use crate::audio::{self, Audio, Drone, NoiseShape, Voice};
+use crate::audio::{self, Audio, Bus, Drone, NoiseShape, Voice};
 use crate::ecs::prelude::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
@@ -643,6 +643,7 @@ pub struct SfxEntry {
     pub spatial: Option<Spatial>,
     pub variation: Variation,
     pub variants: Vec<Overrides>,
+    pub bus: Bus,
     pub sound: Sfx,
 }
 
@@ -673,6 +674,8 @@ struct RawEntry {
     pitch_step: f32,
     #[serde(default, rename = "variant")]
     variants: Vec<Overrides>,
+    #[serde(default)]
+    bus: Bus,
     #[serde(flatten)]
     sound: Sfx,
 }
@@ -710,6 +713,7 @@ impl TryFrom<RawEntry> for SfxEntry {
                 pitch_step: raw.pitch_step,
             },
             variants: raw.variants,
+            bus: raw.bus,
             sound: raw.sound,
         })
     }
@@ -723,6 +727,7 @@ impl SfxEntry {
             spatial: None,
             variation: Variation::default(),
             variants: Vec::new(),
+            bus: Bus::default(),
             sound,
         }
     }
@@ -761,6 +766,9 @@ pub fn format(entry: &SfxEntry) -> String {
     )];
     if let Some(note) = &entry.note {
         lines.push(format!("note = {}", toml::Value::String(note.clone())));
+    }
+    if entry.bus != Bus::default() {
+        lines.push(format!("bus = \"{}\"", entry.bus.name()));
     }
     if let Some(mut spatial) = entry.spatial {
         lines.push("spatial = true".to_string());
@@ -839,6 +847,10 @@ impl SfxBank {
                 T::default()
             }
         }
+    }
+
+    pub fn bus(&self, name: &str) -> Bus {
+        self.entries.get(name).map_or_else(Bus::default, |e| e.bus)
     }
 
     pub fn spatial(&self, name: &str) -> Spatial {
@@ -999,6 +1011,7 @@ pub struct Bound<'a, T> {
     name: &'a str,
     bank: Option<&'a SfxBank>,
     audio: &'a Audio,
+    bus: Bus,
 }
 
 pub fn sound<'a, T: SfxKind>(world: &'a World, name: &'a str) -> Bound<'a, T> {
@@ -1008,6 +1021,7 @@ pub fn sound<'a, T: SfxKind>(world: &'a World, name: &'a str) -> Bound<'a, T> {
         name,
         bank,
         audio: world.audio(),
+        bus: bank.map_or_else(Bus::default, |b| b.bus(name)),
     }
 }
 
@@ -1017,6 +1031,7 @@ pub fn bind<T>(world: &World, data: T) -> Bound<'_, T> {
         name: "",
         bank: None,
         audio: world.audio(),
+        bus: Bus::default(),
     }
 }
 
@@ -1035,6 +1050,18 @@ impl<'a, T: Copy> Bound<'a, T> {
 
     pub fn audio(&self) -> &'a Audio {
         self.audio
+    }
+
+    pub fn bus(&self) -> Bus {
+        self.bus
+    }
+
+    pub fn on_bus(self, bus: Bus) -> Self {
+        Bound { bus, ..self }
+    }
+
+    fn on<R>(&self, f: impl FnOnce(&Audio) -> R) -> R {
+        self.audio.on_bus(self.bus, || f(self.audio))
     }
 
     pub fn map(self, f: impl FnOnce(T) -> T) -> Self {
@@ -1061,109 +1088,109 @@ impl<T: SfxKind> Bound<'_, T> {
 
 impl Bound<'_, BlipSound> {
     pub fn play(&self) {
-        self.data.play(self.audio);
+        self.on(|audio| self.data.play(audio));
     }
 
     pub fn play_scaled(&self, gain: f32) {
-        self.data.play_scaled(self.audio, gain);
+        self.on(|audio| self.data.play_scaled(audio, gain));
     }
 }
 
 impl Bound<'_, PlopSound> {
     pub fn play(&self) {
-        self.data.play(self.audio);
+        self.on(|audio| self.data.play(audio));
     }
 
     pub fn play_scaled(&self, gain: f32, pan: f32) {
-        self.data.play_scaled(self.audio, gain, pan);
+        self.on(|audio| self.data.play_scaled(audio, gain, pan));
     }
 }
 
 impl Bound<'_, ThumpSound> {
     pub fn play(&self, seed: u32) {
-        self.data.play(self.audio, seed);
+        self.on(|audio| self.data.play(audio, seed));
     }
 
     pub fn play_scaled(&self, gain: f32, pan: f32, seed: u32) {
-        self.data.play_scaled(self.audio, gain, pan, seed);
+        self.on(|audio| self.data.play_scaled(audio, gain, pan, seed));
     }
 }
 
 impl Bound<'_, ChimeSound> {
     pub fn play(&self) {
-        self.data.play(self.audio);
+        self.on(|audio| self.data.play(audio));
     }
 
     pub fn play_scaled(&self, gain: f32) {
-        self.data.play_scaled(self.audio, gain);
+        self.on(|audio| self.data.play_scaled(audio, gain));
     }
 }
 
 impl Bound<'_, NoiseSound> {
     pub fn play(&self) {
-        self.data.play(self.audio);
+        self.on(|audio| self.data.play(audio));
     }
 
     pub fn play_scaled(&self, gain: f32) {
-        self.data.play_scaled(self.audio, gain);
+        self.on(|audio| self.data.play_scaled(audio, gain));
     }
 
     pub fn voice(&self) -> Voice {
-        self.data.voice(self.audio)
+        self.on(|audio| self.data.voice(audio))
     }
 }
 
 impl Bound<'_, BuzzSound> {
     pub fn play(&self) {
-        self.data.play(self.audio);
+        self.on(|audio| self.data.play(audio));
     }
 
     pub fn play_scaled(&self, gain: f32) {
-        self.data.play_scaled(self.audio, gain);
+        self.on(|audio| self.data.play_scaled(audio, gain));
     }
 
     pub fn voice(&self) -> Voice {
-        self.data.voice(self.audio)
+        self.on(|audio| self.data.voice(audio))
     }
 }
 
 impl Bound<'_, ToneSound> {
     pub fn play(&self) {
-        self.data.play(self.audio);
+        self.on(|audio| self.data.play(audio));
     }
 
     pub fn play_scaled(&self, gain: f32) {
-        self.data.play_scaled(self.audio, gain);
+        self.on(|audio| self.data.play_scaled(audio, gain));
     }
 }
 
 impl Bound<'_, MotorSound> {
     pub fn drone(&self) -> Drone {
-        self.data.drone(self.audio)
+        self.on(|audio| self.data.drone(audio))
     }
 }
 
 impl Bound<'_, StaticSound> {
     pub fn drone(&self) -> Drone {
-        self.data.drone(self.audio)
+        self.on(|audio| self.data.drone(audio))
     }
 }
 
 impl Bound<'_, SwarmSound> {
     pub fn drone(&self) -> Drone {
-        self.data.drone(self.audio)
+        self.on(|audio| self.data.drone(audio))
     }
 }
 
 impl Bound<'_, HissSound> {
     pub fn drone(&self) -> Drone {
-        self.data.drone(self.audio)
+        self.on(|audio| self.data.drone(audio))
     }
 }
 
 impl Bound<'_, Sfx> {
     pub fn play(&self, gain: f32, pan: f32) -> Option<Drone> {
-        self.data.play(self.audio, gain, pan)
+        self.on(|audio| self.data.play(audio, gain, pan))
     }
 }
 
@@ -1237,6 +1264,7 @@ mod tests {
                 ..Variation::default()
             },
             variants: vec![variant],
+            bus: Bus::Ui,
             sound: Sfx::Noise(NoiseSound {
                 length: 0.1,
                 attack: 0.01,
@@ -1356,5 +1384,24 @@ mod tests {
         assert_eq!(bank.get::<PlopSound>("pop").pitch, 300.0);
         assert_eq!(bank.get::<BlipSound>("pop"), BlipSound::default());
         assert_eq!(bank.get::<PlopSound>("nope"), PlopSound::default());
+    }
+
+    #[test]
+    fn bus_defaults_to_effects_and_reads_from_toml() {
+        let plain = parse("kind = \"blip\"\nfreq = 440.0\ngain = 0.2\n").unwrap();
+        assert_eq!(plain.bus, Bus::Effects);
+        assert!(!format(&plain).contains("bus"));
+        let ui = parse("bus = \"ui\"\nkind = \"blip\"\nfreq = 440.0\ngain = 0.2\n").unwrap();
+        assert_eq!(ui.bus, Bus::Ui);
+        assert_eq!(parse(&format(&ui)).unwrap().bus, Bus::Ui);
+        assert!(parse("bus = \"loud\"\nkind = \"blip\"\n").is_err());
+    }
+
+    #[test]
+    fn bound_sounds_play_on_their_bus_and_restore_it() {
+        let world = World::new();
+        let bound = bind(&world, BlipSound::default()).on_bus(Bus::Ui);
+        assert_eq!(bound.on(|audio| audio.bus()), Bus::Ui);
+        assert_eq!(world.audio().bus(), Bus::Effects);
     }
 }

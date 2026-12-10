@@ -1,6 +1,6 @@
 pub use ecs_macros::Sound;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -51,22 +51,91 @@ pub fn take_queued_sounds() -> Vec<String> {
         .unwrap_or_default()
 }
 
-#[derive(Resource, Clone, Copy)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Bus {
+    #[default]
+    Effects,
+    Music,
+    Ui,
+    Voice,
+}
+
+impl Bus {
+    pub const ALL: [Bus; 4] = [Bus::Effects, Bus::Music, Bus::Ui, Bus::Voice];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Bus::Effects => "effects",
+            Bus::Music => "music",
+            Bus::Ui => "ui",
+            Bus::Voice => "voice",
+        }
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+
+    fn from_index(i: u8) -> Bus {
+        Bus::ALL.get(i as usize).copied().unwrap_or_default()
+    }
+}
+
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
 pub struct Volume {
+    pub master: f32,
     pub sfx: f32,
     pub bgm: f32,
+    pub ui: f32,
+    pub voice: f32,
+    pub mute_background: bool,
 }
 
 impl Default for Volume {
     fn default() -> Self {
-        Volume { sfx: 1.0, bgm: 1.0 }
+        Volume {
+            master: 1.0,
+            sfx: 1.0,
+            bgm: 1.0,
+            ui: 1.0,
+            voice: 1.0,
+            mute_background: false,
+        }
     }
+}
+
+impl Volume {
+    pub fn category(&self, bus: Bus) -> f32 {
+        match bus {
+            Bus::Effects => self.sfx,
+            Bus::Music => self.bgm,
+            Bus::Ui => self.ui,
+            Bus::Voice => self.voice,
+        }
+    }
+
+    pub fn level(&self, bus: Bus, focused: bool) -> f32 {
+        if self.mute_background && !focused {
+            return 0.0;
+        }
+        self.master * self.category(bus)
+    }
+}
+
+static FOCUSED: AtomicBool = AtomicBool::new(true);
+
+pub fn set_focused(focused: bool) {
+    FOCUSED.store(focused, Ordering::Relaxed);
+}
+
+pub fn is_focused() -> bool {
+    FOCUSED.load(Ordering::Relaxed)
 }
 
 #[derive(Clone)]
 pub struct Levels {
-    sfx: Arc<AtomicU32>,
-    bgm: Arc<AtomicU32>,
+    buses: [Arc<AtomicU32>; 4],
 }
 
 impl Default for Levels {
@@ -78,38 +147,34 @@ impl Default for Levels {
 impl Levels {
     pub fn new(volume: Volume) -> Self {
         Levels {
-            sfx: Arc::new(AtomicU32::new(volume.sfx.to_bits())),
-            bgm: Arc::new(AtomicU32::new(volume.bgm.to_bits())),
+            buses: Bus::ALL.map(|bus| Arc::new(AtomicU32::new(volume.level(bus, true).to_bits()))),
         }
+    }
+
+    fn slot(&self, bus: Bus) -> &Arc<AtomicU32> {
+        &self.buses[bus.index()]
+    }
+
+    pub fn level(&self, bus: Bus) -> f32 {
+        f32::from_bits(self.slot(bus).load(Ordering::Relaxed))
     }
 
     pub fn sfx(&self) -> f32 {
-        f32::from_bits(self.sfx.load(Ordering::Relaxed))
+        self.level(Bus::Effects)
     }
 
     pub fn bgm(&self) -> f32 {
-        f32::from_bits(self.bgm.load(Ordering::Relaxed))
+        self.level(Bus::Music)
     }
 
-    pub fn volume(&self) -> Volume {
-        Volume {
-            sfx: self.sfx(),
-            bgm: self.bgm(),
-        }
+    pub fn gain(&self, bus: Bus, gain: f32) -> f32 {
+        gain * self.level(bus)
     }
 
-    pub fn sfx_gain(&self, gain: f32) -> f32 {
-        gain * self.sfx()
-    }
-
-    pub fn bgm_gain(&self, gain: f32) -> f32 {
-        gain * self.bgm()
-    }
-
-    pub fn sync(&self, volume: Volume) -> bool {
-        let sfx = store_changed(&self.sfx, volume.sfx);
-        let bgm = store_changed(&self.bgm, volume.bgm);
-        sfx || bgm
+    pub fn sync(&self, volume: Volume, focused: bool) -> bool {
+        Bus::ALL
+            .map(|bus| store_changed(self.slot(bus), volume.level(bus, focused)))
+            .contains(&true)
     }
 }
 
@@ -124,7 +189,7 @@ fn store_changed(slot: &AtomicU32, value: f32) -> bool {
 
 pub fn sync_volume(world: &mut World) {
     let volume = world.resource::<Volume>().copied().unwrap_or_default();
-    world.audio().levels.sync(volume);
+    world.audio().levels.sync(volume, is_focused());
 }
 
 struct Output {
@@ -136,6 +201,7 @@ struct Output {
 pub struct Audio {
     output: Option<Output>,
     levels: Levels,
+    bus: AtomicU8,
 }
 
 thread_local! {
@@ -161,6 +227,7 @@ impl Audio {
                     handle,
                 }),
             levels: Levels::default(),
+            bus: AtomicU8::new(0),
         }
     }
 
@@ -168,6 +235,7 @@ impl Audio {
         Audio {
             output: None,
             levels: Levels::default(),
+            bus: AtomicU8::new(0),
         }
     }
 
@@ -204,8 +272,19 @@ impl Audio {
         Sink::try_new(&self.output.as_ref()?.handle).ok()
     }
 
+    pub fn bus(&self) -> Bus {
+        Bus::from_index(self.bus.load(Ordering::Relaxed))
+    }
+
+    pub fn on_bus<R>(&self, bus: Bus, f: impl FnOnce() -> R) -> R {
+        let previous = self.bus.swap(bus as u8, Ordering::Relaxed);
+        let out = f();
+        self.bus.store(previous, Ordering::Relaxed);
+        out
+    }
+
     fn sfx(&self, gain: f32) -> f32 {
-        self.levels.sfx_gain(gain) * MASTER
+        self.levels.gain(self.bus(), gain) * MASTER
     }
 
     pub fn blip(&self, freq: f32, gain: f32) {
@@ -213,7 +292,10 @@ impl Audio {
     }
 
     pub fn vowel(&self, sound: VowelSound, gain: f32) {
-        let src = VowelTone::new(sound, self.sfx(gain * VOWEL_GAIN));
+        let src = VowelTone::new(
+            sound,
+            self.levels.gain(Bus::Voice, gain * VOWEL_GAIN) * MASTER,
+        );
         self.play_raw(src);
     }
 
@@ -240,7 +322,7 @@ impl Audio {
         let sink = self.sink();
         if let Some(sink) = &sink {
             sink.set_volume(MASTER);
-            sink.append(Leveled::new(source, self.levels.sfx.clone()));
+            sink.append(Leveled::new(source, self.levels.slot(self.bus()).clone()));
         }
         Voice { sink }
     }
@@ -287,7 +369,7 @@ impl Audio {
         if let Some(sink) = &sink {
             sink.set_volume(0.0);
             sink.append(Panned::new(
-                Leveled::new(source, self.levels.sfx.clone()),
+                Leveled::new(source, self.levels.slot(self.bus()).clone()),
                 pan.clone(),
             ));
         }
@@ -300,7 +382,7 @@ impl Audio {
     }
 
     pub fn music_tone(&self, freq: f32, gain: f32, delay: Duration) {
-        let src = SoftTone::new(freq, self.levels.bgm_gain(gain) * MASTER).delay(delay);
+        let src = SoftTone::new(freq, self.levels.gain(Bus::Music, gain) * MASTER).delay(delay);
         self.play_raw(src);
     }
 }
@@ -1530,7 +1612,7 @@ impl Music {
 
 impl Audio {
     pub fn music(&self, style: MusicStyle) -> Option<Music> {
-        music_on(self.sink(), style, self.levels.bgm.clone())
+        music_on(self.sink(), style, self.levels.slot(Bus::Music).clone())
     }
 }
 
@@ -1887,7 +1969,7 @@ pub fn drain_sounds(world: &mut World) -> SysResult {
         }
     }
     let audio = world.audio();
-    if audio.levels.sfx() <= 0.0 {
+    if audio.levels.level(audio.bus()) <= 0.0 {
         return Ok(());
     }
     for tones in due {
@@ -2290,7 +2372,7 @@ mod music_tests {
         for (slot, level) in controls.layers.iter().zip(layers) {
             slot.store(level.to_bits(), Ordering::Relaxed);
         }
-        MusicSource::new(style(seed), controls, levels.bgm.clone())
+        MusicSource::new(style(seed), controls, levels.slot(Bus::Music).clone())
     }
 
     #[test]
@@ -2298,7 +2380,11 @@ mod music_tests {
         let full: Vec<f32> = source(13, 0.8, [1.0; MUSIC_LAYERS])
             .take(RATE as usize * 2)
             .collect();
-        let half = Levels::new(Volume { sfx: 1.0, bgm: 0.5 });
+        let half = Levels::new(Volume {
+            sfx: 1.0,
+            bgm: 0.5,
+            ..Volume::default()
+        });
         let quiet: Vec<f32> = source_at(13, 0.8, [1.0; MUSIC_LAYERS], &half)
             .take(RATE as usize * 2)
             .collect();
@@ -2311,12 +2397,19 @@ mod music_tests {
     fn a_bgm_change_reaches_playing_music() {
         let levels = Levels::default();
         let (sink, mut out) = Sink::new_idle();
-        let music = music_on(Some(sink), style(4), levels.bgm.clone()).unwrap();
+        let music = music_on(Some(sink), style(4), levels.slot(Bus::Music).clone()).unwrap();
         music.set_gain(1.0);
         music.set_layers([1.0; MUSIC_LAYERS]);
         let loud: f32 = (0..40_000).filter_map(|_| out.next()).map(f32::abs).sum();
         assert!(loud > 50.0, "{loud}");
-        assert!(levels.sync(Volume { sfx: 1.0, bgm: 0.0 }));
+        assert!(levels.sync(
+            Volume {
+                sfx: 1.0,
+                bgm: 0.0,
+                ..Volume::default()
+            },
+            true
+        ));
         let _: Vec<f32> = (0..40_000).filter_map(|_| out.next()).collect();
         let muted: f32 = (0..20_000).filter_map(|_| out.next()).map(f32::abs).sum();
         assert!(muted < 1e-3, "{muted}");
@@ -2390,13 +2483,25 @@ mod music_tests {
             progression: &[],
             ..style(1)
         };
-        assert!(music_on(Some(sink), empty, Levels::default().bgm).is_none());
+        assert!(
+            music_on(
+                Some(sink),
+                empty,
+                Levels::default().slot(Bus::Music).clone()
+            )
+            .is_none()
+        );
     }
 
     #[test]
     fn the_handle_drives_the_sink() {
         let (sink, mut out) = Sink::new_idle();
-        let music = music_on(Some(sink), style(2), Levels::default().bgm).unwrap();
+        let music = music_on(
+            Some(sink),
+            style(2),
+            Levels::default().slot(Bus::Music).clone(),
+        )
+        .unwrap();
         let quiet: f32 = (0..20_000).filter_map(|_| out.next()).map(f32::abs).sum();
         assert!(quiet < 1e-3, "{quiet}");
         music.set_gain(2.0);
@@ -2445,18 +2550,34 @@ mod volume_tests {
         let levels = Levels::new(Volume {
             sfx: 0.5,
             bgm: 0.25,
+            ..Volume::default()
         });
         assert_eq!((levels.sfx(), levels.bgm()), (0.5, 0.25));
-        assert!(!levels.sync(Volume {
-            sfx: 0.5,
-            bgm: 0.25
-        }));
-        assert!(levels.sync(Volume {
-            sfx: 0.5,
-            bgm: 0.75
-        }));
+        assert!(!levels.sync(
+            Volume {
+                sfx: 0.5,
+                bgm: 0.25,
+                ..Volume::default()
+            },
+            true
+        ));
+        assert!(levels.sync(
+            Volume {
+                sfx: 0.5,
+                bgm: 0.75,
+                ..Volume::default()
+            },
+            true
+        ));
         assert_eq!(levels.bgm(), 0.75);
-        assert!(!levels.sync(levels.volume()));
+        assert!(!levels.sync(
+            Volume {
+                sfx: 0.5,
+                bgm: 0.75,
+                ..Volume::default()
+            },
+            true
+        ));
     }
 
     #[test]
@@ -2464,12 +2585,13 @@ mod volume_tests {
         let levels = Levels::new(Volume {
             sfx: 0.5,
             bgm: 0.25,
+            ..Volume::default()
         });
         let (sound, call) = (0.4, 0.6);
-        assert!((levels.sfx_gain(sound * call) - sound * call * 0.5).abs() < 1e-6);
-        assert!((levels.bgm_gain(sound * call) - sound * call * 0.25).abs() < 1e-6);
+        assert!((levels.gain(Bus::Effects, sound * call) - sound * call * 0.5).abs() < 1e-6);
+        assert!((levels.gain(Bus::Music, sound * call) - sound * call * 0.25).abs() < 1e-6);
         let one_shot: Vec<f32> =
-            NoiseBurst::new(sample_shape(), levels.sfx_gain(sound * call)).collect();
+            NoiseBurst::new(sample_shape(), levels.gain(Bus::Effects, sound * call)).collect();
         let full: Vec<f32> = NoiseBurst::new(sample_shape(), sound * call).collect();
         for (o, f) in one_shot.iter().zip(&full) {
             assert!((o - f * 0.5).abs() < 1e-6, "{o} {f}");
@@ -2487,14 +2609,22 @@ mod volume_tests {
 
     #[test]
     fn a_looping_source_follows_the_shared_sfx_level() {
-        let levels = Levels::new(Volume { sfx: 0.5, bgm: 1.0 });
-        let mut leveled = Leveled::new(Constant(0.8), levels.sfx.clone());
+        let levels = Levels::new(Volume {
+            sfx: 0.5,
+            bgm: 1.0,
+            ..Volume::default()
+        });
+        let mut leveled = Leveled::new(Constant(0.8), levels.slot(Bus::Effects).clone());
         assert!((leveled.next().unwrap() - 0.4).abs() < 1e-6);
         let copy = levels.clone();
-        assert!(copy.sync(Volume {
-            sfx: 0.25,
-            bgm: 1.0
-        }));
+        assert!(copy.sync(
+            Volume {
+                sfx: 0.25,
+                bgm: 1.0,
+                ..Volume::default()
+            },
+            true
+        ));
         let first = leveled.next().unwrap();
         assert!(first > 0.39, "{first}");
         let settled = leveled.nth(RATE as usize).unwrap();
@@ -2505,10 +2635,20 @@ mod volume_tests {
     fn a_volume_change_reaches_a_playing_sink() {
         let levels = Levels::default();
         let (sink, mut out) = Sink::new_idle();
-        sink.append(Leveled::new(Constant(0.5), levels.sfx.clone()));
+        sink.append(Leveled::new(
+            Constant(0.5),
+            levels.slot(Bus::Effects).clone(),
+        ));
         let loud = out.next().unwrap();
         assert!((loud - 0.5).abs() < 1e-6, "{loud}");
-        assert!(levels.sync(Volume { sfx: 0.0, bgm: 1.0 }));
+        assert!(levels.sync(
+            Volume {
+                sfx: 0.0,
+                bgm: 1.0,
+                ..Volume::default()
+            },
+            true
+        ));
         let quiet = out.nth(RATE as usize).unwrap();
         assert!(quiet.abs() < 1e-4, "{quiet}");
     }
@@ -2600,17 +2740,62 @@ mod silent_tests {
         world.insert_resource(Volume {
             sfx: 0.5,
             bgm: 0.25,
+            ..Volume::default()
         });
         Audio::install_silent(&mut world);
         Audio::install(&mut world);
         let audio = world.audio();
         assert!(audio.is_silent());
         assert_eq!((audio.levels().sfx(), audio.levels().bgm()), (0.5, 0.25));
-        world.insert_resource(Volume { sfx: 0.0, bgm: 1.0 });
+        world.insert_resource(Volume {
+            sfx: 0.0,
+            bgm: 1.0,
+            ..Volume::default()
+        });
         sync_volume(&mut world);
         assert_eq!(world.audio().levels().sfx(), 0.0);
         queue_sound("missing");
         world.insert_resource(Sounds::default());
         drain_sounds(&mut world).unwrap();
+    }
+
+    #[test]
+    fn final_gain_is_master_times_category() {
+        let volume = Volume {
+            master: 0.5,
+            sfx: 0.8,
+            bgm: 0.4,
+            ui: 0.2,
+            voice: 1.0,
+            mute_background: false,
+        };
+        let levels = Levels::new(volume);
+        assert!((levels.level(Bus::Effects) - 0.4).abs() < 1e-6);
+        assert!((levels.level(Bus::Music) - 0.2).abs() < 1e-6);
+        assert!((levels.level(Bus::Ui) - 0.1).abs() < 1e-6);
+        assert!((levels.level(Bus::Voice) - 0.5).abs() < 1e-6);
+        assert!(!levels.sync(volume, false));
+    }
+
+    #[test]
+    fn muting_in_background_silences_every_bus_until_focus_returns() {
+        let volume = Volume {
+            mute_background: true,
+            ..Volume::default()
+        };
+        let levels = Levels::new(volume);
+        assert!(levels.sync(volume, false));
+        assert!(Bus::ALL.iter().all(|&bus| levels.level(bus) == 0.0));
+        assert!(levels.sync(volume, true));
+        assert!(Bus::ALL.iter().all(|&bus| levels.level(bus) == 1.0));
+    }
+
+    #[test]
+    fn on_bus_scopes_the_category_and_restores_it() {
+        let audio = Audio::silent();
+        assert_eq!(audio.bus(), Bus::Effects);
+        let inner = audio.on_bus(Bus::Ui, || audio.on_bus(Bus::Voice, || audio.bus()));
+        assert_eq!(inner, Bus::Voice);
+        assert_eq!(audio.bus(), Bus::Effects);
     }
 }

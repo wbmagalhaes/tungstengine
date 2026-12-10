@@ -12,7 +12,8 @@ pub use view::{PristineSlot, load_models, refresh_renderers, reload_model_overri
 
 pub use components::{
     Blend, Camera, DepthLayer, Faces, Hidden, Hovered, MainCam, MainCamExt, Material, Mesh,
-    Outline, ReflectionOnly, RenderSlot, Renderer, Shader, Tags,
+    Outline, OutlineFade, OutlineLook, ReflectionOnly, RenderSlot, Renderer, Shader, Tags,
+    outline_fade,
 };
 pub use gfx::GfxConfig;
 pub use mirror::{MirrorSettings, MirrorView};

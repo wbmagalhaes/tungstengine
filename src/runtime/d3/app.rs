@@ -300,9 +300,35 @@ pub fn gather_scene(world: &World) -> Scene {
         .collect();
 
     let mut outlines = Vec::new();
-    let mut outline_color = [0.0; 4];
-    let mut outline_width = 0.0;
-    for (root, o) in world.query::<&Outline>().with::<Hovered>() {
+    let mut outline_ids = Vec::new();
+    let mut outline_styles: Vec<crate::render::d3::view::OutlineStyle> = Vec::new();
+    for (root, o) in world.query::<&Outline>() {
+        let fade = world
+            .get::<crate::render::d3::OutlineFade>(root)
+            .map(|f| f.0);
+        let alpha = match fade {
+            Some(a) => a,
+            None if world.has::<Hovered>(root) => 1.0,
+            None => 0.0,
+        };
+        if alpha <= 0.0 {
+            continue;
+        }
+        let mut color = o.color.to_array();
+        color[3] *= (alpha * 16.0).round() / 16.0;
+        let style = crate::render::d3::view::OutlineStyle {
+            color,
+            width: o.width,
+            look: o.look,
+        };
+        let id = match outline_styles.iter().position(|s| *s == style) {
+            Some(i) => i + 1,
+            None if outline_styles.len() < crate::render::d3::view::MAX_OUTLINE_STYLES => {
+                outline_styles.push(style);
+                outline_styles.len()
+            }
+            None => outline_styles.len(),
+        } as u8;
         let mut stack = vec![root];
         while let Some(n) = stack.pop() {
             if let Some(c) = world.get::<Children>(n) {
@@ -323,6 +349,7 @@ pub fn gather_scene(world: &World) -> Scene {
                 if !r.outline || s.material.blend == crate::render::d3::Blend::Additive {
                     return;
                 }
+                outline_ids.push(id);
                 outlines.push(RenderItem {
                     mesh: s.mesh,
                     model,
@@ -344,8 +371,6 @@ pub fn gather_scene(world: &World) -> Scene {
                 });
             });
         }
-        outline_color = o.color.to_array();
-        outline_width = o.width;
     }
 
     let lighting = world.resource::<Lighting>().copied().unwrap_or_default();
@@ -359,8 +384,8 @@ pub fn gather_scene(world: &World) -> Scene {
         camera,
         items,
         outlines,
-        outline_color,
-        outline_width,
+        outline_ids,
+        outline_styles,
         lighting,
         time,
         post,

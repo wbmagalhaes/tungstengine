@@ -106,6 +106,7 @@ fn sync_selection_outline(world: &mut World, selected: Option<Entity>) {
             Outline {
                 color: Color::ORANGE_500,
                 width: 3.0,
+                look: tungstengine::render::d3::OutlineLook::PLAIN,
             },
         );
     }

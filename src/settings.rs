@@ -8,8 +8,12 @@ use crate::storage;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct GameSettings {
+    pub master: f32,
     pub sfx: f32,
     pub bgm: f32,
+    pub ui: f32,
+    pub voice: f32,
+    pub mute_background: bool,
     pub fullscreen: bool,
     pub vsync: bool,
     #[serde(deserialize_with = "lenient_fps_limit")]
@@ -30,8 +34,12 @@ pub const FPS_LIMIT_MAX: u32 = 1000;
 impl Default for GameSettings {
     fn default() -> Self {
         GameSettings {
+            master: 1.0,
             sfx: 1.0,
             bgm: 1.0,
+            ui: 1.0,
+            voice: 1.0,
+            mute_background: false,
             fullscreen: true,
             vsync: true,
             fps_limit: None,
@@ -45,8 +53,12 @@ impl Default for GameSettings {
 impl GameSettings {
     pub fn new(volume: Volume, fullscreen: bool) -> Self {
         GameSettings {
+            master: volume.master,
             sfx: volume.sfx,
             bgm: volume.bgm,
+            ui: volume.ui,
+            voice: volume.voice,
+            mute_background: volume.mute_background,
             fullscreen,
             ..GameSettings::default()
         }
@@ -79,15 +91,26 @@ impl GameSettings {
 
     pub fn volume(&self) -> Volume {
         Volume {
+            master: self.master,
             sfx: self.sfx,
             bgm: self.bgm,
+            ui: self.ui,
+            voice: self.voice,
+            mute_background: self.mute_background,
         }
     }
 
     pub fn parse(text: &str) -> GameSettings {
         let mut s: GameSettings = toml::from_str(text).unwrap_or_default();
-        s.sfx = s.sfx.clamp(0.0, 1.0);
-        s.bgm = s.bgm.clamp(0.0, 1.0);
+        for level in [
+            &mut s.master,
+            &mut s.sfx,
+            &mut s.bgm,
+            &mut s.ui,
+            &mut s.voice,
+        ] {
+            *level = clamp_volume(*level);
+        }
         s.mouse_sensitivity = clamp_sensitivity(s.mouse_sensitivity);
         s.fov = clamp_fov(s.fov);
         s
@@ -119,6 +142,14 @@ fn lenient_fps_limit<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::
         _ => None,
     };
     Ok(clamp_fps_limit(fps))
+}
+
+pub fn clamp_volume(level: f32) -> f32 {
+    if level.is_finite() {
+        level.clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
 }
 
 pub fn clamp_sensitivity(sensitivity: f32) -> f32 {
@@ -256,5 +287,31 @@ mod tests {
         assert!(s.vsync);
         assert_eq!(s.mouse_sensitivity, 1.0);
         assert_eq!(s.sfx, 0.5);
+    }
+
+    #[test]
+    fn older_files_get_full_master_ui_and_voice() {
+        let s = GameSettings::parse("sfx = 0.5\nbgm = 0.25\nfullscreen = false\n");
+        assert_eq!((s.master, s.ui, s.voice), (1.0, 1.0, 1.0));
+        assert!(!s.mute_background);
+        let v = s.volume();
+        assert_eq!((v.sfx, v.bgm), (0.5, 0.25));
+    }
+
+    #[test]
+    fn new_volume_fields_round_trip_and_clamp() {
+        let volume = Volume {
+            master: 0.8,
+            sfx: 0.5,
+            bgm: 0.25,
+            ui: 0.4,
+            voice: 0.6,
+            mute_background: true,
+        };
+        let s = GameSettings::new(volume, false);
+        let back = GameSettings::parse(&toml::to_string(&s).unwrap());
+        assert_eq!(back.volume(), volume);
+        let loud = GameSettings::parse("master = 3.0\nui = -1.0\nvoice = 2\n");
+        assert_eq!((loud.master, loud.ui, loud.voice), (1.0, 0.0, 1.0));
     }
 }

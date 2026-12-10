@@ -685,7 +685,11 @@ mod tests {
         menu.toggle();
         world.insert_resource(menu);
         let mut ui = UI::new();
-        let mut volume = Volume { sfx: 0.5, bgm: 0.5 };
+        let mut volume = Volume {
+            sfx: 0.5,
+            bgm: 0.5,
+            ..Volume::default()
+        };
         let nav = |f: fn(&mut NavInput)| {
             let mut n = NavInput::default();
             f(&mut n);
@@ -719,7 +723,7 @@ mod tests {
         menu.open_settings();
         world.insert_resource(menu);
         let mut ui = UI::new();
-        let mut volume = Volume { sfx: 1.0, bgm: 1.0 };
+        let mut volume = Volume::default();
         let go = |f: fn(&mut NavInput)| {
             let mut n = NavInput::default();
             f(&mut n);

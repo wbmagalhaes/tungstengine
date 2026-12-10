@@ -267,10 +267,32 @@ impl Renderer {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct OutlineLook {
+    pub pulse: f32,
+    pub pulse_speed: f32,
+    pub fade_in: f32,
+    pub fade_out: f32,
+    pub ether: f32,
+    pub gap: f32,
+}
+
+impl OutlineLook {
+    pub const PLAIN: OutlineLook = OutlineLook {
+        pulse: 0.0,
+        pulse_speed: 0.0,
+        fade_in: 0.0,
+        fade_out: 0.0,
+        ether: 0.0,
+        gap: 0.0,
+    };
+}
+
 #[derive(Component, Clone, Copy)]
 pub struct Outline {
     pub color: Color,
     pub width: f32,
+    pub look: OutlineLook,
 }
 
 impl Default for Outline {
@@ -278,8 +300,50 @@ impl Default for Outline {
         Outline {
             color: Color::rgb(255, 240, 180),
             width: 3.0,
+            look: OutlineLook::PLAIN,
         }
     }
+}
+
+#[derive(Component, Clone, Copy)]
+pub struct OutlineFade(pub f32);
+
+pub fn outline_fade(world: &mut World) -> crate::ecs::SysResult {
+    let dt = world
+        .resource::<crate::ecs::Time>()
+        .map(|t| t.dt)
+        .unwrap_or(0.0);
+    let marked: Vec<(Entity, OutlineLook, bool, f32)> = world
+        .query::<&Outline>()
+        .map(|(e, o)| {
+            (
+                e,
+                o.look,
+                world.has::<Hovered>(e),
+                world.get::<OutlineFade>(e).map_or(0.0, |f| f.0),
+            )
+        })
+        .collect();
+    for (e, look, hovered, alpha) in marked {
+        let next = if hovered {
+            if look.fade_in > 0.0 {
+                (alpha + dt / look.fade_in).min(1.0)
+            } else {
+                1.0
+            }
+        } else if look.fade_out > 0.0 {
+            alpha - dt / look.fade_out
+        } else {
+            0.0
+        };
+        if next <= 0.0 && !hovered {
+            world.remove::<Outline>(e);
+            world.remove::<OutlineFade>(e);
+        } else {
+            world.insert(e, OutlineFade(next.max(0.0)));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Component)]

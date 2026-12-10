@@ -193,8 +193,17 @@ const SHADOW_FOCUS_MAX: f32 = 40.0;
 const SHADOW_FOCUS_DEFAULT: f32 = 15.0;
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 
+const OUTLINE_UNIFORM_FLOATS: usize = 4 + view::MAX_OUTLINE_STYLES * 12;
+
+type CoverKey = (usize, usize, usize, [u32; MATERIAL_FLOATS]);
+type OutlineKey = (usize, usize, usize, [u32; MATERIAL_FLOATS], u8);
+type CoverDraw = (usize, usize, usize, wgpu::BindGroup, u64, u32);
+type OutlineDraw = (usize, usize, usize, wgpu::BindGroup, u64, u32, u8);
+
+const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg8Unorm;
+
 const OUTLINE_WGSL: &str = r#"
-struct O { color: vec4<f32>, params: vec4<f32> };
+struct O { params: vec4<f32>, colors: array<vec4<f32>, 8>, widths: array<vec4<f32>, 8>, looks: array<vec4<f32>, 8> };
 @group(0) @binding(0) var<uniform> o: O;
 @group(0) @binding(1) var mask: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
@@ -218,21 +227,68 @@ fn vs(@builtin(vertex_index) i: u32) -> VsOut {
     return out;
 }
 
+fn id_at(px: vec2<i32>, size: vec2<i32>) -> i32 {
+    let p = clamp(px, vec2<i32>(0, 0), size - vec2<i32>(1, 1));
+    return i32(round(textureLoad(mask, p, 0).r * 255.0));
+}
+
+fn hash(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(p, vec2<f32>(12.9898, 78.233))) * 43758.5453);
+}
+
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
-    let center = textureSample(mask, samp, in.uv).r;
-    let texel = o.params.xy;
-    let r = o.params.z;
-    var m = 0.0;
-    for (var k = 0; k < 16; k = k + 1) {
-        let ang = f32(k) / 16.0 * 6.2831853;
-        let off = vec2<f32>(cos(ang), sin(ang)) * texel * r;
-        m = max(m, textureSample(mask, samp, in.uv + off).r);
+    let size = vec2<i32>(round(1.0 / o.params.xy));
+    let px = vec2<i32>(in.uv * vec2<f32>(size));
+    let here = textureLoad(mask, px, 0);
+    if (here.g > 0.5 || i32(round(here.r * 255.0)) != 0) {
+        return vec4<f32>(0.0);
     }
-    let outside = 1.0 - step(0.5, center);
-    let edge = step(0.5, m);
-    let a = outside * edge * o.color.a;
-    return vec4<f32>(o.color.rgb, a);
+    let reach = o.params.w;
+    let time = o.params.z;
+    let steps = i32(clamp(ceil(reach), 1.0, 16.0));
+    var found = 0;
+    var dist = 0.0;
+    for (var s = 1; s <= steps && found == 0; s = s + 1) {
+        let d = reach * f32(s) / f32(steps);
+        for (var k = 0; k < 16; k = k + 1) {
+            let ang = f32(k) / 16.0 * 6.2831853;
+            let off = vec2<i32>(round(vec2<f32>(cos(ang), sin(ang)) * d));
+            let id = id_at(px + off, size);
+            if (id >= 1 && id <= 8) {
+                found = id;
+                dist = d;
+                break;
+            }
+        }
+    }
+    if (found == 0) {
+        return vec4<f32>(0.0);
+    }
+    let w = o.widths[found - 1];
+    let look = o.looks[found - 1];
+    let c = o.colors[found - 1];
+    let width = w.x + w.y * (0.5 + 0.5 * sin(time * w.z));
+    let ether = look.x;
+    let gap = w.w;
+    let soft = width * (1.0 + ether);
+    var a = 0.0;
+    if (dist <= soft + 0.5) {
+        a = 1.0;
+    }
+    if (gap > 0.0) {
+        let outer = width + 0.5 + gap;
+        let ring = max(1.0, width * 0.5);
+        if (dist > outer && dist <= outer + ring) {
+            a = 0.8;
+        }
+    }
+    if (ether > 0.0 && a > 0.0) {
+        let fall = clamp(1.0 - dist / (soft + 1.0), 0.0, 1.0);
+        let n = hash(floor(vec2<f32>(px) / 2.0) + floor(time * 12.0));
+        a = a * mix(1.0, fall * (0.55 + 0.45 * n), ether);
+    }
+    return vec4<f32>(c.rgb, c.a * a);
 }
 "#;
 
@@ -528,6 +584,7 @@ struct ShaderProgram {
     pipelines: Vec<wgpu::RenderPipeline>,
     additive: Vec<wgpu::RenderPipeline>,
     mask: Vec<wgpu::RenderPipeline>,
+    cover: Vec<wgpu::RenderPipeline>,
     skinned: Option<SkinnedPipelines>,
     has_params: bool,
 }
@@ -536,12 +593,13 @@ struct SkinnedPipelines {
     pipelines: Vec<wgpu::RenderPipeline>,
     additive: Vec<wgpu::RenderPipeline>,
     mask: Vec<wgpu::RenderPipeline>,
+    cover: Vec<wgpu::RenderPipeline>,
 }
 
 const MASK_FRAGMENT_WGSL: &str = r#"
 @fragment
 fn fs() -> @location(0) vec4<f32> {
-    return vec4<f32>(1.0, 0.0, 0.0, 1.0);
+    return vec4<f32>(1.0, 1.0, 0.0, 1.0);
 }
 "#;
 
@@ -580,6 +638,13 @@ impl ShaderProgram {
         match (&self.skinned, skinned) {
             (Some(s), true) => &s.mask[layer],
             _ => &self.mask[layer],
+        }
+    }
+
+    fn cover(&self, layer: usize, skinned: bool) -> &wgpu::RenderPipeline {
+        match (&self.skinned, skinned) {
+            (Some(s), true) => &s.cover[layer],
+            _ => &self.cover[layer],
         }
     }
 }
@@ -879,7 +944,7 @@ fn make_msaa(device: &wgpu::Device, size: (u32, u32), samples: u32) -> MsTargets
     let color = Some(mk(HDR_FORMAT));
     let depth_target = Some(mk(DEPTH_TARGET));
     let depth = Some(mk(wgpu::TextureFormat::Depth32Float));
-    let mask = Some(mk(wgpu::TextureFormat::R8Unorm));
+    let mask = Some(mk(MASK_FORMAT));
     MsTargets {
         color,
         depth_target,
@@ -959,7 +1024,7 @@ fn make_mask(device: &wgpu::Device, size: (u32, u32)) -> wgpu::TextureView {
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::R8Unorm,
+        format: MASK_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
@@ -1989,7 +2054,7 @@ impl Gfx {
         });
         let outline_uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("outline-uniform"),
-            size: 32,
+            size: OUTLINE_UNIFORM_FLOATS as u64 * 4,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -2359,6 +2424,7 @@ impl Gfx {
             pipelines: base.pipelines,
             additive: base.additive,
             mask: base.mask,
+            cover: base.cover,
             skinned,
             stages,
             has_params,
@@ -2489,50 +2555,68 @@ impl Gfx {
                 additive.push(make(cull, false, layer, true));
             }
         }
-        let mask: Vec<wgpu::RenderPipeline> = (0..DEPTH_LAYERS)
-            .map(|layer| {
-                self.gpu
-                    .device
-                    .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                        label: Some("scene-mask-pipeline"),
-                        layout: Some(layout),
-                        vertex: wgpu::VertexState {
-                            module: vs,
-                            entry_point: Some("main"),
-                            compilation_options: Default::default(),
-                            buffers: &buffers,
-                        },
-                        primitive: wgpu::PrimitiveState::default(),
-                        depth_stencil: Some(wgpu::DepthStencilState {
-                            format: wgpu::TextureFormat::Depth32Float,
-                            depth_write_enabled: Some(false),
-                            depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                            stencil: wgpu::StencilState::default(),
-                            bias: mask_depth_bias(layer, rows),
-                        }),
-                        multisample: wgpu::MultisampleState {
-                            count: self.samples,
-                            ..Default::default()
-                        },
-                        fragment: Some(wgpu::FragmentState {
-                            module: mask_fs,
-                            entry_point: Some("fs"),
-                            compilation_options: Default::default(),
-                            targets: &[Some(wgpu::ColorTargetState {
-                                format: wgpu::TextureFormat::R8Unorm,
-                                blend: None,
-                                write_mask: wgpu::ColorWrites::ALL,
-                            })],
-                        }),
-                        multiview_mask: None,
-                        cache: None,
-                    })
-            })
-            .collect();
+        let mask_set = |write: wgpu::ColorWrites,
+                        blend: Option<wgpu::BlendState>|
+         -> Vec<wgpu::RenderPipeline> {
+            (0..DEPTH_LAYERS)
+                .map(|layer| {
+                    self.gpu
+                        .device
+                        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                            label: Some("scene-mask-pipeline"),
+                            layout: Some(layout),
+                            vertex: wgpu::VertexState {
+                                module: vs,
+                                entry_point: Some("main"),
+                                compilation_options: Default::default(),
+                                buffers: &buffers,
+                            },
+                            primitive: wgpu::PrimitiveState::default(),
+                            depth_stencil: Some(wgpu::DepthStencilState {
+                                format: wgpu::TextureFormat::Depth32Float,
+                                depth_write_enabled: Some(false),
+                                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                                stencil: wgpu::StencilState::default(),
+                                bias: mask_depth_bias(layer, rows),
+                            }),
+                            multisample: wgpu::MultisampleState {
+                                count: self.samples,
+                                ..Default::default()
+                            },
+                            fragment: Some(wgpu::FragmentState {
+                                module: mask_fs,
+                                entry_point: Some("fs"),
+                                compilation_options: Default::default(),
+                                targets: &[Some(wgpu::ColorTargetState {
+                                    format: MASK_FORMAT,
+                                    blend,
+                                    write_mask: write,
+                                })],
+                            }),
+                            multiview_mask: None,
+                            cache: None,
+                        })
+                })
+                .collect()
+        };
+        let constant = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Constant,
+            dst_factor: wgpu::BlendFactor::Zero,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let mask = mask_set(
+            wgpu::ColorWrites::RED,
+            Some(wgpu::BlendState {
+                color: constant,
+                alpha: constant,
+            }),
+        );
+        let cover = mask_set(wgpu::ColorWrites::GREEN, None);
         SkinnedPipelines {
             pipelines,
             additive,
             mask,
+            cover,
         }
     }
 
@@ -3529,18 +3613,71 @@ impl Gfx {
         };
 
         let nprog = self.programs.len();
-        let mut outline_groups: FastMap<
-            (usize, usize, usize, [u32; MATERIAL_FLOATS]),
-            Vec<Instance>,
-        > = FastMap::default();
+        let mut outline_groups: FastMap<OutlineKey, Vec<Instance>> = FastMap::default();
         let outlines = self.remap_skinned(&scene.outlines).into_owned();
-        for item in &outlines {
+        for (n, item) in outlines.iter().enumerate() {
+            let style = scene.outline_ids.get(n).copied().unwrap_or(1);
             let idx = item.mesh.index();
             if (idx >= self.meshes.len() && idx < VIRTUAL_MESH) || nprog == 0 {
                 continue;
             }
             let prog = (item.shader.0 as usize).min(nprog - 1);
             outline_groups
+                .entry((
+                    prog,
+                    idx,
+                    item.layer.index(),
+                    std::array::from_fn(|i| item.params[i].to_bits()),
+                    style,
+                ))
+                .or_default()
+                .push(Instance {
+                    model: item.model.to_cols_array_2d(),
+                    color: item.color.to_array(),
+                    shader: item.shader.0,
+                    mr: [item.metallic, item.roughness],
+                    uvt: [
+                        item.uv_scale[0],
+                        item.uv_scale[1],
+                        item.uv_offset[0],
+                        item.uv_offset[1],
+                    ],
+                    emissive: item.emissive,
+                    cell: item.cell,
+                });
+        }
+        let (outline_packed, outline_ranges) =
+            pack_instances(outline_groups.values().map(|insts| insts.as_slice()));
+        let (outline_buffer, outline_base) = self.upload_instances(&outline_packed);
+        let outline_draws: Vec<OutlineDraw> = outline_groups
+            .keys()
+            .zip(outline_ranges)
+            .map(|(&(prog, mesh, layer, bits, style), (offset, count))| {
+                let params: [f32; MATERIAL_FLOATS] = bits.map(f32::from_bits);
+                (
+                    prog,
+                    mesh,
+                    layer,
+                    self.pooled_params(bytemuck::cast_slice(&params)),
+                    outline_base + offset,
+                    count,
+                    style,
+                )
+            })
+            .collect();
+        let mut cover_groups: FastMap<CoverKey, Vec<Instance>> = FastMap::default();
+        for item in items.iter().filter(|i| {
+            !i.outline_occlude
+                && i.visible
+                && i.color.a > 0.01
+                && i.blend == crate::render::d3::Blend::Opaque
+        }) {
+            let idx = item.mesh.index();
+            if (idx >= self.meshes.len() && idx < VIRTUAL_MESH) || nprog == 0 {
+                continue;
+            }
+            let prog = (item.shader.0 as usize).min(nprog - 1);
+            cover_groups
                 .entry((
                     prog,
                     idx,
@@ -3563,12 +3700,12 @@ impl Gfx {
                     cell: item.cell,
                 });
         }
-        let (outline_packed, outline_ranges) =
-            pack_instances(outline_groups.values().map(|insts| insts.as_slice()));
-        let (outline_buffer, outline_base) = self.upload_instances(&outline_packed);
-        let outline_draws: Vec<(usize, usize, usize, wgpu::BindGroup, u64, u32)> = outline_groups
+        let (cover_packed, cover_ranges) =
+            pack_instances(cover_groups.values().map(|insts| insts.as_slice()));
+        let (cover_buffer, cover_base) = self.upload_instances(&cover_packed);
+        let cover_draws: Vec<CoverDraw> = cover_groups
             .keys()
-            .zip(outline_ranges)
+            .zip(cover_ranges)
             .map(|(&(prog, mesh, layer, bits), (offset, count))| {
                 let params: [f32; MATERIAL_FLOATS] = bits.map(f32::from_bits);
                 (
@@ -3576,23 +3713,49 @@ impl Gfx {
                     mesh,
                     layer,
                     self.pooled_params(bytemuck::cast_slice(&params)),
-                    outline_base + offset,
+                    cover_base + offset,
                     count,
                 )
             })
             .collect();
-        let draw_outline = scene.outline_width > 0.0 && !outline_draws.is_empty();
+        let draw_outline =
+            scene.outline_styles.iter().any(|s| s.width > 0.0) && !outline_draws.is_empty();
         if draw_outline {
-            let u = [
-                scene.outline_color[0],
-                scene.outline_color[1],
-                scene.outline_color[2],
-                scene.outline_color[3],
-                1.0 / self.scene_size.0 as f32,
-                1.0 / self.scene_size.1 as f32,
-                scene.outline_width * self.scene_size.1 as f32 / self.window_size().1 as f32,
-                0.0,
-            ];
+            let scale = self.scene_size.1 as f32 / self.window_size().1 as f32;
+            let mut u = [0.0f32; OUTLINE_UNIFORM_FLOATS];
+            u[0] = 1.0 / self.scene_size.0 as f32;
+            u[1] = 1.0 / self.scene_size.1 as f32;
+            let colors = 4;
+            let widths = 4 + view::MAX_OUTLINE_STYLES * 4;
+            let mut reach = 0.0f32;
+            let looks = 4 + view::MAX_OUTLINE_STYLES * 8;
+            for (i, st) in scene.outline_styles.iter().enumerate() {
+                let l = st.look;
+                let width = st.width * scale;
+                let pulse = l.pulse * scale;
+                let gap = if l.gap > 0.0 {
+                    (l.gap * scale).max(1.5)
+                } else {
+                    0.0
+                };
+                u[colors + i * 4..colors + i * 4 + 4].copy_from_slice(&st.color);
+                u[widths + i * 4..widths + i * 4 + 4].copy_from_slice(&[
+                    width,
+                    pulse,
+                    l.pulse_speed,
+                    gap,
+                ]);
+                u[looks + i * 4] = l.ether;
+                let full = width + pulse;
+                let ring = if gap > 0.0 {
+                    full + 0.5 + gap + (full * 0.5).max(1.0)
+                } else {
+                    0.0
+                };
+                reach = reach.max(full * (1.0 + l.ether)).max(ring);
+            }
+            u[2] = scene.time;
+            u[3] = reach + 1.0;
             self.gpu
                 .queue
                 .write_buffer(&self.outline_uniform, 0, bytemuck::cast_slice(&u));
@@ -3841,7 +4004,14 @@ impl Gfx {
                     multiview_mask: None,
                 });
                 pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                for (prog, mesh_idx, layer, params, offset, count) in &outline_draws {
+                for (prog, mesh_idx, layer, params, offset, count, style) in &outline_draws {
+                    let v = *style as f64 / 255.0;
+                    pass.set_blend_constant(wgpu::Color {
+                        r: v,
+                        g: v,
+                        b: v,
+                        a: v,
+                    });
                     let (vertices, mesh) = self.geometry(*mesh_idx);
                     let skin = self.vertex_skin(*mesh_idx);
                     pass.set_pipeline(self.programs[*prog].mask(*layer, skin.is_some()));
@@ -3859,6 +4029,30 @@ impl Gfx {
                     );
                     pass.set_vertex_buffer(0, vertices.slice(..));
                     pass.set_vertex_buffer(1, instance_slice(&outline_buffer, *offset, *count));
+                    if let Some(skin) = skin {
+                        pass.set_vertex_buffer(2, skin.slice(..));
+                    }
+                    pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..mesh.count, 0, 0..*count);
+                }
+                for (prog, mesh_idx, layer, params, offset, count) in &cover_draws {
+                    let (vertices, mesh) = self.geometry(*mesh_idx);
+                    let skin = self.vertex_skin(*mesh_idx);
+                    pass.set_pipeline(self.programs[*prog].cover(*layer, skin.is_some()));
+                    if self.programs[*prog].has_params {
+                        pass.set_bind_group(1, params, &[]);
+                    } else {
+                        pass.set_bind_group(1, &self.default_material_bg, &[]);
+                    }
+                    pass.set_bind_group(
+                        2,
+                        self.mesh_textures
+                            .get(self.source_mesh(*mesh_idx))
+                            .unwrap_or(&self.plain_texture),
+                        &[],
+                    );
+                    pass.set_vertex_buffer(0, vertices.slice(..));
+                    pass.set_vertex_buffer(1, instance_slice(&cover_buffer, *offset, *count));
                     if let Some(skin) = skin {
                         pass.set_vertex_buffer(2, skin.slice(..));
                     }
