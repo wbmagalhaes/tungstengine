@@ -1252,6 +1252,8 @@ impl Frustum {
     }
 }
 
+type MergeGroup<'a> = (Option<Vec<u32>>, &'a Vec<String>, Vec<usize>);
+
 impl MeshRegistry {
     pub fn new() -> Self {
         let mut reg = MeshRegistry::default();
@@ -1295,7 +1297,7 @@ impl MeshRegistry {
         let names = self.names.get(path).cloned().unwrap_or_default();
         let tags = self.tags.get(path).cloned().unwrap_or_default();
         let no_tags = Vec::new();
-        let mut groups: Vec<(Option<Vec<u32>>, &Vec<String>, Vec<usize>)> = Vec::new();
+        let mut groups: Vec<MergeGroup> = Vec::new();
         for (i, part) in parts.iter().enumerate() {
             let name = names.get(i).map_or("", String::as_str);
             let tag = tags.get(i).unwrap_or(&no_tags);
