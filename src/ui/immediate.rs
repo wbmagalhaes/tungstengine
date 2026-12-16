@@ -1,6 +1,8 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use smallvec::SmallVec;
+
 use crate::ecs::prelude::*;
 use crate::particles::{ParticleEffect, Particles};
 use crate::sprites::SharedSprites;
@@ -201,7 +203,14 @@ pub struct UI {
 
 #[derive(Default)]
 struct WrapCache {
-    entries: Vec<(u64, Vec<(usize, usize)>)>,
+    entries: SmallVec<[WrapEntry; WRAP_CACHE_CAP]>,
+    clock: u64,
+}
+
+struct WrapEntry {
+    key: u64,
+    used: u64,
+    lines: Vec<(usize, usize)>,
 }
 
 const WRAP_CACHE_CAP: usize = 8;
@@ -1263,20 +1272,24 @@ impl UI {
     ) -> R {
         let key = key_hash((text, f, px.to_bits(), max_w.to_bits()));
         {
-            let mut cache = self.wrap_cache.borrow_mut();
-            if let Some(i) = cache.entries.iter().position(|(k, _)| *k == key) {
-                let e = cache.entries.remove(i);
-                cache.entries.push(e);
-                return use_lines(&cache.entries.last().unwrap().1);
+            let cache = &mut *self.wrap_cache.borrow_mut();
+            if let Some(e) = cache.entries.iter_mut().find(|e| e.key == key) {
+                cache.clock += 1;
+                e.used = cache.clock;
+                return use_lines(&e.lines);
             }
         }
         let lines = self.wrap_compute(f, px, text, max_w);
         let out = use_lines(&lines);
-        let mut cache = self.wrap_cache.borrow_mut();
-        if cache.entries.len() >= WRAP_CACHE_CAP {
-            cache.entries.remove(0);
+        let cache = &mut *self.wrap_cache.borrow_mut();
+        if cache.entries.len() >= WRAP_CACHE_CAP
+            && let Some((oldest, _)) = cache.entries.iter().enumerate().min_by_key(|(_, e)| e.used)
+        {
+            cache.entries.swap_remove(oldest);
         }
-        cache.entries.push((key, lines));
+        cache.clock += 1;
+        let used = cache.clock;
+        cache.entries.push(WrapEntry { key, used, lines });
         out
     }
 

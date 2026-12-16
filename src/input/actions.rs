@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 
@@ -22,8 +23,8 @@ pub enum Binding {
 #[derive(Clone, Debug)]
 struct ActionEntry {
     name: String,
-    defaults: Vec<Binding>,
-    current: Vec<Binding>,
+    defaults: SmallVec<[Binding; 4]>,
+    current: SmallVec<[Binding; 4]>,
     locked: bool,
 }
 
@@ -57,8 +58,8 @@ impl Actions {
         let name = action.name();
         let entry = ActionEntry {
             name: name.to_string(),
-            defaults: defaults.to_vec(),
-            current: defaults.to_vec(),
+            defaults: defaults.into(),
+            current: defaults.into(),
             locked: false,
         };
         match self.index.get(name) {
@@ -136,7 +137,7 @@ impl Actions {
     pub fn rebind(&mut self, name: &str, bindings: &[Binding]) -> bool {
         match self.index.get(name) {
             Some(&i) => {
-                self.list[i].current = bindings.to_vec();
+                self.list[i].current = bindings.into();
                 true
             }
             None => false,
@@ -169,7 +170,7 @@ impl Actions {
                 .list
                 .iter()
                 .filter(|a| a.current != a.defaults)
-                .map(|a| (a.name.clone(), a.current.clone()))
+                .map(|a| (a.name.clone(), a.current.to_vec()))
                 .collect(),
             nav: (self.nav != NavBindings::default()).then(|| self.nav.clone()),
         };

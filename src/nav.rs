@@ -210,14 +210,13 @@ impl WalkGrid {
 
         while let Some((_, cur)) = open.pop() {
             if cur == goal {
-                let mut path = vec![cur];
+                let mut path = Vec::new();
                 let mut c = cur;
                 while let Some(&p) = came.get(&c) {
-                    path.push(p);
+                    path.push(c);
                     c = p;
                 }
                 path.reverse();
-                path.remove(0);
                 return Some(path);
             }
 

@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::path::Path;
 
 use crate::ecs::prelude::*;
@@ -10,7 +11,7 @@ pub struct Dialog {
     runner: Option<YarnRunner>,
     actors: Actors,
     using_runner: bool,
-    queue: Vec<String>,
+    queue: VecDeque<String>,
     pending_reveals: Vec<String>,
     pending_flags: Vec<String>,
     pending_sfx: Vec<String>,
@@ -112,18 +113,18 @@ impl Dialog {
         self.using_runner = false;
         self.speaker = None;
         self.options.clear();
-        self.queue = lines;
+        self.queue = lines.into();
         self.active = !self.queue.is_empty();
         self.pop();
     }
 
     fn pop(&mut self) {
-        if self.queue.is_empty() {
-            self.active = false;
-        } else {
-            self.text = self.queue.remove(0);
+        if let Some(line) = self.queue.pop_front() {
+            self.text = line;
             self.elapsed = 0.0;
             self.spoken = 0;
+        } else {
+            self.active = false;
         }
     }
 

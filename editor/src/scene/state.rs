@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use glam::Vec3;
@@ -123,7 +123,7 @@ pub struct EditorState {
     pub expanded: HashSet<Vec<usize>>,
     pub menu: MenuState,
     pub modal: Option<Modal>,
-    pub history: Vec<Vec<GameObjDef>>,
+    pub history: VecDeque<Vec<GameObjDef>>,
     pub snap: bool,
     pub hidden: HashSet<(Uuid, Vec<usize>)>,
     pub tree_follow: Option<Vec<usize>>,
@@ -171,7 +171,7 @@ impl EditorState {
             expanded: HashSet::new(),
             menu: MenuState::default(),
             modal: None,
-            history: Vec::new(),
+            history: VecDeque::new(),
             snap: false,
             hidden: HashSet::new(),
             tree_follow: None,

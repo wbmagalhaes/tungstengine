@@ -3,7 +3,7 @@ use glam::Vec3;
 use crate::color::Color;
 use crate::ecs::{Component, Entity, Transform, World};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Mesh(pub u32);
 
 impl Mesh {

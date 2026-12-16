@@ -3219,6 +3219,7 @@ dependencies = [
  "rodio",
  "serde",
  "serde_json",
+ "smallvec",
  "toml",
  "uuid 1.23.3",
  "wasm-bindgen",

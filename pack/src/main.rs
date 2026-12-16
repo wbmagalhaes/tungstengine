@@ -1,3 +1,5 @@
+use std::fs::File;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -107,16 +109,22 @@ fn header(path: &str, size: u64) -> Result<[u8; 512], String> {
 }
 
 fn write_tar(game: &Path, files: &[String], out: &Path) -> Result<u64, String> {
-    let mut tar = Vec::new();
+    let fail = |e: std::io::Error| format!("{}: {e}", out.display());
+    let mut tar = BufWriter::with_capacity(1 << 20, File::create(out).map_err(fail)?);
+    let mut size = 0;
+    let mut put = |bytes: &[u8]| {
+        size += bytes.len() as u64;
+        tar.write_all(bytes).map_err(fail)
+    };
     for file in files {
         let body = std::fs::read(game.join(file)).map_err(|e| format!("{file}: {e}"))?;
-        tar.extend_from_slice(&header(file, body.len() as u64)?);
-        tar.extend_from_slice(&body);
-        tar.resize(tar.len().div_ceil(512) * 512, 0);
+        put(&header(file, body.len() as u64)?)?;
+        put(&body)?;
+        put(&[0u8; 512][..body.len().next_multiple_of(512) - body.len()])?;
     }
-    tar.extend_from_slice(&[0u8; 1024]);
-    std::fs::write(out, &tar).map_err(|e| format!("{}: {e}", out.display()))?;
-    Ok(tar.len() as u64)
+    put(&[0u8; 1024])?;
+    tar.flush().map_err(fail)?;
+    Ok(size)
 }
 
 fn run(game: &Path, out: &Path) -> Result<(), String> {

@@ -1809,28 +1809,18 @@ pub fn load_glb(path: &str) -> Option<LoadedModel> {
     }
 
     // animated node set -> compact joint list
-    let mut animated: Vec<usize> = Vec::new();
+    let mut is_animated = vec![false; node_count];
     for skin in gltf.skins() {
         for joint in skin.joints() {
-            if !animated.contains(&joint.index()) {
-                animated.push(joint.index());
-            }
+            is_animated[joint.index()] = true;
         }
     }
     for anim in gltf.animations() {
         for ch in anim.channels() {
-            let n = ch.target().node().index();
-            if !animated.contains(&n) {
-                animated.push(n);
-            }
+            is_animated[ch.target().node().index()] = true;
         }
     }
-
-    animated.sort_unstable();
-    let mut is_animated = vec![false; node_count];
-    for &n in &animated {
-        is_animated[n] = true;
-    }
+    let mut animated: Vec<usize> = (0..node_count).filter(|&n| is_animated[n]).collect();
 
     // order joints parent-before-child: sort by count of animated ancestors
     let depth = |start: usize| -> usize {

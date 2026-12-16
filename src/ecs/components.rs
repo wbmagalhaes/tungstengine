@@ -1,4 +1,5 @@
 use glam::{Mat4, Quat, Vec3};
+use smallvec::SmallVec;
 
 use crate::ecs::{Component, Entity, World};
 
@@ -86,7 +87,7 @@ impl GlobalTransform {
 pub struct Parent(pub Entity);
 
 #[derive(Component, Clone, Default)]
-pub struct Children(pub Vec<Entity>);
+pub struct Children(pub SmallVec<[Entity; 4]>);
 
 #[derive(Component, Clone, Copy, Default)]
 pub struct Static;

@@ -391,16 +391,16 @@ pub fn snapshot(world: &World) -> Option<Vec<GameObjDef>> {
 
 pub fn remember(world: &mut World, snap: Vec<GameObjDef>) {
     if let Ok(s) = world.resource_mut::<EditorState>() {
-        s.history.push(snap);
+        s.history.push_back(snap);
         if s.history.len() > UNDO_MAX {
-            s.history.remove(0);
+            s.history.pop_front();
         }
     }
 }
 
 pub fn undo(world: &mut World) {
     let Some((defs, ents)) = world.resource_mut::<EditorState>().ok().and_then(|s| {
-        let defs = s.history.pop()?;
+        let defs = s.history.pop_back()?;
         let ents: Vec<Entity> = s.placed.iter().map(|p| p.entity).collect();
         Some((defs, ents))
     }) else {

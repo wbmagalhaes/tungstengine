@@ -8,7 +8,7 @@ pub fn set_parent(world: &mut World, child: Entity, parent: Entity) {
             c.0.push(child);
         }
     } else {
-        world.insert(parent, Children(vec![child]));
+        world.insert(parent, Children(smallvec::smallvec![child]));
     }
 }
 

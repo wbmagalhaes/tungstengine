@@ -219,7 +219,7 @@ impl World {
         if let Some(p) = self.get::<Parent>(e).map(|p| p.0)
             && let Some(c) = self.get_mut::<Children>(p)
         {
-            c.0.retain(|&x| x != e);
+            c.0.retain(|x| *x != e);
         }
         let mut stack = vec![e];
         while let Some(n) = stack.pop() {

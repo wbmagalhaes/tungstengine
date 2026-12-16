@@ -1,3 +1,5 @@
+use smallvec::SmallVec;
+
 use crate::ecs::prelude::*;
 use crate::ecs::{FastMap, Transform};
 
@@ -20,7 +22,7 @@ pub struct TriggerEvents {
 
 struct Tracked {
     at: Placed,
-    inside: Vec<Entity>,
+    inside: SmallVec<[Entity; 4]>,
     stamp: u32,
 }
 
@@ -126,7 +128,7 @@ impl Triggers3D {
             }
             let tracked = self.sources.entry(e).or_insert_with(|| Tracked {
                 at,
-                inside: Vec::new(),
+                inside: SmallVec::new(),
                 stamp,
             });
             tracked.at = at;
