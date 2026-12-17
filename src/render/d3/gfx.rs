@@ -1226,6 +1226,7 @@ fn make_camera_bind_group(
 }
 
 pub struct Gfx {
+    capture: Option<CaptureRequest>,
     shadow_size: u32,
     instance_arena: Option<wgpu::Buffer>,
     instance_cursor: u64,
@@ -2319,6 +2320,7 @@ impl Gfx {
         });
 
         let mut gfx = Gfx {
+            capture: None,
             gpu,
             _sprite_textures: sprite_textures,
             ui_renderer,
@@ -3498,6 +3500,10 @@ impl Gfx {
         self.last_stats
     }
 
+    pub fn capture(&mut self, request: CaptureRequest) {
+        self.capture = Some(request);
+    }
+
     pub fn timing(&self) -> RenderTiming {
         self.last_timing
     }
@@ -4399,7 +4405,14 @@ impl Gfx {
             pass.draw(0..3, 0..1);
         }
 
+        let capture = self.capture.take().and_then(|c| {
+            let readback = Readback::encode(&self.gpu.device, &mut encoder, &frame.texture)?;
+            Some((c, readback))
+        });
         self.submit(encoder, timing);
+        if let Some((c, readback)) = capture {
+            readback.save(&self.gpu.device, &c);
+        }
         let presenting = Instant::now();
         frame.present();
         timing.present = elapsed_ms(presenting);
@@ -4677,5 +4690,107 @@ mod tests {
         assert_eq!(texture_key(Some(1), None, 4), (2, 0));
         assert_eq!(texture_key(Some(0), Some(2), 4), (1, 3));
         assert_eq!(texture_key(Some(3), None, 4), (0, 0));
+    }
+}
+
+#[derive(Resource, Clone, Debug)]
+pub struct CaptureRequest {
+    pub path: std::path::PathBuf,
+    pub crop: [f32; 4],
+}
+
+struct Readback {
+    buffer: wgpu::Buffer,
+    width: u32,
+    height: u32,
+    row: u32,
+    bgra: bool,
+}
+
+impl Readback {
+    fn encode(
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+    ) -> Option<Readback> {
+        if !texture.usage().contains(wgpu::TextureUsages::COPY_SRC) {
+            log::error!("capture: surface has no COPY_SRC");
+            return None;
+        }
+        let (width, height) = (texture.width(), texture.height());
+        let bgra = matches!(
+            texture.format(),
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        );
+        let row = (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("capture"),
+            size: (row * height) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        Some(Readback {
+            buffer,
+            width,
+            height,
+            row,
+            bgra,
+        })
+    }
+
+    fn save(self, device: &wgpu::Device, c: &CaptureRequest) {
+        let slice = self.buffer.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        if let Err(e) = device.poll(wgpu::PollType::wait_indefinitely()) {
+            log::error!("capture: {e}");
+            return;
+        }
+        let data = slice.get_mapped_range();
+        let [fx, fy, fw, fh] = c.crop;
+        let x0 = ((fx.clamp(0.0, 1.0)) * self.width as f32) as u32;
+        let y0 = ((fy.clamp(0.0, 1.0)) * self.height as f32) as u32;
+        let w = ((fw * self.width as f32) as u32).clamp(1, self.width - x0);
+        let h = ((fh * self.height as f32) as u32).clamp(1, self.height - y0);
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in y0..y0 + h {
+            let start = (y * self.row + x0 * 4) as usize;
+            for px in data[start..start + (w * 4) as usize].chunks_exact(4) {
+                if self.bgra {
+                    out.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                } else {
+                    out.extend_from_slice(&[px[0], px[1], px[2], 255]);
+                }
+            }
+        }
+        drop(data);
+        self.buffer.unmap();
+        if let Some(dir) = c.path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = image::save_buffer(&c.path, &out, w, h, image::ExtendedColorType::Rgba8) {
+            log::error!("capture {}: {e}", c.path.display());
+        }
     }
 }

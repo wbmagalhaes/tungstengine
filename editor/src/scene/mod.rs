@@ -507,6 +507,44 @@ pub fn scene_objects(world: &World) -> Vec<(uuid::Uuid, String)> {
         .collect()
 }
 
+pub struct Instance {
+    pub entity: Entity,
+    pub key: String,
+    pub room: String,
+}
+
+pub fn instances(world: &World) -> Vec<Instance> {
+    let Ok(s) = world.resource::<EditorState>() else {
+        return Vec::new();
+    };
+    let Ok(prefabs) = world.resource::<scene::Prefabs>() else {
+        return Vec::new();
+    };
+    let by_id: std::collections::HashMap<uuid::Uuid, Entity> = world
+        .query::<(&scene::SceneId,)>()
+        .map(|(e, id)| (id.0, e))
+        .collect();
+    let mut out = Vec::new();
+    for p in &s.placed {
+        let room = placed_label(world, p);
+        let mut stack = vec![&p.def];
+        while let Some(def) = stack.pop() {
+            if let Some(from) = def.from
+                && let Some(prefab) = prefabs.get(&from)
+                && let Some(&entity) = by_id.get(&def.id)
+            {
+                out.push(Instance {
+                    entity,
+                    key: prefab.key.clone(),
+                    room: room.clone(),
+                });
+            }
+            stack.extend(def.children.iter());
+        }
+    }
+    out
+}
+
 pub fn scene_object(world: &World, id: uuid::Uuid) -> Option<scene::GameObjDef> {
     let s = world.resource::<EditorState>().ok()?;
     s.placed
@@ -532,7 +570,7 @@ pub fn pick_object(world: &World) -> Option<uuid::Uuid> {
     pick::pick(world, &s.placed, &ray).map(|(i, _)| s.placed[i].def.id)
 }
 
-fn subtree_sphere(world: &World, root: Entity) -> Option<(glam::Vec3, f32)> {
+pub fn subtree_sphere(world: &World, root: Entity) -> Option<(glam::Vec3, f32)> {
     let meshes = world.resource::<MeshRegistry>().ok()?;
     let under = |e: Entity| {
         let mut cur = Some(e);

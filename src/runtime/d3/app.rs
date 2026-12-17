@@ -940,6 +940,12 @@ impl ApplicationHandler for App {
                     if let Ok(meshes) = self.world.resource_mut::<MeshRegistry>() {
                         gfx.sync_meshes(meshes);
                     }
+                    if let Some(c) = self
+                        .world
+                        .remove_resource::<crate::render::d3::CaptureRequest>()
+                    {
+                        gfx.capture(c);
+                    }
                     synced = Instant::now();
                     gfx.render(
                         &scene,

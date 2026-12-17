@@ -15,7 +15,7 @@ pub use components::{
     Outline, OutlineFade, OutlineLook, ReflectionOnly, RenderSlot, Renderer, Shader, Tags,
     outline_fade,
 };
-pub use gfx::GfxConfig;
+pub use gfx::{CaptureRequest, GfxConfig};
 pub use mirror::{MirrorSettings, MirrorView};
 pub use post::{PostChain, PostPass, PostRegistry, PostResolution};
 pub use resolution::{RenderResolution, UpscaleFilter};

@@ -1,4 +1,5 @@
 pub mod model_viewer;
+pub mod review;
 pub mod sound_editor;
 
 use tungstengine::ecs::prelude::*;
