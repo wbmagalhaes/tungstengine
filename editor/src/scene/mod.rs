@@ -380,6 +380,7 @@ fn doc_title(world: &World) -> String {
 }
 
 pub fn frame_ui(world: &mut World, ui: &mut UI) {
+    crate::tools::review::release(world);
     let Ok(s) = world.resource::<EditorState>() else {
         return;
     };

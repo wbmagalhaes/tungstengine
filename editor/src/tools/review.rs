@@ -65,6 +65,8 @@ pub struct Review {
     items: Vec<Item>,
     picked: Option<usize>,
     shown: Option<Entity>,
+    roots: Vec<Entity>,
+    settled: bool,
     config: ReviewConfig,
     chosen: Vec<String>,
     search: String,
@@ -170,7 +172,9 @@ impl Review {
     fn new(world: &World, config: ReviewConfig) -> Review {
         let dir = PathBuf::from(config.dir);
         let mut seen = std::collections::HashSet::new();
-        let mut items: Vec<Item> = crate::scene::instances(world)
+        let all = crate::scene::instances(world);
+        let roots: Vec<Entity> = all.iter().map(|i| i.entity).collect();
+        let mut items: Vec<Item> = all
             .into_iter()
             .filter(|i| seen.insert(i.key.clone()))
             .map(|i| {
@@ -191,6 +195,8 @@ impl Review {
             items,
             picked: None,
             shown: None,
+            roots,
+            settled: false,
             config,
             chosen: Vec::new(),
             search: String::new(),
@@ -235,7 +241,7 @@ fn pick(world: &mut World, i: usize) {
     if let Some(p) = previous
         && p != item.entity
     {
-        restore(world, p);
+        settle_one(world, p, &config);
     }
     let chosen: Vec<String> = item
         .axes
@@ -263,6 +269,47 @@ fn pick(world: &mut World, i: usize) {
     }
     r.yaw = facing + START_YAW;
     r.pitch = START_PITCH;
+}
+
+fn settle_one(world: &mut World, root: Entity, config: &ReviewConfig) {
+    let tags: Vec<Vec<String>> = tagged_kids(world, root).into_iter().map(|(_, t)| t).collect();
+    let first: Vec<String> = (config.axes)(&tags)
+        .iter()
+        .map(|a| a.options.first().map(|o| o.0.clone()).unwrap_or_default())
+        .collect();
+    apply(world, root, config, &first);
+}
+
+fn settle(world: &mut World) {
+    let Ok(r) = world.resource::<Review>() else {
+        return;
+    };
+    if r.settled {
+        return;
+    }
+    let (roots, config) = (r.roots.clone(), r.config);
+    for root in roots {
+        settle_one(world, root, &config);
+    }
+    if let Ok(r) = world.resource_mut::<Review>() {
+        r.settled = true;
+    }
+}
+
+pub fn release(world: &mut World) {
+    let Ok(r) = world.resource::<Review>() else {
+        return;
+    };
+    if !r.settled {
+        return;
+    }
+    for root in r.roots.clone() {
+        restore(world, root);
+    }
+    if let Ok(r) = world.resource_mut::<Review>() {
+        r.settled = false;
+        r.shown = None;
+    }
 }
 
 fn orbit(world: &mut World, view: Rect, typing: bool) {
@@ -351,6 +398,7 @@ pub fn frame(world: &mut World, ui: &mut UI, config: ReviewConfig) {
         let r = Review::new(world, config);
         world.insert_resource(r);
     }
+    settle(world);
     let list = Rect::new(0.0, TOP, LIST_W, ui.height - TOP).with_z(Z);
     let side = Rect::new(ui.width - SIDE_W, TOP, SIDE_W, ui.height - TOP).with_z(Z);
     let view = Rect::new(LIST_W, TOP, ui.width - LIST_W - SIDE_W, ui.height - TOP);
@@ -367,12 +415,8 @@ pub fn frame(world: &mut World, ui: &mut UI, config: ReviewConfig) {
         let search = Rect::new(PAD, TOP + PAD, LIST_W - PAD * 2.0, 30.0).with_z(Z + 0.2);
         ui.add(TextInput::new(search, "review-search", &mut r.search).placeholder("buscar"));
         let toggle = Rect::new(PAD, TOP + PAD + 36.0, LIST_W - PAD * 2.0, BTN_H).with_z(Z + 0.2);
-        let toggle_text = if r.only_options {
-            "só com estados: sim"
-        } else {
-            "só com estados: não"
-        };
-        if button(ui, toggle, toggle_text, true, "review-only") {
+        let only = if r.only_options { "com estados" } else { "todos" };
+        if button(ui, toggle, only, true, "review-only") {
             r.only_options = !r.only_options;
         }
         let body = Rect::new(
@@ -418,6 +462,14 @@ pub fn frame(world: &mut World, ui: &mut UI, config: ReviewConfig) {
         r.scroll = scroll;
     }
     if let Some(i) = clicked {
+        pick(world, i);
+    }
+
+    let again = world
+        .resource::<Review>()
+        .ok()
+        .and_then(|r| r.picked.filter(|_| r.shown.is_none()));
+    if let Some(i) = again {
         pick(world, i);
     }
 

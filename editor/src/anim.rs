@@ -944,6 +944,7 @@ fn no_animations(ui: &mut UI, a: &Areas) {
 }
 
 pub fn frame(world: &mut World, ui: &mut UI) {
+    crate::tools::review::release(world);
     if world.resource::<AnimEditor>().is_err() {
         world.insert_resource(AnimEditor::default());
     }
