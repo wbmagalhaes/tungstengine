@@ -1,10 +1,12 @@
 use crate::ui::focus::{NavOpts, Navigable};
 use std::hash::Hash;
 
-use crate::ui::immediate::{FieldLook, UI, key_hash};
+use crate::ui::immediate::{FieldLook, LineIcon, UI, key_hash};
 use crate::ui::rect::Rect;
 use crate::ui::style::{Style, Styled};
-use crate::ui::widget::Widget;
+use crate::ui::widget::{Icon, IconButton, Widget};
+
+const CLEAR_ID: &str = "clear";
 
 pub struct TextInput<'a> {
     placeholder: Option<&'a str>,
@@ -13,6 +15,7 @@ pub struct TextInput<'a> {
     buffer: &'a mut String,
     style: Style,
     nav: NavOpts,
+    clearable: bool,
 }
 
 impl<'a> TextInput<'a> {
@@ -24,6 +27,7 @@ impl<'a> TextInput<'a> {
             id: key_hash(id),
             buffer,
             style: Style::default(),
+            clearable: false,
         }
     }
 }
@@ -31,6 +35,11 @@ impl<'a> TextInput<'a> {
 impl<'a> TextInput<'a> {
     pub fn placeholder(mut self, text: &'a str) -> Self {
         self.placeholder = Some(text);
+        self
+    }
+
+    pub fn clearable(mut self) -> Self {
+        self.clearable = true;
         self
     }
 }
@@ -58,7 +67,21 @@ impl Widget for TextInput<'_> {
             placeholder: self.placeholder,
             nav: self.nav,
         };
-        ui.field_line(self.id, self.rect, self.buffer, field)
-            .entered
+        let clear = self.clearable && !self.buffer.is_empty();
+        let mut rect = self.rect;
+        if clear {
+            let side = rect.h;
+            rect.w -= side;
+            let mut spot = Rect::new(rect.x + rect.w, rect.y, side, side);
+            spot.z = self.rect.z;
+            let id = (self.id, CLEAR_ID);
+            if ui
+                .add(IconButton::new(spot, Icon::Line(LineIcon::Cross), id))
+                .clicked
+            {
+                self.buffer.clear();
+            }
+        }
+        ui.field_line(self.id, rect, self.buffer, field).entered
     }
 }

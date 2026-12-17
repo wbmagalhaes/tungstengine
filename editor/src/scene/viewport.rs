@@ -116,7 +116,13 @@ fn draw_colliders(world: &World, ui: &mut UI, selected: Option<Entity>) {
     let Some(view) = View::of(world, ui.width, ui.height) else {
         return;
     };
+    let hidden = world
+        .resource::<EditorState>()
+        .is_ok_and(|s| s.colliders_hidden);
     for (e, g, c) in world.query::<(&GlobalTransform, &Collider)>() {
+        if hidden && Some(e) != selected {
+            continue;
+        }
         let corners = c.corners(g.0);
         let (color, thick) = if Some(e) == selected {
             (Color::GREEN_400, 2.0)
@@ -124,6 +130,28 @@ fn draw_colliders(world: &World, ui: &mut UI, selected: Option<Entity>) {
             (Color::GREEN_500.with_alpha(0.35), 1.0)
         };
         gizmo::wire_corners(ui, &view, &corners, color, thick);
+    }
+}
+
+const MARKER_SIZE: f32 = 0.08;
+
+fn draw_markers(world: &World, ui: &mut UI, selected: Option<Entity>) {
+    let Some(view) = View::of(world, ui.width, ui.height) else {
+        return;
+    };
+    for (e, g, _) in world.query::<(&GlobalTransform, &tungstengine::scene::Marker)>() {
+        let at = g.position();
+        let (color, thick) = if Some(e) == selected {
+            (Color::ORANGE_500, 2.5)
+        } else {
+            (Color::AMBER_400, 1.5)
+        };
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            let d = axis * MARKER_SIZE;
+            if let Some((pa, pb)) = view.project_segment(at - d, at + d) {
+                ui.line(pa, pb, color, thick);
+            }
+        }
     }
 }
 
@@ -363,6 +391,9 @@ pub fn frame(world: &mut World, ui: &mut UI, inp: &FrameInput) -> Option<Cmd> {
         .unwrap_or_default();
     if !hidden.contains("collider") {
         draw_colliders(world, ui, before);
+    }
+    if !hidden.contains("marker") {
+        draw_markers(world, ui, before);
     }
     if !hidden.contains("interactable") {
         draw_interactable(world, ui, before.filter(|_| !paint_mode));

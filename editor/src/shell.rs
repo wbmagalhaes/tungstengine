@@ -80,7 +80,7 @@ pub fn run_2d(editor: Editor2d) -> Result<(), winit::error::EventLoopError> {
         title: editor.title.into(),
         width: editor.width,
         height: editor.height,
-        fullscreen: false,
+        fullscreen: true,
     });
     world.insert_resource(Time::default());
     (editor.setup)(&mut world);

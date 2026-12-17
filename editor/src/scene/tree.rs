@@ -19,6 +19,7 @@ const ROW_H: f32 = 24.0;
 const INDENT: f32 = 14.0;
 const HEADER_H: f32 = 32.0 + ROW_H + 8.0;
 const SEARCH_ID: &str = "scene-tree-search";
+const SEARCH_DEBOUNCE: f32 = 0.25;
 const TREE_SCROLL: &str = "scene-tree";
 pub const PREFAB_COLOR: Color = Color::SKY_300;
 
@@ -178,6 +179,14 @@ pub fn fold(text: &str) -> String {
             other => other,
         })
         .collect()
+}
+
+fn applied_query(s: &EditorState, search: &str, now: f32) -> String {
+    if search.is_empty() || now - s.tree_typed_at >= SEARCH_DEBOUNCE {
+        search.to_string()
+    } else {
+        s.tree_query.clone()
+    }
 }
 
 fn rows(world: &World, s: &EditorState, search: &str) -> Vec<Row> {
@@ -389,8 +398,9 @@ pub fn frame(world: &mut World, ui: &mut UI, panel: Rect, escape: bool) -> Optio
     if escape && ui.has_focus() {
         search.clear();
     }
-    let searching = !search.trim().is_empty();
-    let rows = rows(world, s, &search);
+    let query = applied_query(s, &search, ui.elapsed());
+    let searching = !query.trim().is_empty();
+    let rows = rows(world, s, &query);
     let expanded = s.expanded.clone();
     let selected = node::selected(s);
     let can_add = s.doc == DocKind::Scene;
@@ -434,7 +444,11 @@ pub fn frame(world: &mut World, ui: &mut UI, panel: Rect, escape: bool) -> Optio
     }
 
     let search_rect = Rect::new(panel.x + 8.0, panel.y + 32.0, panel.w - 16.0, ROW_H + 2.0);
-    ui.add(TextInput::new(search_rect, SEARCH_ID, &mut search).placeholder("search"));
+    ui.add(
+        TextInput::new(search_rect, SEARCH_ID, &mut search)
+            .placeholder("search")
+            .clearable(),
+    );
     let list = Rect::new(panel.x, panel.y + HEADER_H, panel.w, panel.h - HEADER_H);
     let content_h = rows.len() as f32 * ROW_H;
     if let Some(key) = follow
@@ -594,10 +608,19 @@ pub fn frame(world: &mut World, ui: &mut UI, panel: Rect, escape: bool) -> Optio
         );
     }
 
+    let now = ui.elapsed();
     let cursor = ui.cursor;
     let down = ui.pointer_down();
     let mut dropped = None;
     if let Ok(s) = world.resource_mut::<EditorState>() {
+        if search != s.tree_search {
+            s.tree_typed_at = now;
+        }
+        s.tree_query = if search.is_empty() {
+            String::new()
+        } else {
+            query
+        };
         s.tree_search = search;
         if let Some((payload, anchor)) = grab
             && s.tree_drag.payload().is_none()

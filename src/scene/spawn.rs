@@ -117,8 +117,37 @@ fn transform_defaults() -> toml::Table {
     )
 }
 
+#[derive(Component, Clone, Debug, PartialEq)]
+pub struct Marker {
+    pub kind: String,
+    pub part: Option<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct MarkerDef {
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    part: String,
+}
+
 pub fn register_builtin(reg: &mut SpawnRegistry) {
-    reg.categorize("Core", &["transform"]);
+    reg.categorize("Core", &["transform", "marker"]);
+    reg.add_with_defaults(
+        "marker",
+        |w, v, e| {
+            if let Ok(d) = v.clone().try_into::<MarkerDef>() {
+                w.insert(
+                    e,
+                    Marker {
+                        kind: d.kind,
+                        part: (!d.part.is_empty()).then_some(d.part),
+                    },
+                );
+            }
+        },
+        defaults_of::<MarkerDef>,
+    );
     reg.add_with_defaults(
         "transform",
         |w, v, e| {

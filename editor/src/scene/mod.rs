@@ -267,6 +267,15 @@ fn run_cmd(world: &mut World, cmd: Cmd) {
                 s.status = format!("snap {}", if s.snap { "on" } else { "off" });
             }
         }
+        Cmd::ToggleColliders => {
+            if let Ok(s) = world.resource_mut::<EditorState>() {
+                s.colliders_hidden = !s.colliders_hidden;
+                s.status = format!(
+                    "colliders {}",
+                    if s.colliders_hidden { "off" } else { "on" }
+                );
+            }
+        }
         Cmd::Focus => {
             let n = world
                 .resource::<EditorState>()
@@ -362,6 +371,7 @@ fn shortcuts(world: &World, dialog_mode: bool) -> Option<Cmd> {
         (KeyCode::KeyZ, Cmd::Axis(2)),
         (KeyCode::KeyP, Cmd::TogglePaint),
         (KeyCode::KeyG, Cmd::ToggleSnap),
+        (KeyCode::KeyB, Cmd::ToggleColliders),
     ]
     .into_iter()
     .find(|(k, _)| i.key_pressed(*k))
