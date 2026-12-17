@@ -1381,6 +1381,19 @@ impl MeshRegistry {
         }
     }
 
+    pub fn box_of(&self, mesh: Mesh) -> Option<(Vec3, Vec3)> {
+        let (verts, _) = self.data.get(mesh.index())?;
+        (!verts.is_empty()).then(|| {
+            verts.iter().fold(
+                (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+                |(lo, hi), v| {
+                    let p = Vec3::from_array(v.position);
+                    (lo.min(p), hi.max(p))
+                },
+            )
+        })
+    }
+
     pub fn bounds(&self, mesh: Mesh) -> Option<(Vec3, f32)> {
         self.bounds.get(mesh.index()).copied()
     }

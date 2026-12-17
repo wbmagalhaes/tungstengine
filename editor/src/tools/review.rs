@@ -8,7 +8,7 @@ use tungstengine::ecs::prelude::*;
 use tungstengine::input::Input;
 use tungstengine::render::d3::prelude::*;
 use tungstengine::render::d3::{CaptureRequest, Hidden, SceneOverride, Tags};
-use tungstengine::ui::{Rect, ScrollView, TextInput, UI, button};
+use tungstengine::ui::{Rect, ScrollView, TextInput, UI, button, button_outlined};
 
 const TOP: f32 = crate::shell::SHELL_H;
 const LIST_W: f32 = 300.0;
@@ -25,6 +25,7 @@ const ZOOM_STEP: f32 = 0.12;
 const PITCH_LIMIT: f32 = 1.5;
 const FIT: f32 = 2.4;
 const MIN_DIST: f32 = 0.6;
+const MAX_DIST: f32 = 4.0;
 const START_YAW: f32 = 0.45;
 const START_PITCH: f32 = -0.3;
 const NOTES_FILE: &str = "props.toml";
@@ -249,7 +250,7 @@ fn pick(world: &mut World, i: usize) {
         .map(|a| a.options.get(a.default).map(|o| o.0.clone()).unwrap_or_default())
         .collect();
     apply(world, item.entity, &config, &chosen);
-    let sphere = crate::scene::subtree_sphere(world, item.entity);
+    let sphere = frame_box(world, item.entity);
     let facing = world.get::<GlobalTransform>(item.entity).map_or(0.0, |g| {
         g.matrix()
             .to_scale_rotation_translation()
@@ -263,12 +264,48 @@ fn pick(world: &mut World, i: usize) {
     r.picked = Some(i);
     r.shown = Some(item.entity);
     r.chosen = chosen;
-    if let Some((center, radius)) = sphere {
+    if let Some((center, size)) = sphere {
+        let mut sides = size.to_array();
+        sides.sort_by(f32::total_cmp);
         r.target = center;
-        r.dist = (radius * FIT).max(MIN_DIST);
+        r.dist = (sides[1] * FIT).clamp(MIN_DIST, MAX_DIST);
     }
     r.yaw = facing + START_YAW;
     r.pitch = START_PITCH;
+}
+
+fn frame_box(world: &World, root: Entity) -> Option<(Vec3, Vec3)> {
+    let meshes = world.resource::<MeshRegistry>().ok()?;
+    let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    let mut stack = vec![root];
+    while let Some(e) = stack.pop() {
+        if world.has::<Hidden>(e) {
+            continue;
+        }
+        if let Some(c) = world.get::<Children>(e) {
+            stack.extend(c.0.iter().copied());
+        }
+        let (Some(r), Some(g)) = (world.get::<Renderer>(e), world.get::<GlobalTransform>(e)) else {
+            continue;
+        };
+        let m = g.matrix();
+        for slot in &r.slots {
+            let Some((a, b)) = meshes.box_of(slot.mesh) else {
+                continue;
+            };
+            for i in 0..8 {
+                let c = Vec3::new(
+                    if i & 1 == 0 { a.x } else { b.x },
+                    if i & 2 == 0 { a.y } else { b.y },
+                    if i & 4 == 0 { a.z } else { b.z },
+                );
+                let p = m.transform_point3(c);
+                lo = lo.min(p);
+                hi = hi.max(p);
+            }
+        }
+    }
+    (lo.x <= hi.x).then(|| ((lo + hi) * 0.5, hi - lo))
 }
 
 fn settle_one(world: &mut World, root: Entity, config: &ReviewConfig) {
@@ -379,10 +416,8 @@ fn choices(
             *y += BTN_H + 4.0;
         }
         let r = Rect::new(cx, *y, bw, BTN_H).with_z(Z + 0.2);
-        if value == current {
-            ui.fill_round(r.with_z(Z + 0.15), ui.theme.selected.with_alpha(0.6), 4.0);
-        }
-        if button(ui, r, text, true, &format!("{id}-{n}")) {
+        let mark = (value == current).then_some(ui.theme.accent);
+        if button_outlined(ui, r, text, true, &format!("{id}-{n}"), mark) {
             picked = Some(value.clone());
         }
         cx += bw + 4.0;
@@ -541,10 +576,8 @@ pub fn frame(world: &mut World, ui: &mut UI, config: ReviewConfig) {
     let bw = (w - 16.0) / 5.0;
     for n in 1..=5u8 {
         let r = Rect::new(x + (n - 1) as f32 * (bw + 4.0), y, bw, BTN_H).with_z(Z + 0.2);
-        if note.rating == n {
-            ui.fill_round(r.with_z(Z + 0.15), ui.theme.selected.with_alpha(0.6), 4.0);
-        }
-        if button(ui, r, &n.to_string(), true, &format!("review-rate-{n}")) {
+        let mark = (note.rating == n).then_some(ui.theme.accent);
+        if button_outlined(ui, r, &n.to_string(), true, &format!("review-rate-{n}"), mark) {
             note.rating = if note.rating == n { 0 } else { n };
             changed = true;
         }
