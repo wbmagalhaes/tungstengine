@@ -171,9 +171,7 @@ pub fn format_scene(scene: &SceneFile) -> String {
         blocks.push(toml::to_string(&scene.header).unwrap_or_default());
     }
     for obj in &scene.objects {
-        blocks.push(
-            block(obj, "object").unwrap_or_else(|| verbose(obj)),
-        );
+        blocks.push(block(obj, "object").unwrap_or_else(|| verbose(obj)));
     }
     blocks.join("\n")
 }

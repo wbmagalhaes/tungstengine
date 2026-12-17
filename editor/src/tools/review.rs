@@ -179,7 +179,10 @@ impl Review {
             .into_iter()
             .filter(|i| seen.insert(i.key.clone()))
             .map(|i| {
-                let tags: Vec<Vec<String>> = tagged_kids(world, i.entity).into_iter().map(|(_, t)| t).collect();
+                let tags: Vec<Vec<String>> = tagged_kids(world, i.entity)
+                    .into_iter()
+                    .map(|(_, t)| t)
+                    .collect();
                 let axes = (config.axes)(&tags);
                 Item {
                     key: i.key,
@@ -247,7 +250,12 @@ fn pick(world: &mut World, i: usize) {
     let chosen: Vec<String> = item
         .axes
         .iter()
-        .map(|a| a.options.get(a.default).map(|o| o.0.clone()).unwrap_or_default())
+        .map(|a| {
+            a.options
+                .get(a.default)
+                .map(|o| o.0.clone())
+                .unwrap_or_default()
+        })
         .collect();
     apply(world, item.entity, &config, &chosen);
     let sphere = frame_box(world, item.entity);
@@ -309,7 +317,10 @@ fn frame_box(world: &World, root: Entity) -> Option<(Vec3, Vec3)> {
 }
 
 fn settle_one(world: &mut World, root: Entity, config: &ReviewConfig) {
-    let tags: Vec<Vec<String>> = tagged_kids(world, root).into_iter().map(|(_, t)| t).collect();
+    let tags: Vec<Vec<String>> = tagged_kids(world, root)
+        .into_iter()
+        .map(|(_, t)| t)
+        .collect();
     let first: Vec<String> = (config.axes)(&tags)
         .iter()
         .map(|a| a.options.first().map(|o| o.0.clone()).unwrap_or_default())
@@ -450,7 +461,11 @@ pub fn frame(world: &mut World, ui: &mut UI, config: ReviewConfig) {
         let search = Rect::new(PAD, TOP + PAD, LIST_W - PAD * 2.0, 30.0).with_z(Z + 0.2);
         ui.add(TextInput::new(search, "review-search", &mut r.search).placeholder("buscar"));
         let toggle = Rect::new(PAD, TOP + PAD + 36.0, LIST_W - PAD * 2.0, BTN_H).with_z(Z + 0.2);
-        let only = if r.only_options { "com estados" } else { "todos" };
+        let only = if r.only_options {
+            "com estados"
+        } else {
+            "todos"
+        };
         if button(ui, toggle, only, true, "review-only") {
             r.only_options = !r.only_options;
         }
@@ -565,7 +580,15 @@ pub fn frame(world: &mut World, ui: &mut UI, config: ReviewConfig) {
         label(ui, x, y, &axis.name, true);
         y += TEXT + 4.0;
         let current = chosen.get(a).map_or("", String::as_str);
-        if let Some(v) = choices(ui, x, &mut y, w, &axis.options, current, &format!("review-axis-{a}")) {
+        if let Some(v) = choices(
+            ui,
+            x,
+            &mut y,
+            w,
+            &axis.options,
+            current,
+            &format!("review-axis-{a}"),
+        ) {
             new_choice = Some((a, v));
         }
     }
@@ -577,7 +600,14 @@ pub fn frame(world: &mut World, ui: &mut UI, config: ReviewConfig) {
     for n in 1..=5u8 {
         let r = Rect::new(x + (n - 1) as f32 * (bw + 4.0), y, bw, BTN_H).with_z(Z + 0.2);
         let mark = (note.rating == n).then_some(ui.theme.accent);
-        if button_outlined(ui, r, &n.to_string(), true, &format!("review-rate-{n}"), mark) {
+        if button_outlined(
+            ui,
+            r,
+            &n.to_string(),
+            true,
+            &format!("review-rate-{n}"),
+            mark,
+        ) {
             note.rating = if note.rating == n { 0 } else { n };
             changed = true;
         }

@@ -4776,7 +4776,7 @@ impl Readback {
         let mut out = Vec::with_capacity((w * h * 4) as usize);
         for y in y0..y0 + h {
             let start = (y * self.row + x0 * 4) as usize;
-            for px in data[start..start + (w * 4) as usize].chunks_exact(4) {
+            for px in data[start..start + (w * 4) as usize].as_chunks::<4>().0 {
                 if self.bgra {
                     out.extend_from_slice(&[px[2], px[1], px[0], 255]);
                 } else {
