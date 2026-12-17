@@ -14,13 +14,6 @@ fn triple(t: &toml::Table, key: &str) -> Option<[f64; 3]> {
     }
 }
 
-fn transform_table(def: &GameObjDef) -> Option<&toml::Table> {
-    def.components
-        .iter()
-        .find(|c| component_type(c) == Some("transform"))
-        .and_then(|c| c.as_table())
-}
-
 fn round4(v: f32) -> f64 {
     let r = (v as f64 * 1e4).round() / 1e4;
     if r == 0.0 { 0.0 } else { r }
@@ -76,19 +69,7 @@ fn fmt_rot(v: f64) -> String {
     format!("{r:?}")
 }
 
-fn compact(obj: &GameObjDef, table: &str) -> Option<String> {
-    if !obj.key.is_empty()
-        || obj.name.is_some()
-        || !obj.children.is_empty()
-        || !obj.removed.is_empty()
-        || !obj.removed_children.is_empty()
-        || obj.prefab_child.is_some()
-        || obj.components.len() != 1
-    {
-        return None;
-    }
-    let from = obj.from?;
-    let t = transform_table(obj)?;
+fn transform_block(t: &toml::Table, table: &str) -> Option<String> {
     if t.keys()
         .any(|k| !matches!(k.as_str(), "type" | "position" | "rotation" | "scale"))
     {
@@ -96,8 +77,7 @@ fn compact(obj: &GameObjDef, table: &str) -> Option<String> {
     }
     let p = triple(t, "position")?;
     let mut out = format!(
-        "[[{table}]]\nid = \"{}\"\nfrom = \"{from}\"\n\n[[{table}.component]]\ntype = \"transform\"\nposition = [{}, {}, {}]\n",
-        obj.id,
+        "\n[[{table}.component]]\ntype = \"transform\"\nposition = [{}, {}, {}]\n",
         fmt_pos(p[0]),
         fmt_pos(p[1]),
         fmt_pos(p[2]),
@@ -123,26 +103,53 @@ fn compact(obj: &GameObjDef, table: &str) -> Option<String> {
     Some(out)
 }
 
-fn group(obj: &GameObjDef) -> Option<String> {
-    if obj.from.is_some()
-        || obj.children.is_empty()
-        || !obj.components.is_empty()
-        || !obj.removed.is_empty()
-        || !obj.removed_children.is_empty()
-        || obj.prefab_child.is_some()
-    {
+fn nested(v: &toml::Value) -> bool {
+    match v {
+        toml::Value::Table(_) => true,
+        toml::Value::Array(a) => a.iter().any(nested),
+        _ => false,
+    }
+}
+
+fn component_block(c: &toml::Value, table: &str) -> Option<String> {
+    let t = c.as_table()?;
+    let kind = component_type(c)?;
+    if kind == "transform" {
+        return transform_block(t, table);
+    }
+    let mut rest = t.clone();
+    rest.remove("type");
+    if rest.values().any(nested) {
         return None;
     }
-    let mut out = format!("[[object]]\nid = \"{}\"\n", obj.id);
+    let mut out = format!(
+        "\n[[{table}.component]]\ntype = {}\n",
+        toml::Value::String(kind.to_string())
+    );
+    out.push_str(&toml::to_string(&rest).ok()?);
+    Some(out)
+}
+
+fn block(obj: &GameObjDef, table: &str) -> Option<String> {
+    if !obj.removed.is_empty() || !obj.removed_children.is_empty() || obj.prefab_child.is_some() {
+        return None;
+    }
+    let mut out = format!("[[{table}]]\nid = \"{}\"\n", obj.id);
     if !obj.key.is_empty() {
         out.push_str(&format!("key = {}\n", toml::Value::String(obj.key.clone())));
     }
     if let Some(name) = &obj.name {
         out.push_str(&format!("name = {}\n", toml::Value::String(name.clone())));
     }
+    if let Some(from) = obj.from {
+        out.push_str(&format!("from = \"{from}\"\n"));
+    }
+    for c in &obj.components {
+        out.push_str(&component_block(c, table)?);
+    }
     for child in &obj.children {
         out.push('\n');
-        out.push_str(&compact(child, "object.child")?);
+        out.push_str(&block(child, &format!("{table}.child"))?);
     }
     Some(out)
 }
@@ -165,9 +172,7 @@ pub fn format_scene(scene: &SceneFile) -> String {
     }
     for obj in &scene.objects {
         blocks.push(
-            compact(obj, "object")
-                .or_else(|| group(obj))
-                .unwrap_or_else(|| verbose(obj)),
+            block(obj, "object").unwrap_or_else(|| verbose(obj)),
         );
     }
     blocks.join("\n")
@@ -236,6 +241,42 @@ position = [-5.0000, 0.0000, 8.0100]
     #[test]
     fn round_trip_keeps_nested_layout() {
         assert_eq!(format_scene(&parse(NESTED)), NESTED);
+    }
+
+    const EXTRA: &str = "[[object]]
+id = \"1a407f6f-a0c1-445a-b4a4-d1bce7b4a267\"
+key = \"arrival.dock\"
+name = \"Dock\"
+
+[[object.child]]
+id = \"34a75bc7-f0ef-50a6-8917-41586eb57284\"
+from = \"25f3868d-b903-5273-b8a8-cea9e3cb2aad\"
+
+[[object.child.component]]
+type = \"transform\"
+position = [0.0000, 0.0080, 19.8000]
+
+[[object.child.component]]
+type = \"rides\"
+on = \"b30f0a3b\"
+
+[[object.child.child]]
+id = \"dc77cc36-25ef-4fc8-b62e-7fba78abd316\"
+name = \"copy\"
+
+[[object.child.child.component]]
+type = \"transform\"
+position = [0.1376, 0.0080, 0.4913]
+rotation = [0.0, 244.8556, 0.0]
+
+[[object.child.child.component]]
+type = \"tags\"
+tags = [\"broken\"]
+";
+
+    #[test]
+    fn round_trip_keeps_children_and_extra_components() {
+        assert_eq!(format_scene(&parse(EXTRA)), EXTRA);
     }
 
     #[test]
