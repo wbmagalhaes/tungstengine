@@ -234,6 +234,10 @@ impl PartialEq for BigNumber {
 
 impl PartialOrd for BigNumber {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        if self.is_zero() || other.is_zero() {
+            return self.mantissa.partial_cmp(&other.mantissa);
+        }
+
         let sl = self.mantissa.signum();
         let sr = other.mantissa.signum();
         if sl != sr {
@@ -328,5 +332,17 @@ impl fmt::Display for BigNumber {
 
         let sign = if neg { "-" } else { "" };
         write!(f, "{sign}{:.2}e{}", self.mantissa.abs(), exp)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_is_below_small_fractions() {
+        assert!(BigNumber::ZERO < BigNumber::from_f64(0.3));
+        assert!(BigNumber::ZERO > BigNumber::from_f64(-0.3));
+        assert!(BigNumber::ZERO >= BigNumber::ZERO);
     }
 }
