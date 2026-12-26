@@ -175,6 +175,25 @@ ui.burst(&sparkle, (x, y), z);
 
 Set `pixel_perfect = true` in `manifest.toml` for pixel art: sprites land on whole pixels and scale by whole numbers. Without it, sprites scale and filter smoothly.
 
+## Vector drawing
+
+Smooth 2D shapes, drawn in the same pass as the sprites and ordered with them by `layer`. Coordinates are relative to the camera center.
+
+```rust
+let scene = world.resource_mut::<VectorScene>()?;
+scene.world.zoom = zoom;
+scene.world.layer = 2;
+scene.world.paint(|m| {
+    m.circle(Vec2::ZERO, 1.0, Color::rgb(255, 111, 89));
+    m.ribbon(&spine, |t| 0.3 * (1.0 - t), Color::WHITE);
+});
+```
+
+- `paint` rebuilds the shape every frame. Use it for bodies that bend and for a few objects.
+- `add_mesh` once and `batch(mesh, instances)` for crowds. Each `VectorInstance` has its own position, scale, tints and sway.
+- `VectorSprite` attaches a mesh to an entity with a `GlobalTransform`.
+- `overlay` is drawn after the UI, in pixels from the screen center.
+
 ## UI style
 
 `Style` has `border_radius` and `border`, drawn like CSS: a signed distance in the shader gives antialiased corners at any size, a border follows the curve, and radii that do not fit shrink together. Use `.border_radius(8.0)`, `.border_radius_t`, `.border_radius_tl` and the other sides and corners, `.border_radius_corners(tl, tr, br, bl)`, `.border_size(2.0)` and `.border_color(color)`. `.outline(color, px)`, `.outline_size`, `.outline_color` and `.outline_offset` draw a ring outside the border, with a gap that shows what is behind. `.outline_sweep(color)` runs a conic gradient of that color around the ring, and `.outline_sweep_speed(turns_per_second)` sets its pace. `.scale(s)`, `.translate(offset)`, `.translate_xy(x, y)`, `.translate_x`, `.translate_y` and `.rotate(radians)` transform a button around its center, text included, and clicks still use its original rect. Buttons grow a little on hover and shrink when pressed by default; set `scale` in `.hover` or `.active` to change that. `hover` and `active` are states, not part of a style: `.hover(style)` and `.active(style)` take a `Style` that applies over the normal one, like `:hover` and `:active`. Unset, the radius falls back to `ui.theme.border_radius`, which also rounds widgets without a style. `.backdrop_blur(px)` blurs the game behind any surface, like `backdrop-filter`; frames that use it pay for extra full-screen passes, and the rest pay nothing. Panels clip their children to the rounded shape, like `overflow: hidden`, and `ui.push_clip_round(rect, radius)` does it by hand. `ui.fill_round` and `ui.fill_bordered` draw by hand. The default of 0 keeps square corners.

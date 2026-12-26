@@ -27,6 +27,7 @@ use crate::ui::UI;
 pub struct AppControl {
     pub should_exit: bool,
     pub fullscreen: Option<bool>,
+    pub hide_cursor: bool,
 }
 
 #[derive(Resource)]
@@ -63,6 +64,7 @@ pub struct App {
     last: Instant,
     pads: Option<PadBackend>,
     pacer: crate::runtime::pacing::FramePacer,
+    cursor_hidden: bool,
 }
 
 impl App {
@@ -96,6 +98,7 @@ impl App {
             last: Instant::now(),
             pads: PadBackend::new(),
             pacer: Default::default(),
+            cursor_hidden: false,
         }
     }
 
@@ -142,6 +145,17 @@ impl App {
             .and_then(|c| c.fullscreen.take());
         if let (Some(on), Some(window)) = (fullscreen, self.window.as_ref()) {
             window.set_fullscreen(on.then_some(winit::window::Fullscreen::Borderless(None)));
+        }
+
+        let hide = self
+            .world
+            .resource::<AppControl>()
+            .is_ok_and(|c| c.hide_cursor);
+        if hide != self.cursor_hidden
+            && let Some(window) = self.window.as_ref()
+        {
+            window.set_cursor_visible(!hide);
+            self.cursor_hidden = hide;
         }
 
         gather_vectors(&mut self.world);
