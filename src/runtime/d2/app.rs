@@ -16,7 +16,8 @@ use crate::render::core::ClearColor;
 use crate::render::d2::gfx::Gfx;
 use crate::render::d2::gfx::LayerFrame;
 use crate::render::d2::{
-    CursorWorld, LayerShaders, View2D, WorldDraws, propagate_transforms, update_view,
+    CursorWorld, LayerShaders, VectorScene, View2D, WorldDraws, gather_vectors,
+    propagate_transforms, update_view,
 };
 use crate::sprites::Sprites;
 use crate::ui::PixelPerfect;
@@ -143,6 +144,7 @@ impl App {
             window.set_fullscreen(on.then_some(winit::window::Fullscreen::Borderless(None)));
         }
 
+        gather_vectors(&mut self.world);
         self.draws.gather(&self.world);
         let mut gathered = Instant::now();
         #[cfg(feature = "perf-overlay")]
@@ -171,6 +173,8 @@ impl App {
                 shaders,
                 draws: self.draws.layered(),
                 time: self.world.elapsed(),
+                vector: self.world.resource::<VectorScene>().ok(),
+                splits: self.draws.splits(),
             };
             gathered = Instant::now();
             gfx.render(clear, world_draws, &self.ui.draws, pixel_world, &layers);
@@ -231,6 +235,9 @@ pub fn tick(world: &mut World, ui: &mut UI, frame_ui: Option<FrameUi>, w: f32, h
     }
     if let Ok(time) = world.resource_mut::<Time>() {
         time.advance(dt);
+    }
+    if let Ok(scene) = world.resource_mut::<VectorScene>() {
+        scene.clear();
     }
     propagate_transforms(world);
     update_view(world, Vec2::new(w, h));

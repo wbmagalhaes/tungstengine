@@ -1,41 +1,75 @@
-use glam::{Mat4, Vec2, Vec3};
+use glam::{Mat4, Vec2};
 
+use crate::color::Color;
 use crate::ecs::prelude::*;
-use crate::ecs::{Baked, render_offset};
+use crate::ecs::{Baked, RenderOffset, render_offset};
 use crate::particles::Particles;
 use crate::ui::DrawRect;
 
 use super::components::{Camera2D, LayerShaders, MainCam, PIXELS_PER_UNIT, SpriteRenderer, View2D};
 
 pub fn propagate_transforms(world: &mut World) {
-    let roots: Vec<(Entity, Mat4)> = world
-        .query::<&Transform>()
-        .without::<Parent>()
-        .filter(|(e, _)| !(world.has::<Static>(*e) && world.has::<Baked>(*e)))
-        .map(|(e, t)| (e, t.matrix()))
-        .collect();
-    let mut stack = Vec::new();
-    for (e, m) in roots {
-        if let Some(g) = world.get_mut::<GlobalTransform>(e) {
-            g.0 = m;
-        } else {
-            world.insert(e, GlobalTransform(m));
+    if world.count::<GlobalTransform>() < world.count::<Transform>() {
+        let fresh: Vec<Entity> = world
+            .query::<&Transform>()
+            .without::<GlobalTransform>()
+            .without::<Parent>()
+            .map(|(e, _)| e)
+            .collect();
+        for e in fresh {
+            world.insert(e, GlobalTransform::IDENTITY);
         }
-        if world.has::<Static>(e) {
+    }
+    if world.count::<Baked>() > 0 {
+        let loosened: Vec<Entity> = world
+            .query::<&Baked>()
+            .without::<Static>()
+            .map(|(e, _)| e)
+            .collect();
+        for e in loosened {
+            world.remove::<Baked>(e);
+        }
+    }
+    let moving = world
+        .query_mut::<(&Transform, &mut GlobalTransform)>()
+        .without::<Parent>()
+        .without::<Baked>();
+    for (_, t, g) in moving {
+        g.0 = t.matrix();
+    }
+    if world.count::<Children>() > 0 {
+        propagate_children(world);
+    }
+    if world.count::<Static>() > world.count::<Baked>() {
+        let settled: Vec<Entity> = world
+            .query::<(&Static, &Transform)>()
+            .without::<Parent>()
+            .without::<Baked>()
+            .map(|(e, _, _)| e)
+            .collect();
+        for e in settled {
             world.insert(e, Baked);
         }
-        if let Some(children) = world.get::<Children>(e) {
-            stack.extend(children.0.iter().map(|&c| (c, m)));
-        }
-        while let Some((c, parent)) = stack.pop() {
-            let Some(local) = world.get::<Transform>(c).map(|t| t.matrix()) else {
-                continue;
-            };
-            let m = parent * local;
-            world.insert(c, GlobalTransform(m));
-            if let Some(children) = world.get::<Children>(c) {
-                stack.extend(children.0.iter().map(|&k| (k, m)));
-            }
+    }
+}
+
+fn propagate_children(world: &mut World) {
+    let mut stack: Vec<(Entity, Mat4)> = Vec::new();
+    let roots = world
+        .query::<(&Children, &GlobalTransform)>()
+        .without::<Parent>()
+        .filter(|(e, _, _)| !(world.has::<Static>(*e) && world.has::<Baked>(*e)));
+    for (_, children, g) in roots {
+        stack.extend(children.0.iter().map(|&c| (c, g.0)));
+    }
+    while let Some((c, parent)) = stack.pop() {
+        let Some(local) = world.get::<Transform>(c).map(|t| t.matrix()) else {
+            continue;
+        };
+        let m = parent * local;
+        world.insert(c, GlobalTransform(m));
+        if let Some(children) = world.get::<Children>(c) {
+            stack.extend(children.0.iter().map(|&k| (k, m)));
         }
     }
 }
@@ -59,7 +93,22 @@ pub fn update_view(world: &mut World, screen: Vec2) {
     }
 }
 
-type DrawKey = (i32, f32, u32);
+type DrawKey = (u64, u32);
+
+fn draw_key(layer: i32, y: f32, id: u32) -> DrawKey {
+    let bits = y.to_bits();
+    let ordered = if bits >> 31 == 1 {
+        !bits
+    } else {
+        bits | 0x8000_0000
+    };
+    let layer = (layer as u32) ^ 0x8000_0000;
+    ((u64::from(layer) << 32) | u64::from(ordered), id)
+}
+
+fn key_layer(key: DrawKey) -> i32 {
+    (((key.0 >> 32) as u32) ^ 0x8000_0000) as i32
+}
 
 #[derive(Default)]
 pub struct WorldDraws {
@@ -67,6 +116,7 @@ pub struct WorldDraws {
     rects: Vec<DrawRect>,
     sorted: Vec<DrawRect>,
     layered: Vec<(i32, Vec<DrawRect>)>,
+    splits: Vec<(i32, usize)>,
 }
 
 impl WorldDraws {
@@ -74,21 +124,35 @@ impl WorldDraws {
         self.order.clear();
         self.rects.clear();
         self.sorted.clear();
+        self.splits.clear();
         collect_draws(world, &mut self.order, &mut self.rects);
-        self.order.sort_unstable_by(|(a, i), (b, j)| {
-            a.0.cmp(&b.0)
-                .then(a.1.total_cmp(&b.1))
-                .then(a.2.cmp(&b.2))
-                .then(i.cmp(j))
-        });
+        if !self.order.is_sorted() {
+            self.order.sort_unstable();
+        }
         let shaders = world.resource::<LayerShaders>().ok();
         let shaded = |layer: i32| shaders.is_some_and(|s| s.0.iter().any(|l| l.layer == layer));
         for (_, list) in &mut self.layered {
             list.clear();
         }
-        for &((layer, _, _), i) in &self.order {
+        let any_shaded = shaders.is_some_and(|s| !s.0.is_empty());
+        if !any_shaded {
+            let sorted = self.order.iter().map(|&(_, i)| self.rects[i as usize]);
+            self.sorted.extend(sorted);
+            let mut at = 0;
+            while let Some(&(key, _)) = self.order.get(at) {
+                let layer = key_layer(key);
+                self.splits.push((layer, at));
+                at += self.order[at..].partition_point(|&(k, _)| key_layer(k) == layer);
+            }
+            return &self.sorted;
+        }
+        for &(key, i) in &self.order {
+            let layer = key_layer(key);
             let rect = self.rects[i as usize];
             if !shaded(layer) {
+                if self.splits.last().is_none_or(|&(l, _)| l != layer) {
+                    self.splits.push((layer, self.sorted.len()));
+                }
                 self.sorted.push(rect);
                 continue;
             }
@@ -102,6 +166,10 @@ impl WorldDraws {
 
     pub fn sorted(&self) -> &[DrawRect] {
         &self.sorted
+    }
+
+    pub fn splits(&self) -> &[(i32, usize)] {
+        &self.splits
     }
 
     pub fn layered(&self) -> &[(i32, Vec<DrawRect>)] {
@@ -124,13 +192,17 @@ fn collect_draws(world: &World, order: &mut Vec<(DrawKey, u32)>, rects: &mut Vec
         rects.push(rect);
     };
 
+    let has_offsets = world.count::<RenderOffset>() > 0;
+    let mut tint = (Color::WHITE, Color::WHITE.to_array());
     for (e, g, s) in world.query::<(&GlobalTransform, &SpriteRenderer)>() {
         if !s.visible || s.color.a <= 0.0 {
             continue;
         }
-        let offset = render_offset(world, e);
-        let m = Mat4::from_translation(offset) * g.matrix();
-        let origin = m.transform_point3(Vec3::ZERO).truncate();
+        let mut m = g.matrix();
+        if has_offsets {
+            m.w_axis += render_offset(world, e).extend(0.0);
+        }
+        let origin = m.w_axis.truncate().truncate();
         let scale = Vec2::new(m.x_axis.truncate().length(), m.y_axis.truncate().length());
         if (origin - view.center)
             .abs()
@@ -141,16 +213,16 @@ fn collect_draws(world: &World, order: &mut Vec<(DrawKey, u32)>, rects: &mut Vec
         }
         let lo = -s.anchor * s.size;
         let hi = lo + s.size;
-        let screen = vt.transform_point3(origin.extend(0.0)).truncate();
+        let place = |p: Vec2| (p - view.center) * view.zoom + view.screen * 0.5;
+        let screen = place(origin);
         let snap = if view.pixel_snap {
             screen.round() - screen
         } else {
             Vec2::ZERO
         };
-        let corner = |x: f32, y: f32| {
-            let p = vt.transform_point3(m.transform_point3(Vec3::new(x, y, 0.0)));
-            [p.x + snap.x, p.y + snap.y]
-        };
+        let right = m.x_axis.truncate().truncate();
+        let down = m.y_axis.truncate().truncate();
+        let corner = |x: f32, y: f32| (place(origin + right * x + down * y) + snap).to_array();
         let mut quad = [
             corner(lo.x, lo.y),
             corner(hi.x, lo.y),
@@ -175,14 +247,17 @@ fn collect_draws(world: &World, order: &mut Vec<(DrawKey, u32)>, rects: &mut Vec
         if s.flip_x {
             std::mem::swap(&mut uv_min[0], &mut uv_max[0]);
         }
+        if s.color != tint.0 {
+            tint = (s.color, s.color.to_array());
+        }
         push(
-            (s.layer, origin.y + s.sort_offset, e.id),
+            draw_key(s.layer, origin.y + s.sort_offset, e.id),
             DrawRect {
                 min,
                 max,
                 uv_min,
                 uv_max,
-                color: s.color.to_array(),
+                color: tint.1,
                 z: 0.0,
                 tex: s.sprite.tex,
                 clip,
@@ -216,7 +291,7 @@ fn collect_draws(world: &World, order: &mut Vec<(DrawKey, u32)>, rects: &mut Vec
             let mut color = p.color;
             color.a = p.current_alpha();
             push(
-                (p.layer, p.pos.y, u32::MAX),
+                draw_key(p.layer, p.pos.y, u32::MAX),
                 DrawRect {
                     min,
                     max,
@@ -240,7 +315,37 @@ fn collect_draws(world: &World, order: &mut Vec<(DrawKey, u32)>, rects: &mut Vec
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ecs::RenderOffset;
+    use glam::Vec3;
+
+    #[test]
+    fn draw_keys_order_by_layer_then_height() {
+        let sorted = [
+            draw_key(-2, 9.0, 0),
+            draw_key(0, -5.0, 0),
+            draw_key(0, -0.5, 0),
+            draw_key(0, 3.0, 1),
+            draw_key(0, 3.0, 2),
+            draw_key(7, -90.0, 0),
+        ];
+        assert!(sorted.is_sorted());
+        assert_eq!(key_layer(sorted[0]), -2);
+        assert_eq!(key_layer(sorted[5]), 7);
+    }
+
+    #[test]
+    fn losing_static_moves_again() {
+        let mut world = World::new();
+        let e = world.spawn();
+        world.insert(e, Transform::default());
+        world.insert(e, Static);
+        propagate_transforms(&mut world);
+        world.get_mut::<Transform>(e).unwrap().position.x = 4.0;
+        propagate_transforms(&mut world);
+        assert_eq!(world.get::<GlobalTransform>(e).unwrap().position().x, 0.0);
+        world.remove::<Static>(e);
+        propagate_transforms(&mut world);
+        assert_eq!(world.get::<GlobalTransform>(e).unwrap().position().x, 4.0);
+    }
 
     fn draw(view: View2D, x: f32, offset: f32) -> DrawRect {
         let mut world = World::new();
@@ -312,6 +417,7 @@ mod tests {
         let mut draws = WorldDraws::default();
         assert_eq!(draws.gather(&world).len(), 1);
         assert_eq!(draws.layered()[0].1.len(), 2);
+        assert_eq!(draws.splits(), [(0, 0)]);
     }
 
     #[test]

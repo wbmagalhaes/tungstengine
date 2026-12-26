@@ -13,6 +13,8 @@ use crate::sprites::Sprites;
 use crate::ui::DrawRect;
 
 use super::components::LayerShader;
+use super::vector::VectorScene;
+use super::vector_gfx::VectorRenderer;
 
 pub(super) const LAYER_PRELUDE: &str = r#"
 struct LayerGlobals {
@@ -80,6 +82,8 @@ pub struct LayerFrame<'a> {
     pub shaders: &'a [LayerShader],
     pub draws: &'a [(i32, Vec<DrawRect>)],
     pub time: f32,
+    pub vector: Option<&'a VectorScene>,
+    pub splits: &'a [(i32, usize)],
 }
 
 struct LayerProgram {
@@ -102,6 +106,7 @@ struct LayerUniform {
 }
 
 struct Range {
+    layer: i32,
     tex: u32,
     start: u32,
     count: u32,
@@ -121,6 +126,7 @@ pub struct Gfx {
     blur_pipeline: wgpu::RenderPipeline,
     blur_targets: Option<BlurTargets>,
     ui_renderer: UiRenderer,
+    vector: VectorRenderer,
     layer_layout: wgpu::BindGroupLayout,
     layer_pipeline_layout: wgpu::PipelineLayout,
     layer_sampler: wgpu::Sampler,
@@ -362,7 +368,6 @@ impl Gfx {
         });
 
         Ok(Gfx {
-            gpu,
             _atlas: atlas,
             uniform,
             mask_pipeline,
@@ -373,6 +378,8 @@ impl Gfx {
             add_smooth_pipeline,
             blur_pipeline,
             blur_targets: None,
+            vector: VectorRenderer::new(&gpu.device, gpu.config.format),
+            gpu,
             ui_renderer,
             layer_layout,
             layer_pipeline_layout,
@@ -445,6 +452,7 @@ impl Gfx {
     fn batch(
         &mut self,
         quads: &[DrawRect],
+        layer: i32,
         order: impl Iterator<Item = usize>,
         ranges: &mut Vec<Range>,
     ) {
@@ -456,6 +464,7 @@ impl Gfx {
             if cur != Some((q.tex, sc)) {
                 if let Some((tex, scissor)) = cur {
                     ranges.push(Range {
+                        layer,
                         tex,
                         start,
                         count: self.indices.len() as u32 - start,
@@ -485,6 +494,7 @@ impl Gfx {
         }
         if let Some((tex, scissor)) = cur {
             ranges.push(Range {
+                layer,
                 tex,
                 start,
                 count: self.indices.len() as u32 - start,
@@ -632,12 +642,47 @@ impl Gfx {
         ranges: &[Range],
         world_ranges: usize,
         pixel_world: bool,
+        vector: Option<&VectorScene>,
     ) {
-        if !ranges.is_empty() {
-            pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
-            pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+        let (width, height) = (self.gpu.config.width, self.gpu.config.height);
+        let mut order: Vec<i32> = ranges.iter().map(|r| r.layer).collect();
+        order.extend(
+            vector
+                .iter()
+                .flat_map(|v| v.world.ops.iter().map(|o| o.layer)),
+        );
+        order.sort_unstable();
+        order.dedup();
+        for layer in order {
+            self.draw_sprites(pass, ranges, world_ranges, pixel_world, layer);
+            if let Some(scene) = vector {
+                self.vector.draw_world(pass, scene, (width, height), layer);
+            }
         }
-        for (i, r) in ranges.iter().enumerate() {
+        for program in &self.layer_programs {
+            pass.set_scissor_rect(0, 0, width, height);
+            pass.set_pipeline(&program.pipeline);
+            pass.set_bind_group(0, &program.group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+
+    fn draw_sprites(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        ranges: &[Range],
+        world_ranges: usize,
+        pixel_world: bool,
+        layer: i32,
+    ) {
+        let first = ranges.partition_point(|r| r.layer < layer);
+        let last = ranges.partition_point(|r| r.layer <= layer);
+        if first == last {
+            return;
+        }
+        pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+        pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+        for (i, r) in ranges.iter().enumerate().take(last).skip(first) {
             if r.scissor[2] == 0 || r.scissor[3] == 0 || r.count == 0 {
                 continue;
             }
@@ -659,13 +704,6 @@ impl Gfx {
             let [x, y, w, h] = r.scissor;
             pass.set_scissor_rect(x, y, w, h);
             pass.draw_indexed(r.start..r.start + r.count, 0, 0..1);
-        }
-        let (width, height) = (self.gpu.config.width, self.gpu.config.height);
-        for program in &self.layer_programs {
-            pass.set_scissor_rect(0, 0, width, height);
-            pass.set_pipeline(&program.pipeline);
-            pass.set_bind_group(0, &program.group, &[]);
-            pass.draw(0..3, 0..1);
         }
     }
 
@@ -839,7 +877,10 @@ impl Gfx {
         self.indices.clear();
         let mut ranges = Vec::new();
 
-        self.batch(world, 0..world.len(), &mut ranges);
+        for (i, &(layer, start)) in layers.splits.iter().enumerate() {
+            let end = layers.splits.get(i + 1).map_or(world.len(), |s| s.1);
+            self.batch(world, layer, start..end, &mut ranges);
+        }
         let drawn_world = ranges.len();
         let world_ranges = if pixel_world { drawn_world } else { 0 };
 
@@ -849,7 +890,7 @@ impl Gfx {
                 continue;
             };
             let mut own = Vec::new();
-            self.batch(draws, 0..draws.len(), &mut own);
+            self.batch(draws, *layer, 0..draws.len(), &mut own);
             layer_ranges.push((at, own));
         }
 
@@ -865,6 +906,11 @@ impl Gfx {
         let device = &self.gpu.device;
         self.ui_renderer.prepare(device, &self.gpu.queue, ui, size);
         self.upload();
+        if let Some(scene) = layers.vector {
+            self.vector
+                .prepare(&self.gpu.device, &self.gpu.queue, scene, size);
+        }
+        let pixels = (self.gpu.config.width, self.gpu.config.height);
 
         let acquiring = Instant::now();
         let surface = self.gpu.surface.get_current_texture();
@@ -955,9 +1001,12 @@ impl Gfx {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            self.draw_world(&mut pass, &ranges, world_ranges, pixel_world);
+            self.draw_world(&mut pass, &ranges, world_ranges, pixel_world, layers.vector);
             if !has_glass {
                 self.ui_renderer.draw(&mut pass, pixel_world);
+                if let Some(scene) = layers.vector {
+                    self.vector.draw_overlay(&mut pass, scene, pixels);
+                }
             }
         }
         if let (true, Some(blur)) = (has_glass, &self.blur_targets) {
@@ -982,6 +1031,9 @@ impl Gfx {
                 multiview_mask: None,
             });
             self.ui_renderer.draw(&mut pass, pixel_world);
+            if let Some(scene) = layers.vector {
+                self.vector.draw_overlay(&mut pass, scene, pixels);
+            }
         }
         let submitting = Instant::now();
         self.gpu.queue.submit([encoder.finish()]);
