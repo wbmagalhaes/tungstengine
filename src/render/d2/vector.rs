@@ -287,12 +287,15 @@ impl VectorMesh {
             .map(|i| outline[i].perp_dot(outline[(i + 1) % n]))
             .sum();
         let turn = if area >= 0.0 { -1.0 } else { 1.0 };
+        let turn = turn * self.transform.matrix2.determinant().signum();
+        let flat = (!matches!(ink, Ink::Gradient { .. })).then(|| ink.at(Vec2::ZERO));
+        self.vertices.reserve(n * 2 + 1);
+        self.indices.reserve(triangles.len() * 3 + n * 6);
         for (i, &p) in outline.iter().enumerate() {
             let (before, after) = around(i);
             let tangent = self.transform.transform_vector2(after - before);
-            let flip = self.transform.matrix2.determinant().signum();
-            let out = tangent.perp().normalize_or_zero() * turn * flip;
-            let (color, tint) = ink.at(p);
+            let out = tangent.perp().normalize_or_zero() * turn;
+            let (color, tint) = flat.unwrap_or_else(|| ink.at(p));
             let clear = [color[0], color[1], color[2], 0.0];
             self.push(p, -out, color, tint);
             self.push(p, out, clear, tint);

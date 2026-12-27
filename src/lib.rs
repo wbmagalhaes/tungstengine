@@ -12,6 +12,7 @@ pub mod dialog;
 #[cfg(feature = "3d")]
 pub mod doors;
 pub mod ecs;
+pub mod fast;
 pub mod fixed_step;
 pub mod flags;
 pub mod grid;
