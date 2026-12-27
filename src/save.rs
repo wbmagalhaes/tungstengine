@@ -26,6 +26,14 @@ impl SaveRegistry {
         }
     }
 
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    pub fn set_key(&mut self, key: &str) {
+        self.key = key.to_string();
+    }
+
     pub fn register(&mut self, key: &str, save: SaveFn, load: LoadFn) {
         self.entries.push((key.to_string(), save, load));
     }
@@ -43,12 +51,15 @@ pub fn save(world: &World) -> Result<(), String> {
     storage::write(&reg.key, &text)
 }
 
+pub fn peek(key: &str) -> Option<toml::Value> {
+    storage::read(key).and_then(|text| toml::from_str(&text).ok())
+}
+
 pub fn load(world: &mut World) {
     let Ok(reg) = world.resource::<SaveRegistry>() else {
         return;
     };
-    let Some(table) = storage::read(&reg.key).and_then(|t| toml::from_str::<toml::Value>(&t).ok())
-    else {
+    let Some(table) = peek(&reg.key) else {
         return;
     };
     let loaders: Vec<(String, LoadFn)> = reg
@@ -94,6 +105,10 @@ mod tests {
         world.insert_resource(Score(0));
         load(&mut world);
         assert_eq!(world.resource::<Score>().map(|s| s.0).unwrap(), 7);
-        let _ = std::fs::remove_file(path);
+        let key = path.to_string_lossy();
+        assert_eq!(peek(&key).unwrap()["score"].as_integer(), Some(7));
+        storage::remove(&key).unwrap();
+        assert!(peek(&key).is_none());
+        storage::remove(&key).unwrap();
     }
 }

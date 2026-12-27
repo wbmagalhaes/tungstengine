@@ -25,3 +25,19 @@ pub fn write(key: &str, text: &str) -> Result<(), String> {
         .set_item(key, text)
         .map_err(|e| format!("{e:?}"))
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn remove(key: &str) -> Result<(), String> {
+    match std::fs::remove_file(key) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn remove(key: &str) -> Result<(), String> {
+    local()
+        .ok_or("localStorage unavailable")?
+        .remove_item(key)
+        .map_err(|e| format!("{e:?}"))
+}

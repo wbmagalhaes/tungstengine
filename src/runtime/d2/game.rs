@@ -3,7 +3,7 @@ use crate::color::Color;
 use crate::ecs::prelude::*;
 use crate::localization::Localization;
 use crate::manifest::{GameAssets, Manifest};
-use crate::menus::{self, GameMenu, MenuStyle};
+use crate::menus::{self, GameMenu, MenuOutcome, MenuStyle};
 use crate::render::ClearColor;
 use crate::runtime::d2::app::SetupFn;
 use crate::settings::GameSettings;
@@ -76,13 +76,13 @@ fn menu_style(manifest: &Manifest) -> MenuStyle {
     }
 }
 
-pub fn pause_menu(world: &mut World, ui: &mut UI, toggle: bool, allowed: bool) {
+pub fn pause_menu(world: &mut World, ui: &mut UI, toggle: bool, allowed: bool) -> MenuOutcome {
     let Ok(menu) = world.resource_mut::<GameMenu>() else {
-        return;
+        return MenuOutcome::default();
     };
     if !allowed {
         menu.close();
-        return;
+        return MenuOutcome::default();
     }
     if toggle {
         menu.toggle();
@@ -125,4 +125,5 @@ pub fn pause_menu(world: &mut World, ui: &mut UI, toggle: bool, allowed: bool) {
     {
         c.should_exit = true;
     }
+    out
 }

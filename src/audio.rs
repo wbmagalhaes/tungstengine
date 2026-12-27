@@ -15,7 +15,9 @@ const MIN_REPEAT_GAP: f32 = 0.12;
 #[derive(Resource, Default)]
 pub struct Sounds {
     tones: HashMap<String, Vec<(f32, f32)>>,
+    patches: HashMap<String, Patch>,
     last_played: HashMap<String, f32>,
+    seed: u32,
 }
 
 impl Sounds {
@@ -24,13 +26,33 @@ impl Sounds {
         self
     }
 
+    pub fn declare_patch(&mut self, sound: impl Sound, patch: Patch) -> &mut Self {
+        self.patches.insert(sound.name().to_string(), patch);
+        self
+    }
+
+    pub fn patch(&self, name: &str) -> Option<&Patch> {
+        self.patches.get(name)
+    }
+
+    fn varied(&mut self, name: &str) -> Option<Patch> {
+        self.seed = self
+            .seed
+            .wrapping_mul(1_664_525)
+            .wrapping_add(1_013_904_223);
+        let roll = (self.seed >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0;
+        let patch = self.patches.get(name)?;
+        Some(patch.pitched(1.0 + patch.vary * roll))
+    }
+
     pub fn tones(&self, name: &str) -> &[(f32, f32)] {
         self.tones.get(name).map_or(&[], Vec::as_slice)
     }
 
     fn ready(&mut self, name: &str, now: f32) -> bool {
         let last = self.last_played.get(name).copied();
-        if last.is_some_and(|t| now - t < MIN_REPEAT_GAP) {
+        let gap = self.patches.get(name).map_or(MIN_REPEAT_GAP, |p| p.gap);
+        if last.is_some_and(|t| now - t < gap) {
             return false;
         }
         self.last_played.insert(name.to_string(), now);
@@ -301,6 +323,21 @@ impl Audio {
 
     pub fn noise(&self, shape: NoiseShape, gain: f32) {
         self.play_raw(NoiseBurst::new(shape, self.sfx(gain)));
+    }
+
+    pub fn glide(&self, glide: Glide) {
+        let gain = self.sfx(glide.gain);
+        let delay = Duration::from_secs_f32(glide.delay.max(0.0));
+        self.play_raw(GlideTone::new(Glide { gain, ..glide }).delay(delay));
+    }
+
+    pub fn play_patch(&self, patch: &Patch) {
+        for glide in &patch.glides {
+            self.glide(*glide);
+        }
+        for (shape, gain) in &patch.noises {
+            self.noise(*shape, *gain);
+        }
     }
 
     pub fn buzz(&self, freq: f32, length: f32, gain: f32) {
@@ -800,6 +837,195 @@ impl Source for Plop {
 
     fn total_duration(&self) -> Option<Duration> {
         Some(Duration::from_secs_f32(PLOP_LENGTH))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glide {
+    pub from: f32,
+    pub to: f32,
+    pub length: f32,
+    pub gain: f32,
+    pub delay: f32,
+    pub snap: f32,
+    pub wobble: f32,
+    pub wobble_rate: f32,
+    pub warmth: f32,
+}
+
+impl Default for Glide {
+    fn default() -> Self {
+        Glide {
+            from: 300.0,
+            to: 800.0,
+            length: 0.1,
+            gain: 0.3,
+            delay: 0.0,
+            snap: 2.0,
+            wobble: 0.0,
+            wobble_rate: 14.0,
+            warmth: 0.12,
+        }
+    }
+}
+
+impl Glide {
+    pub fn new(from: f32, to: f32, length: f32, gain: f32) -> Glide {
+        Glide {
+            from,
+            to,
+            length,
+            gain,
+            ..Glide::default()
+        }
+    }
+
+    pub fn after(self, delay: f32) -> Glide {
+        Glide { delay, ..self }
+    }
+
+    pub fn snap(self, snap: f32) -> Glide {
+        Glide { snap, ..self }
+    }
+
+    pub fn wobble(self, wobble: f32, wobble_rate: f32) -> Glide {
+        Glide {
+            wobble,
+            wobble_rate,
+            ..self
+        }
+    }
+
+    pub fn warmth(self, warmth: f32) -> Glide {
+        Glide { warmth, ..self }
+    }
+
+    pub fn samples(self) -> impl Iterator<Item = f32> {
+        GlideTone::new(self)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Patch {
+    pub glides: Vec<Glide>,
+    pub noises: Vec<(NoiseShape, f32)>,
+    pub vary: f32,
+    pub gap: f32,
+}
+
+impl Default for Patch {
+    fn default() -> Self {
+        Patch {
+            glides: Vec::new(),
+            noises: Vec::new(),
+            vary: 0.06,
+            gap: 0.06,
+        }
+    }
+}
+
+impl Patch {
+    pub fn new(glides: impl IntoIterator<Item = Glide>) -> Patch {
+        Patch {
+            glides: glides.into_iter().collect(),
+            ..Patch::default()
+        }
+    }
+
+    pub fn noise(mut self, shape: NoiseShape, gain: f32) -> Patch {
+        self.noises.push((shape, gain));
+        self
+    }
+
+    pub fn vary(self, vary: f32) -> Patch {
+        Patch { vary, ..self }
+    }
+
+    fn pitched(&self, by: f32) -> Patch {
+        let mut patch = self.clone();
+        for g in &mut patch.glides {
+            g.from *= by;
+            g.to *= by;
+        }
+        patch
+    }
+
+    pub fn samples(&self) -> Vec<f32> {
+        let mut out: Vec<f32> = Vec::new();
+        let mut mix = |start: usize, samples: Vec<f32>| {
+            out.resize(out.len().max(start + samples.len()), 0.0);
+            for (o, s) in out[start..].iter_mut().zip(samples) {
+                *o += s;
+            }
+        };
+        for g in &self.glides {
+            mix((g.delay * RATE as f32) as usize, g.samples().collect());
+        }
+        for (shape, gain) in &self.noises {
+            mix(0, noise_samples(*shape, *gain));
+        }
+        out
+    }
+}
+
+struct GlideTone {
+    glide: Glide,
+    n: u32,
+    total: u32,
+    phase: f32,
+}
+
+const GLIDE_ATTACK: f32 = 0.004;
+
+impl GlideTone {
+    fn new(glide: Glide) -> Self {
+        GlideTone {
+            glide,
+            n: 0,
+            total: (glide.length.max(0.01) * RATE as f32) as u32,
+            phase: 0.0,
+        }
+    }
+}
+
+impl Iterator for GlideTone {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if self.n >= self.total {
+            return None;
+        }
+        let g = &self.glide;
+        let t = self.n as f32 / RATE as f32;
+        let k = self.n as f32 / self.total as f32;
+        self.n += 1;
+        let moved = 1.0 - (1.0 - k).powf(g.snap.max(0.1));
+        let shake = (std::f32::consts::TAU * g.wobble_rate * t).sin() * g.wobble * (1.0 - k);
+        let freq = g.from * (g.to / g.from).powf(moved) * (1.0 + shake);
+        self.phase =
+            (self.phase + std::f32::consts::TAU * freq / RATE as f32) % std::f32::consts::TAU;
+        let attack = smooth((t / GLIDE_ATTACK).min(1.0));
+        let env = attack * (1.0 - k).powi(2);
+        let wave = self.phase.sin() + g.warmth * (2.0 * self.phase).sin();
+        Some(wave * env * g.gain)
+    }
+}
+
+impl Source for GlideTone {
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> u16 {
+        1
+    }
+
+    fn sample_rate(&self) -> u32 {
+        RATE
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        Some(Duration::from_secs_f32(self.glide.length))
     }
 }
 
@@ -1963,14 +2189,21 @@ pub fn drain_sounds(world: &mut World) -> SysResult {
         return Ok(());
     };
     let mut due: Vec<Vec<(f32, f32)>> = Vec::new();
+    let mut patches: Vec<Patch> = Vec::new();
     for name in &queued {
         if sounds.ready(name, now) {
-            due.push(sounds.tones(name).to_vec());
+            match sounds.varied(name) {
+                Some(patch) => patches.push(patch),
+                None => due.push(sounds.tones(name).to_vec()),
+            }
         }
     }
     let audio = world.audio();
     if audio.levels.level(audio.bus()) <= 0.0 {
         return Ok(());
+    }
+    for patch in &patches {
+        audio.play_patch(patch);
     }
     for tones in due {
         for (i, (freq, gain)) in tones.into_iter().enumerate() {
@@ -1995,8 +2228,8 @@ pub enum EngineSound {
 
 pub mod prelude {
     pub use super::{
-        Audio, Drone, EngineSound, Levels, MUSIC_LAYERS, Music, MusicStyle, NoiseShape, Sound,
-        Sounds, Volume, drain_sounds, pan_gains, sync_volume,
+        Audio, Drone, EngineSound, Glide, Levels, MUSIC_LAYERS, Music, MusicStyle, NoiseShape,
+        Patch, Sound, Sounds, Volume, drain_sounds, pan_gains, sync_volume,
     };
 }
 
@@ -2051,6 +2284,38 @@ mod sound_tests {
             .fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
         assert!(peak > 0.1, "{peak}");
         assert!(edge / peak < 0.012, "{}", edge / peak);
+    }
+
+    #[test]
+    fn glide_lands_on_its_note_without_clicks() {
+        let samples: Vec<f32> = Glide::new(200.0, 800.0, 0.2, 1.0)
+            .snap(4.0)
+            .samples()
+            .collect();
+        let crossings = |part: &[f32]| {
+            part.windows(2)
+                .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
+                .count() as f32
+                / (part.len() as f32 / RATE as f32)
+        };
+        let half = samples.len() / 2;
+        assert!(crossings(&samples[..half / 8]) < 500.0);
+        assert!((crossings(&samples[half..]) - 790.0).abs() < 30.0);
+        assert!(samples[0].abs() < 0.001 && samples[samples.len() - 1].abs() < 0.001);
+    }
+
+    #[test]
+    fn patches_vary_their_pitch_and_repeat_sooner() {
+        let mut sounds = Sounds::default();
+        let patch = Patch::new([Glide::default()]).vary(0.1);
+        sounds.declare_patch(EngineSound::Pick, patch);
+        let name = EngineSound::Pick.name();
+        let a = sounds.varied(name).unwrap().glides[0].from;
+        let b = sounds.varied(name).unwrap().glides[0].from;
+        assert!(a != b && (a - 300.0).abs() <= 30.1 && (b - 300.0).abs() <= 30.1);
+        assert!(sounds.ready(name, 1.0));
+        assert!(!sounds.ready(name, 1.03));
+        assert!(sounds.ready(name, 1.07));
     }
 
     #[test]
