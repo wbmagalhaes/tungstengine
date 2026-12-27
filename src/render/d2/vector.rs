@@ -428,8 +428,29 @@ impl VectorLayer {
         }
     }
 
+    pub fn mark(&self) -> usize {
+        self.ops.len()
+    }
+
+    pub fn repeat(&mut self, from: usize, clips: impl IntoIterator<Item = [f32; 4]>) {
+        let end = self.ops.len();
+        for clip in clips {
+            for i in from..end {
+                let op = VectorOp {
+                    clip: Some(clip),
+                    ..self.ops[i]
+                };
+                self.ops.push(op);
+            }
+        }
+    }
+
     pub fn instance_count(&self) -> usize {
         self.instances.len()
+    }
+
+    pub fn vertex_count(&self) -> usize {
+        self.canvas.vertices.len()
     }
 }
 

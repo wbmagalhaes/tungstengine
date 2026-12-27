@@ -25,6 +25,7 @@ pub struct ScrollView<'a, F> {
     id: u64,
     content: &'a mut (f32, f32),
     axis: ScrollAxis,
+    grab: bool,
     body: F,
 }
 
@@ -35,12 +36,18 @@ impl<'a, F: FnOnce(&mut UI, (f32, f32)) -> (f32, f32)> ScrollView<'a, F> {
             id: key_hash(id),
             content,
             axis: ScrollAxis::Vertical,
+            grab: false,
             body,
         }
     }
 
     pub fn axis(mut self, axis: ScrollAxis) -> Self {
         self.axis = axis;
+        self
+    }
+
+    pub fn grab(mut self) -> Self {
+        self.grab = true;
         self
     }
 }
@@ -85,6 +92,9 @@ impl<F: FnOnce(&mut UI, (f32, f32)) -> (f32, f32)> Widget for ScrollView<'_, F> 
         let r = self.rect;
         let horizontal = self.axis != ScrollAxis::Vertical;
         let vertical = self.axis != ScrollAxis::Horizontal;
+        if self.grab {
+            ui.grab_scroll(self.id, r, (horizontal, vertical));
+        }
         let offset = ui.scroll_view(self.id, r, *self.content, (horizontal, vertical));
         let origin = (r.x - offset.0, r.y - offset.1);
         ui.push_clip_round(r, t.border_radius);
@@ -196,5 +206,56 @@ mod tests {
             (at.0 + 300.0, at.1 + 400.0)
         });
         assert_eq!(ui.add(view.axis(ScrollAxis::Both)), (60.0, 60.0));
+    }
+
+    fn grabbed(
+        ui: &mut UI,
+        content: &mut (f32, f32),
+        y: f32,
+        (down, up): (bool, bool),
+    ) -> (f32, bool) {
+        let pointer = Pointer {
+            pos: (10.0, y),
+            pressed: down,
+            held: !up,
+            released: up,
+            ..Default::default()
+        };
+        ui.begin(800.0, 600.0, 0.016, pointer);
+        let area = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let mut clicked = false;
+        let view = ScrollView::new(area, "s", content, |ui, at| {
+            let item = Rect::new(at.0, at.1, 80.0, 400.0);
+            clicked = ui.interact(item, "item").clicked;
+            (at.0 + 100.0, at.1 + 400.0)
+        });
+        let offset = ui.add(view.grab()).1;
+        (offset, clicked)
+    }
+
+    #[test]
+    fn dragging_the_content_scrolls_it_and_is_not_a_click() {
+        let mut ui = UI::new();
+        let mut content = (100.0, 400.0);
+        grabbed(&mut ui, &mut content, 90.0, (true, false));
+        grabbed(&mut ui, &mut content, 80.0, (false, false));
+        let (offset, _) = grabbed(&mut ui, &mut content, 30.0, (false, false));
+        assert_eq!(offset, 50.0);
+        assert_eq!(
+            grabbed(&mut ui, &mut content, 30.0, (false, true)),
+            (50.0, false)
+        );
+    }
+
+    #[test]
+    fn a_still_press_on_grabbable_content_is_a_click() {
+        let mut ui = UI::new();
+        let mut content = (100.0, 400.0);
+        grabbed(&mut ui, &mut content, 50.0, (true, false));
+        grabbed(&mut ui, &mut content, 52.0, (false, false));
+        assert_eq!(
+            grabbed(&mut ui, &mut content, 52.0, (false, true)),
+            (0.0, true)
+        );
     }
 }

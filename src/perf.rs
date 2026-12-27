@@ -271,17 +271,10 @@ pub fn sample(world: &mut World, dt: f32) {
     }
 }
 
-pub fn draw(world: &World, ui: &mut UI) {
-    let Ok(p) = world.resource::<PerfOverlay>() else {
-        return;
-    };
-    let Some(panel) = p.panel.as_ref().filter(|_| p.visible) else {
-        return;
-    };
+fn plate(p: &PerfOverlay, panel: &Panel, ui: &UI) -> Rect {
     let s = &p.style;
     let rows = panel.cells.len().div_ceil(2);
     let grid_w = ui.text_width_font(Font::Mono, s.small, &"0".repeat(29));
-    let cell_w = ui.text_width_font(Font::Mono, s.small, &"0".repeat(16));
     let width = panel
         .stats
         .iter()
@@ -289,8 +282,6 @@ pub fn draw(world: &World, ui: &mut UI) {
         .chain(p.hint.as_ref())
         .map(|t| ui.text_width(s.size, t))
         .fold(grid_w.max(HISTORY as f32), f32::max);
-    let x = s.pad;
-    let mut y = s.pad;
     let height = s.line
         + 10.0
         + rows as f32 * s.small_line
@@ -303,10 +294,30 @@ pub fn draw(world: &World, ui: &mut UI) {
         } else {
             0.0
         };
-    ui.fill(
-        Rect::new(x - 8.0, y - 6.0, width + 16.0, height + 10.0).with_z(s.z),
-        s.background,
-    );
+    Rect::new(s.pad - 8.0, s.pad - 6.0, width + 16.0, height + 10.0).with_z(s.z)
+}
+
+pub fn area(world: &World, ui: &UI) -> Option<Rect> {
+    let p = world.resource::<PerfOverlay>().ok()?;
+    let panel = p.panel.as_ref().filter(|_| p.visible)?;
+    Some(plate(p, panel, ui))
+}
+
+pub fn draw(world: &World, ui: &mut UI) {
+    let Ok(p) = world.resource::<PerfOverlay>() else {
+        return;
+    };
+    let Some(panel) = p.panel.as_ref().filter(|_| p.visible) else {
+        return;
+    };
+    let s = &p.style;
+    let rows = panel.cells.len().div_ceil(2);
+    let cell_w = ui.text_width_font(Font::Mono, s.small, &"0".repeat(16));
+    let plate = plate(p, panel, ui);
+    let width = plate.w - 16.0;
+    let x = s.pad;
+    let mut y = s.pad;
+    ui.fill(plate, s.background);
     let text_z = s.z + 0.02;
     ui.label(x, y, &panel.title, panel.title_color, s.size, text_z);
     y += s.line;

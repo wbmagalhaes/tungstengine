@@ -9,6 +9,7 @@ use crate::sprites::SharedSprites;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 
 use super::animation::{Anim, Presence, apply_anim, bbox_center};
+use super::drag::DRAG_THRESHOLD;
 use super::focus::{self, Focusable, NavInput, NavOpts};
 use super::font;
 use super::input::{EditInput, next_word, prev_word};
@@ -32,6 +33,14 @@ const SCROLL_GRAB: f32 = 10.0;
 struct ScrollState {
     offset: (f32, f32),
     drag: Option<bool>,
+    grab: Option<Grab>,
+}
+
+#[derive(Clone, Copy)]
+struct Grab {
+    from: (f32, f32),
+    offset: (f32, f32),
+    moving: bool,
 }
 const PLACEHOLDER_ALPHA: f32 = 0.45;
 pub(crate) const HOVER_TRANSITION: Transition =
@@ -984,6 +993,43 @@ impl UI {
         let next = if fire { next + interval } else { next };
         self.repeats.insert(key, (held, next));
         fire
+    }
+
+    pub fn grab_scroll(&mut self, id: u64, view: Rect, (horizontal, vertical): (bool, bool)) {
+        let mut state = self.scroll_views.get(&id).copied().unwrap_or_default();
+        let bar = SCROLL_GRAB;
+        let inner = Rect {
+            w: view.w - if vertical { bar } else { 0.0 },
+            h: view.h - if horizontal { bar } else { 0.0 },
+            ..view
+        };
+        let covered = view.z < self.capture_z.max(self.block_z);
+        if self.down && !covered && inner.contains(self.cursor) {
+            state.grab = Some(Grab {
+                from: self.cursor,
+                offset: state.offset,
+                moving: false,
+            });
+        }
+        if let Some(grab) = &mut state.grab {
+            let (x, y) = (self.cursor.0 - grab.from.0, self.cursor.1 - grab.from.1);
+            let far = |on: bool, by: f32| on && by.abs() > DRAG_THRESHOLD;
+            if !grab.moving && (far(horizontal, x) || far(vertical, y)) {
+                *grab = Grab {
+                    from: self.cursor,
+                    offset: state.offset,
+                    moving: true,
+                };
+                self.press_owner = Some(id);
+            } else if grab.moving {
+                state.offset = (grab.offset.0 - x, grab.offset.1 - y);
+                self.clicked = false;
+            }
+        }
+        if !self.pressed {
+            state.grab = None;
+        }
+        self.scroll_views.insert(id, state);
     }
 
     pub fn scroll_view(
