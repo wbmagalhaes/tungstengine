@@ -7,6 +7,8 @@ pub(super) const ROOM: NetId = NetId {
     index: 0,
 };
 
+pub(super) type PeerKey = [u8; 16];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
     Reliable,
@@ -51,6 +53,12 @@ pub(super) enum Op {
     PlayerJoined(PlayerId),
     PlayerLeft(PlayerId),
     Server(PlayerId),
+    Host(PlayerId),
+    Kick(PlayerId),
+    Peer {
+        by: PlayerId,
+        id: PeerKey,
+    },
     Spawn {
         id: NetId,
         owner: PlayerId,

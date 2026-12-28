@@ -4,7 +4,7 @@ use super::account::{Account, Restore, greet, restore_pending};
 use super::kind::{Clocks, Encoded, Incoming, Kind, Scope};
 use super::room::newer;
 use super::transport::Line;
-use super::wire::{Batch, Op, ROOM, Slot};
+use super::wire::{Batch, Op, PeerKey, ROOM, Slot};
 use super::{
     Arrival, Channel, Conditions, EntityIds, NetConfig, NetError, NetId, PlayerId, Transport,
 };
@@ -80,6 +80,7 @@ pub(super) struct Net {
     pub leader: PlayerId,
     pub players: Vec<PlayerId>,
     pub server_id: PlayerId,
+    pub host: PlayerId,
     pub ids: EntityIds,
     pub config: NetConfig,
     pub clocks: Clocks,
@@ -91,6 +92,8 @@ pub(super) struct Net {
     pub code: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     pub server: Option<super::RoomServer>,
+    pub kicked: bool,
+    peer_key: Option<PeerKey>,
     pub greeted: PlayerId,
     pub restored: bool,
     pub pending: Vec<Restore>,
@@ -170,7 +173,7 @@ impl Net {
         let Some(known) = self.entities.get_mut(&id) else {
             return;
         };
-        if known.owner == self.me {
+        if known.owner == self.me || known.avatar {
             return;
         }
         known.taking += 1;
@@ -266,8 +269,23 @@ impl Net {
                 self.welcome(world, you, players, first);
             }
             Op::Server(server) => self.server_id = server,
-            Op::PlayerJoined(player) => self.players.push(player),
-            Op::PlayerLeft(player) => self.players.retain(|p| *p != player),
+            Op::Host(host) => self.host = host,
+            Op::Kick(_) => {}
+            Op::PlayerJoined(player) => {
+                self.players.push(player);
+                self.peer_key = None;
+            }
+            Op::PlayerLeft(player) => {
+                self.players.retain(|p| *p != player);
+                if let Some(transport) = &mut self.transport {
+                    transport.forget(player);
+                }
+            }
+            Op::Peer { by, id } => {
+                if let Some(transport) = &mut self.transport {
+                    transport.introduce(by, id);
+                }
+            }
             Op::Spawn { id, owner, avatar } => {
                 if self.entities.contains_key(&id) {
                     return Ok(());
@@ -455,6 +473,12 @@ impl Net {
         if let Some(transport) = &mut self.transport {
             let others = self.players.iter().filter(|p| **p != self.me).count();
             transport.meet(self.me, others, self.server_id != 0);
+            let key = transport.peer_key();
+            if key != self.peer_key {
+                self.peer_key = key;
+                let by = self.me;
+                self.outgoing.extend(key.map(|id| Op::Peer { by, id }));
+            }
         }
         let (steady, mut moving) = self.collect(world);
         self.since_heard += steps * step;
@@ -522,6 +546,25 @@ pub(super) fn scoped<R>(world: &mut World, f: impl FnOnce(&mut World, &mut Net) 
     result
 }
 
+fn genuine(
+    entities: &BTreeMap<NetId, Known>,
+    direct: Option<PlayerId>,
+    mut batch: Batch,
+) -> Option<Batch> {
+    let Some(player) = direct else {
+        return Some(batch);
+    };
+    batch.ops.retain(|op| match op {
+        Op::Set { id, slots, .. } => {
+            let known = entities.get(id);
+            known.is_some_and(|k| k.owner == player) && slots.iter().all(|s| s.index == 0)
+        }
+        Op::Heard { by, .. } => *by == player,
+        _ => false,
+    });
+    (batch.from == player).then_some(batch)
+}
+
 fn next_packet(net: &mut Net) -> Option<Arrival> {
     let transport = net.transport.as_mut()?;
     let Some(s) = &mut net.simulated else {
@@ -532,11 +575,16 @@ fn next_packet(net: &mut Net) -> Option<Arrival> {
         transport.send(flight.channel, flight.bytes);
     }
     while let Some(a) = transport.receive() {
+        let batch = Batch::decode(&a.bytes).ok();
+        let checked = batch.and_then(|batch| genuine(&net.entities, a.direct, batch));
+        let Some(bytes) = checked.map(|batch| batch.encode()) else {
+            continue;
+        };
         let at = now - a.age;
-        s.down
-            .push(at, s.conditions, &mut s.rng, a.channel, a.bytes);
+        s.down.push(at, s.conditions, &mut s.rng, a.channel, bytes);
     }
     s.down.pop(now).map(|f| Arrival {
+        direct: None,
         channel: f.channel,
         bytes: f.bytes,
         age: now - f.due,
@@ -563,6 +611,7 @@ pub(super) fn receive(world: &mut World) -> crate::ecs::SysResult {
     let dt = world.dt() as f64;
     let max_prediction = world.net_config().max_prediction;
     let net = world.resource_mut::<Net>()?;
+    let lost = net.lost();
     net.clocks.max_prediction = max_prediction;
     net.clocks.advance(dt);
     for deliver in std::mem::take(&mut net.local) {
@@ -572,6 +621,7 @@ pub(super) fn receive(world: &mut World) -> crate::ecs::SysResult {
         channel,
         bytes,
         age,
+        direct,
     }) = next_packet(world.resource_mut::<Net>()?)
     {
         let batch = match Batch::decode(&bytes) {
@@ -581,6 +631,10 @@ pub(super) fn receive(world: &mut World) -> crate::ecs::SysResult {
                 continue;
             }
         };
+        let entities = &world.resource::<Net>()?.entities;
+        let Some(batch) = genuine(entities, direct, batch) else {
+            continue;
+        };
         let sender = (batch.from, batch.tick);
         if batch.tick > 0 {
             let net = world.resource_mut::<Net>()?;
@@ -589,6 +643,12 @@ pub(super) fn receive(world: &mut World) -> crate::ecs::SysResult {
         }
         let mut joined = false;
         for op in batch.ops {
+            if let Op::Kick(_) = op {
+                log::warn!("removed from the room");
+                world.leave_room();
+                world.resource_mut::<Net>()?.kicked = true;
+                return Ok(());
+            }
             joined |= matches!(op, Op::Welcome { .. });
             if let Op::Message { kind, data, .. } = &op {
                 run_arrivals(world)?;
@@ -615,11 +675,11 @@ pub(super) fn receive(world: &mut World) -> crate::ecs::SysResult {
         }
     }
     #[cfg(all(feature = "persist", not(target_arch = "wasm32")))]
-    if world.resource::<Net>()?.lost() {
+    if lost {
         world.save_world();
     }
     scoped(world, |world, net| {
-        if net.lost() {
+        if lost {
             log::warn!("lost the connection to the room");
             net.close(world);
         }
@@ -627,6 +687,9 @@ pub(super) fn receive(world: &mut World) -> crate::ecs::SysResult {
             (kind.advance)(world, &net.clocks);
         }
     });
+    if lost {
+        super::lobby::clear(world);
+    }
     greet(world);
     restore_pending(world);
     #[cfg(all(feature = "persist", not(target_arch = "wasm32")))]

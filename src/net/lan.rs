@@ -2,6 +2,7 @@
 use std::io;
 
 use super::SocketTransport;
+use super::account::visitor;
 #[cfg(not(target_arch = "wasm32"))]
 use super::session::{Net, scoped};
 #[cfg(not(target_arch = "wasm32"))]
@@ -34,6 +35,9 @@ impl World {
 
     pub fn join_url(&mut self, room: &str) {
         let version = self.version_tag();
-        self.join(SocketTransport::connect(&format!("{room}/{version}")));
+        let visitor = visitor(self, room);
+        self.join(SocketTransport::connect(&format!(
+            "{room}/{version}/{visitor}"
+        )));
     }
 }

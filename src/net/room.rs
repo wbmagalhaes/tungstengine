@@ -31,6 +31,15 @@ impl Item {
     }
 }
 
+pub(super) fn dismissal(player: PlayerId) -> Vec<u8> {
+    let batch = Batch {
+        from: 0,
+        tick: 0,
+        ops: vec![Op::Kick(player)],
+    };
+    batch.encode()
+}
+
 enum Audience {
     Everyone,
     Others,
@@ -41,6 +50,8 @@ pub struct Room {
     last_player: PlayerId,
     last_server: PlayerId,
     server: Option<PlayerId>,
+    host: Option<PlayerId>,
+    kicked: Vec<PlayerId>,
     players: BTreeSet<PlayerId>,
     items: BTreeMap<NetId, Item>,
     outbox: Vec<Packet>,
@@ -59,6 +70,8 @@ impl Room {
             last_player: 0,
             last_server: 0,
             server: None,
+            host: None,
+            kicked: Vec::new(),
             players: BTreeSet::new(),
             items: BTreeMap::new(),
             outbox: Vec::new(),
@@ -73,6 +86,14 @@ impl Room {
 
     pub fn server(&self) -> Option<PlayerId> {
         self.server
+    }
+
+    pub fn host(&self) -> Option<PlayerId> {
+        self.host
+    }
+
+    pub fn take_kicked(&mut self) -> Vec<PlayerId> {
+        std::mem::take(&mut self.kicked)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -107,6 +128,10 @@ impl Room {
             self.items.insert(ROOM, Item::new(player, false));
         }
         self.players.insert(player);
+        let hosts = self.host.is_none() && self.server != Some(player);
+        if hosts {
+            self.host = Some(player);
+        }
         let mut ops = self.snapshot(player, first);
         let mut news = vec![Op::PlayerJoined(player)];
         if self.server == Some(player) {
@@ -114,6 +139,9 @@ impl Room {
             ops.extend(handed.iter().cloned());
             news = vec![Op::Server(player)];
             news.extend(handed);
+        }
+        if hosts {
+            news.push(Op::Host(player));
         }
         let news = news.into_iter().map(|op| (Audience::Others, op)).collect();
         self.publish(player, 0, Channel::Reliable, news);
@@ -147,6 +175,7 @@ impl Room {
         let Some(&heir) = self.players.first() else {
             self.items.clear();
             self.server = None;
+            self.host = None;
             return;
         };
         let leader = self.leader().filter(|l| *l != player).unwrap_or(heir);
@@ -168,7 +197,27 @@ impl Room {
             true
         });
         self.server = self.server.filter(|s| *s != player);
+        if self.host == Some(player) {
+            let next = self.players().next();
+            self.host = next;
+            news.push((Audience::Others, Op::Host(self.host.unwrap_or(0))));
+        }
         self.publish(player, 0, Channel::Reliable, news);
+    }
+
+    fn manages(&self, player: PlayerId, target: PlayerId) -> bool {
+        let trusted = self.host == Some(player) || self.server == Some(player);
+        trusted && self.players().any(|p| p == target)
+    }
+
+    fn kick(&mut self, player: PlayerId) {
+        self.outbox.push(Packet {
+            to: player,
+            channel: Channel::Reliable,
+            bytes: dismissal(player),
+        });
+        self.leave(player);
+        self.kicked.push(player);
     }
 
     pub fn receive(
@@ -206,6 +255,7 @@ impl Room {
             server: self.server.unwrap_or(0),
             first,
         }];
+        ops.push(Op::Host(self.host.unwrap_or(0)));
         ops.extend(self.items.iter().map(|(&id, item)| Op::Spawn {
             id,
             owner: item.owner,
@@ -242,14 +292,20 @@ impl Room {
                 if id == ROOM {
                     return None;
                 }
-                self.items.remove(&id)?;
+                let leads = self.leader() == Some(player);
+                let item = self.items.get(&id)?;
+                if item.avatar && item.owner != player && !leads {
+                    return None;
+                }
+                self.items.remove(&id);
                 Some((Audience::Others, op))
             }
             Op::Own { id, .. } => {
                 if id == ROOM {
                     return None;
                 }
-                self.items.get_mut(&id)?.owner = player;
+                let item = self.items.get_mut(&id).filter(|i| !i.avatar)?;
+                item.owner = player;
                 Some((Audience::Everyone, Op::Own { id, owner: player }))
             }
             Op::Set { id, kind, slots } => {
@@ -272,6 +328,20 @@ impl Room {
                     To::Player(target) => Audience::Only(target),
                 };
                 Some((audience, op))
+            }
+            Op::Peer { id, .. } => Some((Audience::Others, Op::Peer { by: player, id })),
+            Op::Host(next) => {
+                if !self.manages(player, next) {
+                    return None;
+                }
+                self.host = Some(next);
+                Some((Audience::Everyone, op))
+            }
+            Op::Kick(target) => {
+                if target != player && self.manages(player, target) {
+                    self.kick(target);
+                }
+                None
             }
             Op::Welcome { .. } | Op::PlayerJoined(_) | Op::PlayerLeft(_) | Op::Server(_) => None,
         }

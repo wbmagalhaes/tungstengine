@@ -206,6 +206,31 @@ world.join_room("K7QF2M");
 - `room-server` is one program for all games. It listens on the addresses in `ROOMS_PLAY` and `ROOMS_DIRECT`. A proxy with TLS sends `/play/` to the first and `/direct/` to the second, without the prefix.
 - `make deploy-rooms HOST=<ssh host>` builds it, copies it to `~/room-server/bin` and restarts the `room-server` user service, which must already exist there.
 
+### Lobby
+
+The engine keeps the lobby, the game draws it. Call `add_lobby` in the setup of every copy, including the dedicated server.
+
+```rust
+world.add_lobby(LobbyRules { min_players: 2, start_when_ready: true });
+world.on_match_started(spawn_level);
+world.on_match_ended(clear_level);
+
+world.set_player_name("Ana");
+world.set_ready(true);
+world.say("hi");
+for player in world.lobby().players {
+    draw_row(ui, &player.name, player.ready, player.host);
+}
+```
+
+- The host is the first player of the room and is never the dedicated server. If the host leaves, the player with the lowest id takes over.
+- Only the host can `give_room(player)`, `kick(player)`, `start_match()` and `end_match()`. The dedicated server can too. `start_match` does not wait for everyone to be ready.
+- The match starts when every player is ready. Ready counts for one match, so after `end_match` everyone starts as not ready.
+- Someone who joins during a match also gets `on_match_started`.
+- `world.chat_lines()` has the last 100 lines since this player joined. Names have up to 24 characters and lines up to 200.
+- A kicked player gets `world.was_kicked()` and cannot return to that room while it exists. Deleting the player key gets around this.
+- `kick`, `give_room` and `room_host` also work without `add_lobby`.
+
 ### Dedicated server
 
 `run_server` runs the game without window, graphics, sound or UI, at 60 ticks per second, until the process is asked to stop. It is always the leader, is not listed in `world.players()` and takes no player's place.

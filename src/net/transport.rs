@@ -14,6 +14,14 @@ pub trait Transport {
 
     fn meet(&mut self, _me: PlayerId, _others: usize, _server: bool) {}
 
+    fn peer_key(&mut self) -> Option<[u8; 16]> {
+        None
+    }
+
+    fn introduce(&mut self, _player: PlayerId, _key: [u8; 16]) {}
+
+    fn forget(&mut self, _player: PlayerId) {}
+
     fn direct_players(&self) -> Vec<PlayerId> {
         Vec::new()
     }
@@ -23,6 +31,7 @@ pub struct Arrival {
     pub channel: Channel,
     pub bytes: Vec<u8>,
     pub age: f64,
+    pub direct: Option<PlayerId>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -176,6 +185,13 @@ pub struct LocalTransport {
     player: PlayerId,
 }
 
+impl LocalTransport {
+    #[cfg(test)]
+    pub(super) fn now(&self) -> f64 {
+        self.net.0.borrow().now
+    }
+}
+
 impl Transport for LocalTransport {
     fn send(&mut self, channel: Channel, bytes: Vec<u8>) {
         let mut hub = self.net.0.borrow_mut();
@@ -194,6 +210,7 @@ impl Transport for LocalTransport {
             channel: flight.channel,
             bytes: flight.bytes,
             age: now - flight.due,
+            direct: None,
         })
     }
 

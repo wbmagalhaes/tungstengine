@@ -83,6 +83,15 @@ fn secret(world: &mut World) -> [u8; 16] {
     id.into_bytes()
 }
 
+pub(super) fn visitor(world: &mut World, room: &str) -> String {
+    let mut digest = Sha256::new();
+    digest.update(secret(world));
+    digest.update(room);
+    let digest = digest.finalize();
+    let half = Account(std::array::from_fn(|i| digest[i]));
+    half.to_string()
+}
+
 pub(super) fn greet(world: &mut World) {
     let Ok(net) = world.resource_mut::<Net>() else {
         return;

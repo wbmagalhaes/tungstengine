@@ -109,6 +109,7 @@ impl Transport for SocketTransport {
             channel: frame.channel,
             bytes: frame.bytes,
             age: at.elapsed().as_secs_f64(),
+            direct: None,
         })
     }
 

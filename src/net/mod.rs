@@ -9,6 +9,9 @@ mod foresight;
 mod frame;
 mod kind;
 mod lan;
+mod lobby;
+#[cfg(test)]
+mod lobby_tests;
 #[cfg(feature = "online")]
 mod online;
 #[cfg(all(feature = "persist", not(target_arch = "wasm32")))]
@@ -46,6 +49,7 @@ pub use bits::{BitReader, BitWriter, EntityIds, NetError, NetId};
 pub use config::{NetConfig, Route};
 pub use ecs_macros::Multiplayer;
 pub use foresight::{Foresight, Predict};
+pub use lobby::{ChatLine, Lobby, LobbyPlayer, LobbyRules};
 #[cfg(feature = "online")]
 pub use online::OnlineTransport;
 #[cfg(all(feature = "online", target_arch = "wasm32"))]

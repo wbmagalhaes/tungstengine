@@ -93,6 +93,7 @@ impl World {
     pub fn leave_room(&mut self) {
         self.net();
         scoped(self, |world, net| net.close(world));
+        super::lobby::clear(self);
     }
 
     pub(super) fn net_config(&self) -> NetConfig {
@@ -129,6 +130,26 @@ impl World {
 
     pub fn has_server(&self) -> bool {
         self.resource::<Net>().is_ok_and(|net| net.server_id != 0)
+    }
+
+    pub fn room_host(&self) -> PlayerId {
+        self.resource::<Net>().map_or(0, |net| net.host)
+    }
+
+    pub fn is_room_host(&self) -> bool {
+        self.is_online() && self.room_host() == self.player_id()
+    }
+
+    pub fn give_room(&mut self, player: PlayerId) {
+        self.net().outgoing.push(Op::Host(player));
+    }
+
+    pub fn kick(&mut self, player: PlayerId) {
+        self.net().outgoing.push(Op::Kick(player));
+    }
+
+    pub fn was_kicked(&self) -> bool {
+        self.resource::<Net>().is_ok_and(|net| net.kicked)
     }
 
     pub fn simulate_network(&mut self, conditions: Conditions) {

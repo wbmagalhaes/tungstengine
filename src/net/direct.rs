@@ -8,6 +8,7 @@ use matchbox_socket::{Packet, PeerId, PeerState, WebRtcSocket};
 use web_time::Instant;
 
 use super::repeat::{Catcher, Repeater};
+use super::wire::PeerKey;
 use super::{Arrival, Channel, PlayerId};
 use crate::ecs::FastMap;
 
@@ -22,15 +23,27 @@ type Incoming = (PeerId, Packet, Instant);
 
 #[derive(Default)]
 struct Link {
-    player: Option<(PlayerId, Instant)>,
+    claims: Option<(PlayerId, Instant)>,
+    confirmed: bool,
+    confirms_me: bool,
     outgoing: Repeater,
     incoming: Catcher,
 }
 
 impl Link {
+    fn sender(&self) -> Option<PlayerId> {
+        let (player, heard) = self.claims?;
+        (self.confirmed && heard.elapsed() < SILENCE_LIMIT).then_some(player)
+    }
+
     fn player(&self) -> Option<PlayerId> {
-        let (player, heard) = self.player?;
-        (heard.elapsed() < SILENCE_LIMIT).then_some(player)
+        self.sender().filter(|_| self.confirms_me)
+    }
+
+    fn confirm(&mut self, peer: PeerId, known: &FastMap<PlayerId, PeerKey>) -> bool {
+        let known = self.claims.and_then(|(player, _)| known.get(&player));
+        let confirmed = known == Some(&peer.0.into_bytes());
+        std::mem::replace(&mut self.confirmed, confirmed) != confirmed
     }
 }
 
@@ -39,6 +52,7 @@ pub(super) struct Mesh {
     outgoing: UnboundedSender<(PeerId, Packet)>,
     incoming: Receiver<Incoming>,
     links: FastMap<PeerId, Link>,
+    known: FastMap<PlayerId, PeerKey>,
     ready: VecDeque<Arrival>,
     greeted: Option<Instant>,
 }
@@ -55,9 +69,23 @@ impl Mesh {
             outgoing,
             incoming,
             links: FastMap::default(),
+            known: FastMap::default(),
             ready: VecDeque::new(),
             greeted: None,
         })
+    }
+
+    pub fn key(&mut self) -> Option<PeerKey> {
+        self.socket.id().map(|id| id.0.into_bytes())
+    }
+
+    pub fn know(&mut self, known: &FastMap<PlayerId, PeerKey>) {
+        self.known.clone_from(known);
+        for (&peer, link) in &mut self.links {
+            if link.confirm(peer, &self.known) {
+                self.greeted = None;
+            }
+        }
     }
 
     pub fn is_linked(&self) -> bool {
@@ -92,7 +120,8 @@ impl Mesh {
             for (&peer, link) in &self.links {
                 let [low, high] = me.to_le_bytes();
                 let loss = (link.incoming.loss * LOSS_SCALE).ceil() as u8;
-                let hello = Packet::copy_from_slice(&[HELLO, low, high, loss]);
+                let hello =
+                    Packet::copy_from_slice(&[HELLO, low, high, loss, link.confirmed as u8]);
                 self.outgoing.unbounded_send((peer, hello)).ok();
             }
         }
@@ -104,17 +133,26 @@ impl Mesh {
             return;
         };
         match data {
-            [HELLO, low, high, loss] => {
-                link.player = Some((PlayerId::from_le_bytes([*low, *high]), at));
+            [HELLO, low, high, loss, confirms_me] => {
+                link.claims = Some((PlayerId::from_le_bytes([*low, *high]), at));
+                link.confirms_me = *confirms_me != 0;
+                if link.confirm(peer, &self.known) {
+                    self.greeted = None;
+                }
                 link.outgoing.loss = *loss as f32 / LOSS_SCALE;
             }
             [DATA, data @ ..] => {
+                let direct = link.sender();
+                if direct.is_none() {
+                    return;
+                }
                 let age = at.elapsed().as_secs_f64();
                 let packets = link.incoming.open(data).into_iter();
                 self.ready.extend(packets.map(|bytes| Arrival {
                     channel: Channel::Unreliable,
                     bytes,
                     age,
+                    direct,
                 }));
             }
             _ => {}

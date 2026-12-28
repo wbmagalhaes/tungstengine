@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
@@ -14,6 +14,7 @@ use tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tungstenite::{Error, Message, WebSocket};
 
 use super::frame::Frame;
+use super::room::dismissal;
 use super::wire::PROTOCOL;
 use super::{Arrival, Channel, PlayerId, Room, Transport};
 
@@ -31,6 +32,9 @@ const SERVER_FULL: &str = "the server has no space for another room";
 const ROOM_FULL: &str = "the room is full";
 const WRONG_PROTOCOL: &str = "the room server and the game have different network protocols";
 const WRONG_KEY: &str = "the server key is wrong";
+const KICKED: &str = "you were removed from the room";
+const GOODBYE: Duration = Duration::from_secs(2);
+const LONGEST_VISITOR: usize = 64;
 const REPLACED: &str = "another dedicated server took over the room";
 const WRONG_VERSION: &str = "the room runs another version of the game";
 
@@ -192,6 +196,7 @@ impl Transport for SocketTransport {
             channel,
             bytes,
             age,
+            direct: None,
         })
     }
 
@@ -287,6 +292,7 @@ struct Guest {
     socket: Socket,
     room: String,
     version: String,
+    visitor: String,
     key: Option<String>,
 }
 
@@ -294,6 +300,9 @@ struct Table {
     version: String,
     room: Room,
     lines: BTreeMap<PlayerId, Line<TcpStream>>,
+    leaving: Vec<(Line<TcpStream>, Instant)>,
+    visitors: BTreeMap<PlayerId, String>,
+    banned: BTreeSet<String>,
 }
 
 pub struct RoomServer {
@@ -364,6 +373,7 @@ fn greet(stream: TcpStream, most_bytes: usize) -> Option<Guest> {
         socket,
         room: parts.next()?.to_string(),
         version: parts.next().unwrap_or_default().to_string(),
+        visitor: parts.next().unwrap_or_default().to_string(),
         key,
     })
 }
@@ -391,8 +401,8 @@ fn speaks(version: &str) -> bool {
     u64::from_str_radix(protocol, 16) == Ok(PROTOCOL)
 }
 
-fn seat(tables: &mut BTreeMap<String, Table>, limits: &RoomLimits, key: &str, guest: Guest) {
-    if !speaks(&guest.version) {
+fn seat(tables: &mut BTreeMap<String, Table>, limits: &RoomLimits, key: &str, mut guest: Guest) {
+    if !speaks(&guest.version) || guest.visitor.len() > LONGEST_VISITOR {
         refuse(guest, WRONG_PROTOCOL);
         return;
     }
@@ -414,9 +424,18 @@ fn seat(tables: &mut BTreeMap<String, Table>, limits: &RoomLimits, key: &str, gu
         version: guest.version.clone(),
         room: Room::with_room_for(limits.entities),
         lines: BTreeMap::new(),
+        leaving: Vec::new(),
+        visitors: BTreeMap::new(),
+        banned: BTreeSet::new(),
     });
     if table.version != guest.version {
         refuse(guest, WRONG_VERSION);
+        return;
+    }
+    if !serves && table.banned.contains(&guest.visitor) {
+        let frame = Frame::new(Channel::Reliable, dismissal(0));
+        guest.socket.write(Message::binary(frame.pack())).ok();
+        refuse(guest, KICKED);
         return;
     }
     if !serves && table.room.players().count() >= limits.players {
@@ -431,16 +450,36 @@ fn seat(tables: &mut BTreeMap<String, Table>, limits: &RoomLimits, key: &str, gu
             false => table.room.join(),
         };
         table.lines.insert(player, line);
+        table.visitors.insert(player, guest.visitor);
         if let Some(old) = replaced {
             table.room.leave(old);
-            if let Some(mut line) = table.lines.remove(&old) {
-                dismiss(&mut line.socket, REPLACED);
-            }
+            table.dismiss(old, REPLACED);
         }
     }
 }
 
 impl Table {
+    fn dismiss(&mut self, player: PlayerId, reason: &'static str) {
+        self.visitors.remove(&player);
+        if let Some(mut line) = self.lines.remove(&player) {
+            dismiss(&mut line.socket, reason);
+            self.leaving.push((line, Instant::now()));
+        }
+    }
+
+    fn see_off(&mut self) {
+        for player in self.room.take_kicked() {
+            let visitor = self.visitors.get(&player).cloned();
+            self.banned.insert(visitor.unwrap_or_default());
+            self.dismiss(player, KICKED);
+        }
+        self.leaving.retain_mut(|(line, since)| {
+            while line.read().is_some() {}
+            line.flush();
+            line.open && since.elapsed() < GOODBYE
+        });
+    }
+
     fn turn(&mut self, limits: &RoomLimits, seconds: f64, ping: bool) -> bool {
         let mut busy = false;
         for (&player, line) in &mut self.lines {
@@ -467,6 +506,7 @@ impl Table {
         self.lines.retain(|&player, line| {
             if !line.open {
                 room.leave(player);
+                self.visitors.remove(&player);
             }
             line.open
         });
@@ -480,6 +520,7 @@ impl Table {
         for line in self.lines.values_mut() {
             line.flush();
         }
+        self.see_off();
         busy
     }
 }

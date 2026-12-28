@@ -2,11 +2,12 @@ use std::time::Duration;
 
 use web_time::Instant;
 
+use super::account::visitor;
 use super::code::{new_code, read_code};
 use super::direct::Mesh;
 use super::session::{Net, scoped};
 use super::{Arrival, Channel, PlayerId, Route, SocketTransport, Transport};
-use crate::ecs::World;
+use crate::ecs::{FastMap, World};
 
 const FIRST_RETRY: Duration = Duration::from_secs(6);
 const MOST_RETRIES: u32 = 3;
@@ -15,6 +16,7 @@ pub struct OnlineTransport {
     relay: SocketTransport,
     mesh: Option<Mesh>,
     introductions: Option<String>,
+    known: FastMap<PlayerId, [u8; 16]>,
     others: usize,
     server: bool,
     unlinked: Option<Instant>,
@@ -27,6 +29,7 @@ impl OnlineTransport {
             relay: SocketTransport::connect(relay),
             mesh: direct.and_then(Mesh::join),
             introductions: direct.map(str::to_string),
+            known: FastMap::default(),
             others: 0,
             server: false,
             unlinked: None,
@@ -51,6 +54,9 @@ impl OnlineTransport {
         let wait = FIRST_RETRY * (1 << self.retries);
         if self.retries < MOST_RETRIES && since.elapsed() >= wait {
             self.mesh = Mesh::join(url);
+            if let Some(mesh) = &mut self.mesh {
+                mesh.know(&self.known);
+            }
             self.unlinked = None;
             self.retries += 1;
         }
@@ -89,6 +95,24 @@ impl Transport for OnlineTransport {
         self.retry();
     }
 
+    fn peer_key(&mut self) -> Option<[u8; 16]> {
+        self.mesh.as_mut()?.key()
+    }
+
+    fn introduce(&mut self, player: PlayerId, key: [u8; 16]) {
+        self.known.insert(player, key);
+        if let Some(mesh) = &mut self.mesh {
+            mesh.know(&self.known);
+        }
+    }
+
+    fn forget(&mut self, player: PlayerId) {
+        self.known.remove(&player);
+        if let Some(mesh) = &mut self.mesh {
+            mesh.know(&self.known);
+        }
+    }
+
     fn direct_players(&self) -> Vec<PlayerId> {
         self.mesh.as_ref().map_or_else(Vec::new, Mesh::players)
     }
@@ -123,7 +147,8 @@ impl World {
             return;
         };
         let version = self.version_tag();
-        let relay = format!("{server}/play/{code}/{version}");
+        let visitor = visitor(self, code);
+        let relay = format!("{server}/play/{code}/{version}/{visitor}");
         let direct = format!("{server}/direct/{code}-{version}");
         let direct = (config.route == Route::Direct).then_some(direct.as_str());
         self.join(OnlineTransport::connect(&relay, direct));

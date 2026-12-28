@@ -64,7 +64,7 @@ fn ship(x: f32) -> Ship {
     }
 }
 
-fn player() -> World {
+pub(super) fn player() -> World {
     let mut w = World::new();
     w.insert_resource(NetConfig {
         player_key: None,
@@ -112,8 +112,7 @@ impl Party {
         party
     }
 
-    #[cfg(feature = "persist")]
-    pub(super) fn connect(&self) -> impl super::Transport + use<> {
+    pub(super) fn connect(&self) -> super::LocalTransport {
         self.net.connect()
     }
 
@@ -503,7 +502,7 @@ fn only_the_owner_simulates_a_body() {
     assert!(party.worlds[1].get::<Body2D>(there).unwrap().velocity.y > 1.0);
 }
 
-fn until(worlds: &mut [World], ready: impl Fn(&[World]) -> bool) -> bool {
+pub(super) fn until(worlds: &mut [World], ready: impl Fn(&[World]) -> bool) -> bool {
     for _ in 0..600 {
         for world in worlds.iter_mut() {
             world.resource_mut::<Time>().unwrap().advance(FRAME);
@@ -625,6 +624,10 @@ fn only_the_right_key_opens_a_server_seat() {
 #[test]
 fn a_different_build_is_refused() {
     let mut other = World::new();
+    other.insert_resource(NetConfig {
+        player_key: None,
+        ..NetConfig::DEFAULT
+    });
     other.sync::<Burning>(|_, _| {});
     let mut worlds = [player(), other];
     assert_ne!(worlds[0].net_version(), worlds[1].net_version());
