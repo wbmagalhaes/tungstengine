@@ -19,6 +19,7 @@ pub enum Shape2D {
     },
 }
 
+const MAX_SLIDE_STEPS: f32 = 64.0;
 const GRID_CELL: f32 = 4.0;
 const DEFAULT_SUBSTEPS: u32 = 2;
 const MAX_WALL_CELLS: i64 = 64;
@@ -404,14 +405,17 @@ fn placed_in_world(world: &World, e: Entity, c: &Collider2D, t: &Transform) -> P
 }
 
 fn part_of_body(world: &World, e: Entity) -> bool {
-    !world.has::<Body2D>(e) && body_of(world, e) != e
+    !world.has::<Body2D>(e) && moves(world, body_of(world, e))
+}
+
+fn moves(world: &World, e: Entity) -> bool {
+    world.has::<Body2D>(e) && !world.has::<Puppet>(e)
 }
 
 fn solids(world: &World) -> Vec<(Entity, Placed)> {
     world
         .query::<(&Collider2D, &Transform)>()
-        .without::<Body2D>()
-        .filter(|(e, c, _)| !c.sensor && !part_of_body(world, *e))
+        .filter(|(e, c, _)| !c.sensor && !moves(world, *e) && !part_of_body(world, *e))
         .map(|(e, c, t)| (e, placed_in_world(world, e, c, t)))
         .collect()
 }
@@ -485,12 +489,16 @@ fn interpolate(world: &mut World, alpha: f32, step: f32) {
         };
         offset.extend(0.0)
     };
-    for (_, b, t, current) in world.query_mut::<(&Body2D, &Transform, &mut RenderOffset)>() {
+    for (_, b, t, current) in world
+        .query_mut::<(&Body2D, &Transform, &mut RenderOffset)>()
+        .without::<Puppet>()
+    {
         current.0 = offset_of(b, t);
     }
     let missing: Vec<(Entity, Vec3)> = world
         .query::<(&Body2D, &Transform)>()
         .without::<RenderOffset>()
+        .without::<Puppet>()
         .map(|(e, b, t)| (e, offset_of(b, t)))
         .collect();
     for (e, offset) in missing {
@@ -507,6 +515,38 @@ pub fn overlaps(world: &World, shape: Shape2D, pos: Vec2) -> Vec<Entity> {
         })
         .map(|(e, _, _)| e)
         .collect()
+}
+
+pub fn slide2d(world: &World, e: Entity, shape: Shape2D, from: Vec2, to: Vec2) -> Vec2 {
+    let (lo, hi) = bounds((shape, Vec2::ZERO, 0.0));
+    let reach = ((hi - lo).min_element() / 4.0).max(1e-3);
+    let area = (from.min(to) + lo - reach, from.max(to) + hi + reach);
+    let near = |placed: Placed| {
+        let (lo, hi) = bounds(placed);
+        lo.cmple(area.1).all() && hi.cmpge(area.0).all()
+    };
+    let mut walls: Vec<Placed> = solids(world)
+        .into_iter()
+        .filter(|(other, placed)| *other != e && near(*placed))
+        .map(|(_, placed)| placed)
+        .collect();
+    if let Ok(tiles) = world.resource::<TileCollider>() {
+        let mut found = Vec::new();
+        tiles.0.nearby(area, &mut found);
+        walls.extend(found.iter().map(|&i| tiles.0.walls[i as usize]));
+    }
+    let steps = ((to - from).length() / reach)
+        .ceil()
+        .clamp(1.0, MAX_SLIDE_STEPS);
+    let step = (to - from) / steps;
+    let mut at = from;
+    for _ in 0..steps as u32 {
+        at += step;
+        for &wall in &walls {
+            at += push_out((shape, at, 0.0), wall).unwrap_or(Vec2::ZERO);
+        }
+    }
+    at
 }
 
 fn ray_box(origin: Vec2, dir: Vec2, center: Vec2, half: Vec2) -> Option<f32> {
@@ -554,7 +594,7 @@ pub fn raycast2d(world: &World, origin: Vec2, dir: Vec2, max: f32) -> Option<Ray
 pub mod prelude {
     pub use super::{
         Body2D, Collider2D, EARTH_GRAVITY, Physics2D, RayHit2D, Shape2D, TileCollider,
-        UNITS_PER_METER, body_of, overlaps, physics2d_step, raycast2d,
+        UNITS_PER_METER, body_of, overlaps, physics2d_step, raycast2d, slide2d,
     };
 }
 

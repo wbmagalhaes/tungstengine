@@ -1,5 +1,6 @@
 use std::f32::consts::PI;
 
+use glam::{DVec2, Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::color::Color;
@@ -129,6 +130,30 @@ impl Lerp for [f32; 2] {
             self[0] + (other[0] - self[0]) * t,
             self[1] + (other[1] - self[1]) * t,
         ]
+    }
+}
+
+impl Lerp for Vec2 {
+    fn lerp(self, other: Vec2, t: f32) -> Vec2 {
+        Vec2::lerp(self, other, t)
+    }
+}
+
+impl Lerp for Vec3 {
+    fn lerp(self, other: Vec3, t: f32) -> Vec3 {
+        Vec3::lerp(self, other, t)
+    }
+}
+
+impl Lerp for DVec2 {
+    fn lerp(self, other: DVec2, t: f32) -> DVec2 {
+        DVec2::lerp(self, other, t as f64)
+    }
+}
+
+impl Lerp for Quat {
+    fn lerp(self, other: Quat, t: f32) -> Quat {
+        self.slerp(other, t)
     }
 }
 

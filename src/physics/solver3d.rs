@@ -288,7 +288,10 @@ impl Sim {
             dormant: Vec::new(),
             contacts: Vec::new(),
         };
-        for (e, body, collider, t) in world.query::<(&Body3D, &Collider3D, &Transform)>() {
+        for (e, body, collider, t) in world
+            .query::<(&Body3D, &Collider3D, &Transform)>()
+            .without::<Puppet>()
+        {
             let mut body = *body;
             if body.asleep && (body.velocity != Vec3::ZERO || t.position != body.previous) {
                 body.asleep = false;

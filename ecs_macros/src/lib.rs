@@ -1,3 +1,5 @@
+mod multiplayer;
+
 use proc_macro::TokenStream;
 use quote::quote;
 use syn::{DeriveInput, parse_macro_input};
@@ -42,6 +44,14 @@ pub fn derive_resource(input: TokenStream) -> TokenStream {
         #core_impl
     }
     .into()
+}
+
+#[proc_macro_derive(Multiplayer, attributes(net))]
+pub fn derive_multiplayer(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    multiplayer::derive(&input)
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
 }
 
 #[proc_macro_derive(Action)]

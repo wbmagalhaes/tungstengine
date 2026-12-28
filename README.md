@@ -34,6 +34,7 @@ A 2D and 3D game engine in Rust, built on wgpu and winit.
 | `3d` | 3D renderer and runtime |
 | `scene` | Scenes, prefabs and tilemap spawning |
 | `dialog` | Yarn Spinner dialog |
+| `multiplayer` | Shared components between players |
 
 ## Usage
 
@@ -128,6 +129,57 @@ world.add_particles();
 ```
 
 `add_physics2d_if` and `add_system_to_if` take a condition such as `in_state(Screen::Game)`. `query_mut` accepts any mix of `&T` and `&mut T`.
+
+## Multiplayer
+
+`#[derive(Multiplayer)]` makes a component, resource or message travel between players. Each shared entity has one owner, who writes it. Everyone else receives it.
+
+```rust
+#[derive(Component, Multiplayer)]
+struct Ship {
+    #[net(smooth)]
+    pos: Vec2,
+    hp: i32,
+    #[net(skip)]
+    blink: f32,
+}
+
+world.sync::<Ship>(dress_ship);
+world.sync_resource::<Bank>();
+world.on_message::<Hit>(|world, hit, _from| take_damage(world, hit));
+
+if world.host_lan(7777).is_err() {
+    world.join_lan("127.0.0.1", 7777);
+}
+let ship = world.spawn_shared();
+world.send(Hit { target, damage: 3 });
+```
+
+| Field | How it travels |
+|---|---|
+| `#[net(smooth)]` | Interpolated, a lost update is skipped |
+| `#[net(predict)]` | Like `smooth`, but shown where it should be now |
+| no attribute | Sent when it changes, always delivered |
+| `#[net(skip)]` | Stays local |
+
+| `NetConfig` | Default | Effect |
+|---|---|---|
+| `sends_per_second` | 60 | More is smoother and uses more data |
+| `buffered_sends` | 2 | More hides losses and adds delay |
+| `clock_precision` | 0.0001 s | Finer moves more evenly |
+| `max_prediction` | 0.25 s | How far `predict` looks ahead, 0 turns it off |
+
+- Register the same types in the same order for every player. A different build is refused.
+- The function given to `sync` adds what is local, such as sprites, to entities that arrive.
+- When an owner leaves, `spawn_shared` entities pass to the leader and `spawn_avatar` entities go away.
+- `world.take(e)` changes the owner. Despawning a shared entity removes it for everyone.
+- Resources belong to the leader, the first player in the room. Others ask with `send_to_leader`.
+- The same calls work offline, where the only player owns everything.
+- `NetConfig` is a resource, read when the player joins a room. All players need the same rate and precision. `max_prediction` can change at any time.
+- `predict` works on `f32`, `Vec2`, `Vec3` and `DVec2`. `Transform` predicts its position. It hides the delay of steady movement and corrects itself after a sudden turn.
+- A 2D entity with a `Collider2D`, even a sensor, is not predicted through walls.
+- `world.simulate_network` adds latency, jitter and loss.
+- `host_lan` accepts connections from the whole local network and is native only.
 
 ## Physics
 

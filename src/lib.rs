@@ -22,6 +22,8 @@ pub mod manifest;
 pub mod menus;
 #[cfg(feature = "3d")]
 pub mod nav;
+#[cfg(feature = "multiplayer")]
+pub mod net;
 pub mod num;
 pub mod packed;
 pub mod particles;
@@ -91,6 +93,8 @@ pub mod prelude {
     pub use super::input::prelude::*;
     pub use super::localization::prelude::*;
     pub use super::math::{Mat4, Quat, Vec2, Vec3};
+    #[cfg(feature = "multiplayer")]
+    pub use super::net::prelude::*;
     pub use super::num::BigNumber;
     pub use super::particles::prelude::*;
     pub use super::physics::d2::prelude::*;

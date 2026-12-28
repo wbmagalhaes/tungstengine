@@ -4,9 +4,13 @@ use smallvec::SmallVec;
 use crate::ecs::{Component, Entity, World};
 
 #[derive(Component, Clone, Copy)]
+#[cfg_attr(feature = "multiplayer", derive(crate::net::Multiplayer))]
 pub struct Transform {
+    #[cfg_attr(feature = "multiplayer", net(predict))]
     pub position: Vec3,
+    #[cfg_attr(feature = "multiplayer", net(smooth))]
     pub rotation: Quat,
+    #[cfg_attr(feature = "multiplayer", net(smooth))]
     pub scale: Vec3,
 }
 
@@ -94,6 +98,9 @@ pub struct Static;
 
 #[derive(Component, Clone, Copy, Default)]
 pub struct Baked;
+
+#[derive(Component, Clone, Copy, Default)]
+pub struct Puppet;
 
 #[derive(Component, Clone, Copy, Default, Debug, PartialEq)]
 pub struct RenderOffset(pub Vec3);

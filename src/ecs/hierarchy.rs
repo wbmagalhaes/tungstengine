@@ -12,6 +12,13 @@ pub fn set_parent(world: &mut World, child: Entity, parent: Entity) {
     }
 }
 
+pub fn unparent(world: &mut World, child: Entity) {
+    let parent = world.remove::<Parent>(child);
+    if let Some(c) = parent.and_then(|p| world.get_mut::<Children>(p.0)) {
+        c.0.retain(|e| *e != child);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -335,6 +335,21 @@ impl fmt::Display for BigNumber {
     }
 }
 
+#[cfg(feature = "multiplayer")]
+impl crate::net::NetValue for BigNumber {
+    fn write(&self, w: &mut crate::net::BitWriter) {
+        self.mantissa.write(w);
+        self.exp.write(w);
+    }
+
+    fn read(r: &mut crate::net::BitReader) -> Result<Self, crate::net::NetError> {
+        Ok(BigNumber {
+            mantissa: f64::read(r)?,
+            exp: i64::read(r)?,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

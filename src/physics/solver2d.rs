@@ -324,7 +324,7 @@ impl Sim {
             dormant: Vec::new(),
             contacts: Vec::new(),
         };
-        for (e, body, t) in world.query::<(&Body2D, &Transform)>() {
+        for (e, body, t) in world.query::<(&Body2D, &Transform)>().without::<Puppet>() {
             let own = world.get::<Collider2D>(e);
             let mut parts = child_parts(world, e);
             if !parts.is_empty()
