@@ -1002,7 +1002,7 @@ fn make_msaa(device: &wgpu::Device, size: (u32, u32), samples: u32) -> MsTargets
     }
 }
 
-fn make_offscreen(
+pub(super) fn make_offscreen(
     device: &wgpu::Device,
     size: (u32, u32),
     format: wgpu::TextureFormat,
@@ -1296,6 +1296,7 @@ pub struct Gfx {
     post_bgs: [wgpu::BindGroup; 2],
     post_programs: Vec<PostProgram>,
     post_resolution: Vec<PostResolution>,
+    bloom: Option<super::bloom::BloomChain>,
     render_resolution: RenderResolution,
     upscale_filter: UpscaleFilter,
     scene_size: (u32, u32),
@@ -1388,6 +1389,17 @@ fn group_items(
             });
     }
     (param_sets, groups)
+}
+
+fn looked_at(cam: &CameraView) -> Vec3 {
+    let eye = cam.world.w_axis.truncate();
+    let forward = -cam.world.z_axis.truncate().normalize_or_zero();
+    let along = if forward.y < -0.01 {
+        (-eye.y / forward.y).clamp(0.0, SHADOW_FOCUS_MAX)
+    } else {
+        SHADOW_FOCUS_DEFAULT
+    };
+    eye + forward * along
 }
 
 impl Gfx {
@@ -2380,6 +2392,7 @@ impl Gfx {
             post_bgs,
             post_programs,
             post_resolution: Vec::new(),
+            bloom: None,
             render_resolution: RenderResolution::Native,
             upscale_filter,
             scene_size,
@@ -3283,16 +3296,8 @@ impl Gfx {
         }
     }
 
-    fn shadow_center(&self, cam: &CameraView, light_dir: Vec3, up: Vec3) -> Vec3 {
-        let eye = cam.world.w_axis.truncate();
-        let forward = -cam.world.z_axis.truncate().normalize_or_zero();
-        let along = if forward.y < -0.01 {
-            (-eye.y / forward.y).clamp(0.0, SHADOW_FOCUS_MAX)
-        } else {
-            SHADOW_FOCUS_DEFAULT
-        };
-        let focus = eye + forward * along;
-        let basis = glam::camera::rh::view::look_at_mat4(light_dir * 40.0, Vec3::ZERO, up);
+    fn shadow_center(&self, focus: Vec3, dir: Vec3, up: Vec3) -> Vec3 {
+        let basis = glam::camera::rh::view::look_at_mat4(dir * 40.0, Vec3::ZERO, up);
         let texel = 2.0 * SHADOW_RANGE / self.shadow_size.max(1) as f32;
         let mut local = basis.transform_point3(focus);
         local.x = (local.x / texel).round() * texel;
@@ -3436,6 +3441,9 @@ impl Gfx {
             )
         });
         self.output = None;
+        if let Some(chain) = &mut self.bloom {
+            chain.forget_targets();
+        }
         let ms = make_msaa(device, size, self.samples);
         self.ms_color = ms.color;
         self.ms_depth_target = ms.depth_target;
@@ -3631,7 +3639,8 @@ impl Gfx {
         } else {
             glam::Vec3::Y
         };
-        let center = self.shadow_center(cam, light_dir, up);
+        let focus = lt.shadow_focus.unwrap_or_else(|| looked_at(cam));
+        let center = self.shadow_center(focus, light_dir, up);
         let eye = center + light_dir * 40.0;
         let light_view = glam::camera::rh::view::look_at_mat4(eye, center, up);
         let light_proj = glam::camera::rh::proj::directx::orthographic(
@@ -4142,6 +4151,19 @@ impl Gfx {
                 pass.set_bind_group(0, &self.outline_bind_group, &[]);
                 pass.draw(0..3, 0..1);
             }
+        }
+
+        if let Some(bloom) = scene.bloom.filter(|bloom| bloom.strength > 0.0) {
+            let chain = self
+                .bloom
+                .get_or_insert_with(|| super::bloom::BloomChain::new(&self.gpu.device, HDR_FORMAT));
+            chain.run(
+                (&self.gpu.device, &self.gpu.queue),
+                &mut encoder,
+                &self.offscreen_views[0],
+                self.scene_size,
+                bloom,
+            );
         }
 
         // post-process chain: scene sits in HDR offscreen[0]; passes ping-pong, then the present

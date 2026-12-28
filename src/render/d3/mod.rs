@@ -1,3 +1,4 @@
+mod bloom;
 mod components;
 pub mod gfx;
 pub mod mirror;
@@ -10,6 +11,7 @@ pub mod view;
 
 pub use view::{PristineSlot, load_models, refresh_renderers, reload_model_overrides};
 
+pub use bloom::Bloom;
 pub use components::{
     Blend, Camera, DepthLayer, Faces, Hidden, Hovered, MainCam, MainCamExt, Material, Mesh,
     Outline, OutlineFade, OutlineLook, ReflectionOnly, RenderSlot, Renderer, Shader, Tags,

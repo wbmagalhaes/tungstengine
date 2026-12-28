@@ -341,6 +341,14 @@ world.attach_colliders(boat, Collider2D::concave(&points));
 
 Sensors report through `overlaps` and block nothing. Sleeping is opt-in with `.sleepy()`: a resting body costs almost nothing and wakes when hit or when its velocity is set. 3D has the same API with `Body3D`, `Collider3D` and `add_physics3d`.
 
+## Bloom
+
+Off until the game asks for it. Anything brighter than `threshold` glows, so shaders pick what glows by writing colors above 1.
+
+```rust
+world.insert_resource(Bloom { threshold: 1.0, strength: 0.8 });
+```
+
 ## Particles
 
 Effects are plain data with a builder, and can be loaded with `ParticleEffect::parse` from TOML.

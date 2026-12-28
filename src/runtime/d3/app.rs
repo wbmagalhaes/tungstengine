@@ -406,6 +406,7 @@ pub fn gather_scene(world: &World) -> Scene {
         lighting,
         time,
         post,
+        bloom: world.resource::<crate::render::d3::Bloom>().ok().copied(),
         joints,
         cell_params: world
             .resource::<crate::render::d3::CellParams>()

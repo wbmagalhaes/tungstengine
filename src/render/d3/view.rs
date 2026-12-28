@@ -402,6 +402,7 @@ pub struct Lighting {
     pub specular: f32,
     pub fresnel: f32,
     pub background: Color,
+    pub shadow_focus: Option<Vec3>,
 }
 
 impl Default for Lighting {
@@ -416,6 +417,7 @@ impl Default for Lighting {
             specular: 0.7,
             fresnel: 0.18,
             background: Color::rgb(33, 36, 46),
+            shadow_focus: None,
         }
     }
 }
@@ -487,6 +489,7 @@ pub struct Scene {
     pub lighting: Lighting,
     pub time: f32,
     pub post: std::sync::Arc<[super::post::PostPass]>,
+    pub bloom: Option<super::Bloom>,
     pub cell_params: CellParams,
     pub mirrors: Vec<super::mirror::MirrorView>,
     pub joints: Vec<[f32; 4]>,

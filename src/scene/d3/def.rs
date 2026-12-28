@@ -64,6 +64,7 @@ impl From<LightingDef> for Lighting {
             specular: d.specular.unwrap_or(base.specular),
             fresnel: d.fresnel.unwrap_or(base.fresnel),
             background: d.background.map(rgb).unwrap_or(base.background),
+            shadow_focus: base.shadow_focus,
         }
     }
 }
