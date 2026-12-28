@@ -232,6 +232,7 @@ fn the_room_signs_every_message_and_refuses_what_is_not_yours() {
         id,
         owner: ana,
         avatar: true,
+        spot: super::area::Spot::Everywhere,
     };
     room.receive(ana, Channel::Reliable, &forged(ana, vec![avatar]))
         .unwrap();

@@ -130,6 +130,55 @@ fn a_player_without_direct_plays_with_the_others() {
         .all(|w| guest(w).unwrap().x == 30.0)));
 }
 
+#[test]
+fn movement_goes_by_udp_through_the_server_and_falls_back() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut signaling = introductions(([127, 0, 0, 1], 0).into(), PUBLIC);
+    let lanes = format!("ws://{}", signaling.bind().unwrap());
+    runtime.spawn(signaling.serve());
+    let play = RoomServer::with_udp("127.0.0.1:0", PUBLIC, KEY, &lanes).unwrap();
+    let relay = slow_road(Duration::from_millis(400), play.address());
+    let mut worlds = [Some(lanes.as_str()), Some(&lanes), None].map(|lanes| {
+        let mut world = keyless();
+        world.sync::<Transform>(|_, _| {});
+        let transport = OnlineTransport::connect(&format!("ws://{relay}/ABCDEF/1"), None);
+        world.join(match lanes {
+            Some(lanes) => transport.with_lanes(lanes),
+            None => transport,
+        });
+        world
+    });
+    let mover = avatar(&mut worlds[0], 1.0);
+    assert!(until(&mut worlds, 15, |w| {
+        w[0].uses_udp() && w[1].uses_udp() && w[1..].iter().all(|w| guest(w).is_some())
+    }));
+    assert!(!worlds[2].uses_udp());
+    assert!(worlds.iter().all(|w| w.direct_players().is_empty()));
+    worlds[0].get_mut::<Transform>(mover).unwrap().position.x = 9.0;
+    let start = Instant::now();
+    let there = |w: &World| (guest(w).unwrap().x - 9.0).abs() < 0.01;
+    assert!(until(&mut worlds, 3, |w| there(&w[1])));
+    let fast = start.elapsed();
+    assert!(until(&mut worlds, 5, |w| there(&w[2])));
+    let slow = start.elapsed();
+    assert!(fast < Duration::from_millis(300), "{fast:?}");
+    assert!(slow > Duration::from_millis(400), "{slow:?}");
+}
+
+#[test]
+fn a_silent_link_is_unsteady_until_it_is_given_up() {
+    let servers = Servers::start(PUBLIC);
+    let mut worlds = [servers.join(true), servers.join(true)];
+    let linked = |w: &[World]| w.iter().all(|w| w.direct_players().len() == 1);
+    assert!(until(&mut worlds, 15, linked));
+    assert!(!until(&mut worlds, 1, |w| w[0].is_unsteady()));
+    let [here, _] = &mut worlds;
+    let here = std::slice::from_mut(here);
+    assert!(until(here, 1, |w| w[0].is_unsteady() && w[0].uses_udp()));
+    assert!(until(here, 3, |w| !w[0].is_unsteady() && !w[0].uses_udp()));
+    assert!(until(&mut worlds, 5, |w| linked(w) && !w[0].is_unsteady()));
+}
+
 fn stall_first(count: usize, onward: SocketAddr) -> SocketAddr {
     let door = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = door.local_addr().unwrap();

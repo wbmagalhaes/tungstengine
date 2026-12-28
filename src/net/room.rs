@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::area::{Cell, Spot};
+use super::delta::Bases;
 use super::wire::{Batch, Channel, Op, ROOM, Slot, To};
 use super::{NetError, NetId, PlayerId};
+use crate::ecs::FastMap;
 
 pub struct Packet {
     pub to: PlayerId,
@@ -10,15 +13,18 @@ pub struct Packet {
 }
 
 #[derive(Default)]
-struct Part {
-    slots: Vec<Vec<u8>>,
+pub(super) struct Part {
+    pub slots: Vec<Vec<u8>>,
+    pub bases: Bases,
     smooth: (PlayerId, u32),
 }
 
-struct Item {
-    owner: PlayerId,
-    avatar: bool,
-    parts: BTreeMap<u16, Part>,
+pub(super) struct Item {
+    pub owner: PlayerId,
+    pub avatar: bool,
+    pub parts: BTreeMap<u16, Part>,
+    pub spot: Spot,
+    pub viewers: BTreeSet<PlayerId>,
 }
 
 impl Item {
@@ -27,6 +33,8 @@ impl Item {
             owner,
             avatar,
             parts: BTreeMap::new(),
+            spot: Spot::Everywhere,
+            viewers: BTreeSet::new(),
         }
     }
 }
@@ -40,8 +48,10 @@ pub(super) fn dismissal(player: PlayerId) -> Vec<u8> {
     batch.encode()
 }
 
-enum Audience {
+#[derive(PartialEq)]
+pub(super) enum Audience {
     Everyone,
+    Viewers { who: BTreeSet<PlayerId>, me: bool },
     Others,
     Only(PlayerId),
 }
@@ -52,9 +62,15 @@ pub struct Room {
     server: Option<PlayerId>,
     host: Option<PlayerId>,
     kicked: Vec<PlayerId>,
-    players: BTreeSet<PlayerId>,
-    items: BTreeMap<NetId, Item>,
-    outbox: Vec<Packet>,
+    pub(super) players: BTreeSet<PlayerId>,
+    pub(super) items: BTreeMap<NetId, Item>,
+    pub(super) outbox: Vec<Packet>,
+    pub(super) views: BTreeMap<PlayerId, Cell>,
+    pub(super) grid: FastMap<Cell, BTreeSet<NetId>>,
+    pub(super) members: BTreeMap<NetId, BTreeSet<NetId>>,
+    pub(super) linked: BTreeSet<PlayerId>,
+    pub(super) restless: BTreeSet<PlayerId>,
+    pub(super) told: BTreeMap<PlayerId, BTreeSet<PlayerId>>,
     most_items: usize,
 }
 
@@ -75,6 +91,12 @@ impl Room {
             players: BTreeSet::new(),
             items: BTreeMap::new(),
             outbox: Vec::new(),
+            views: BTreeMap::new(),
+            grid: FastMap::default(),
+            members: BTreeMap::new(),
+            linked: BTreeSet::new(),
+            restless: BTreeSet::new(),
+            told: BTreeMap::new(),
             most_items,
         }
     }
@@ -125,6 +147,8 @@ impl Room {
         let first = self.players.is_empty();
         if first {
             self.items.clear();
+            self.grid.clear();
+            self.members.clear();
             self.items.insert(ROOM, Item::new(player, false));
         }
         self.players.insert(player);
@@ -132,6 +156,7 @@ impl Room {
         if hosts {
             self.host = Some(player);
         }
+        let old_leader = self.leader();
         let mut ops = self.snapshot(player, first);
         let mut news = vec![Op::PlayerJoined(player)];
         if self.server == Some(player) {
@@ -155,6 +180,11 @@ impl Room {
             channel: Channel::Reliable,
             bytes: batch.encode(),
         });
+        if let Some(old) = old_leader.filter(|_| self.server == Some(player)) {
+            self.look_all(old);
+        }
+        self.restless.extend(self.told.keys());
+        self.tell_watchers();
     }
 
     fn hand_over(&mut self, server: PlayerId) -> Vec<Op> {
@@ -176,6 +206,11 @@ impl Room {
             self.items.clear();
             self.server = None;
             self.host = None;
+            self.grid.clear();
+            self.members.clear();
+            self.views.clear();
+            self.linked.clear();
+            self.told.clear();
             return;
         };
         let leader = self.leader().filter(|l| *l != player).unwrap_or(heir);
@@ -184,25 +219,38 @@ impl Room {
             false => Op::PlayerLeft(player),
         };
         let mut news = vec![(Audience::Others, gone)];
-        self.items.retain(|&id, item| {
-            if item.owner != player {
-                return true;
+        self.views.remove(&player);
+        self.linked.remove(&player);
+        self.told.remove(&player);
+        for item in self.items.values_mut() {
+            item.viewers.remove(&player);
+        }
+        let left = self.items.iter().filter(|(_, item)| item.owner == player);
+        let left: Vec<(NetId, bool)> = left.map(|(&id, item)| (id, item.avatar)).collect();
+        let mut gone = Vec::new();
+        for (id, avatar) in left {
+            let audience = self.audience(id, false);
+            if avatar {
+                news.push((audience, Op::Despawn(id)));
+                gone.extend(self.items.remove(&id).map(|item| (id, item)));
+            } else if let Some(item) = self.items.get_mut(&id) {
+                item.owner = leader;
+                news.push((audience, Op::Own { id, owner: leader }));
             }
-            if item.avatar {
-                news.push((Audience::Others, Op::Despawn(id)));
-                return false;
-            }
-            item.owner = leader;
-            news.push((Audience::Others, Op::Own { id, owner: leader }));
-            true
-        });
+        }
+        for (id, item) in gone {
+            self.forget(id, &item);
+        }
         self.server = self.server.filter(|s| *s != player);
         if self.host == Some(player) {
             let next = self.players().next();
             self.host = next;
             news.push((Audience::Others, Op::Host(self.host.unwrap_or(0))));
         }
+        self.look_all(leader);
         self.publish(player, 0, Channel::Reliable, news);
+        self.restless.extend(self.told.keys());
+        self.tell_watchers();
     }
 
     fn manages(&self, player: PlayerId, target: PlayerId) -> bool {
@@ -245,10 +293,11 @@ impl Room {
             .filter_map(|op| self.accept(player, batch.tick, channel, op))
             .collect();
         self.publish_except(player, batch.tick, channel, news, skip);
+        self.tell_watchers();
         Ok(())
     }
 
-    fn snapshot(&self, player: PlayerId, first: bool) -> Vec<Op> {
+    fn snapshot(&mut self, player: PlayerId, first: bool) -> Vec<Op> {
         let mut ops = vec![Op::Welcome {
             you: player,
             players: self.players().collect(),
@@ -256,18 +305,15 @@ impl Room {
             first,
         }];
         ops.push(Op::Host(self.host.unwrap_or(0)));
-        ops.extend(self.items.iter().map(|(&id, item)| Op::Spawn {
-            id,
-            owner: item.owner,
-            avatar: item.avatar,
-        }));
-        for (&id, item) in &self.items {
-            ops.extend(item.parts.iter().map(|(&kind, part)| Op::Set {
-                id,
-                kind,
-                slots: super::wire::numbered(part.slots.clone()),
-            }));
+        let sees_all = self.server == Some(player) || first;
+        if sees_all {
+            for item in self.items.values_mut() {
+                item.viewers.insert(player);
+            }
         }
+        let items = self.items.iter().map(|(&id, item)| (id, item));
+        let shown = items.filter(|(id, _)| self.is_everywhere(*id) || sees_all);
+        ops.append(&mut Room::describe(shown));
         ops
     }
 
@@ -279,14 +325,28 @@ impl Room {
         op: Op,
     ) -> Option<(Audience, Op)> {
         match op {
-            Op::Spawn { id, avatar, .. } => {
+            Op::Spawn {
+                id, avatar, spot, ..
+            } => {
                 let full = self.items.len() >= self.most_items;
                 if full || id.player != player || self.items.contains_key(&id) {
                     return None;
                 }
                 self.items.insert(id, Item::new(player, avatar));
+                if spot != Spot::Everywhere || self.members.contains_key(&id) {
+                    self.spawn(id, spot);
+                    return None;
+                }
                 let owner = player;
-                Some((Audience::Others, Op::Spawn { id, owner, avatar }))
+                Some((
+                    Audience::Others,
+                    Op::Spawn {
+                        id,
+                        owner,
+                        avatar,
+                        spot,
+                    },
+                ))
             }
             Op::Despawn(id) => {
                 if id == ROOM {
@@ -297,25 +357,70 @@ impl Room {
                 if item.avatar && item.owner != player && !leads {
                     return None;
                 }
-                self.items.remove(&id);
-                Some((Audience::Others, op))
+                let audience = self.audience(id, false);
+                if let Some(item) = self.items.remove(&id) {
+                    self.restless.insert(item.owner);
+                    self.forget(id, &item);
+                }
+                Some((audience, op))
             }
             Op::Own { id, .. } => {
                 if id == ROOM {
                     return None;
                 }
                 let item = self.items.get_mut(&id).filter(|i| !i.avatar)?;
-                item.owner = player;
-                Some((Audience::Everyone, Op::Own { id, owner: player }))
+                let before = std::mem::replace(&mut item.owner, player);
+                self.reconsider(id);
+                self.restless.extend([player, before]);
+                Some((self.audience(id, true), Op::Own { id, owner: player }))
             }
             Op::Set { id, kind, slots } => {
                 let slots = self.store((player, tick), channel, (id, kind), slots)?;
-                Some((Audience::Others, Op::Set { id, kind, slots }))
+                Some((self.audience(id, false), Op::Set { id, kind, slots }))
+            }
+            Op::Move {
+                id,
+                kind,
+                base,
+                ref patch,
+            } => {
+                let item = self.items.get_mut(&id).filter(|i| i.owner == player)?;
+                let part = item.parts.get_mut(&kind)?;
+                if !newer((player, tick), part.smooth) {
+                    return None;
+                }
+                part.slots[0] = part.bases.resolve(base, patch)?;
+                part.smooth = (player, tick);
+                Some((self.audience(id, false), op))
+            }
+            Op::Bases {
+                id,
+                kind,
+                ref bases,
+            } => {
+                let item = self.items.get_mut(&id).filter(|i| i.owner == player)?;
+                let part = item.parts.get_mut(&kind)?;
+                for base in bases {
+                    part.bases.push(0.0, base);
+                }
+                Some((self.audience(id, false), op))
+            }
+            Op::Place { id, spot } => {
+                let item = self.items.get(&id)?;
+                if id != ROOM && item.owner == player {
+                    self.move_to(id, spot);
+                }
+                None
+            }
+            Op::View(cell) => {
+                self.view(player, cell);
+                None
             }
             Op::Remove { id, kind } => {
                 let item = self.items.get_mut(&id).filter(|i| i.owner == player)?;
                 item.parts.remove(&kind)?;
-                Some((Audience::Others, op))
+                self.restless.insert(player);
+                Some((self.audience(id, false), op))
             }
             Op::Heard { of, offset, .. } => {
                 let by = player;
@@ -329,7 +434,11 @@ impl Room {
                 };
                 Some((audience, op))
             }
-            Op::Peer { id, .. } => Some((Audience::Others, Op::Peer { by: player, id })),
+            Op::Peer { id, .. } => {
+                self.linked.insert(player);
+                self.restless.insert(player);
+                Some((Audience::Others, Op::Peer { by: player, id }))
+            }
             Op::Host(next) => {
                 if !self.manages(player, next) {
                     return None;
@@ -343,7 +452,12 @@ impl Room {
                 }
                 None
             }
-            Op::Welcome { .. } | Op::PlayerJoined(_) | Op::PlayerLeft(_) | Op::Server(_) => None,
+            Op::Lane(_)
+            | Op::Watchers(_)
+            | Op::Welcome { .. }
+            | Op::PlayerJoined(_)
+            | Op::PlayerLeft(_)
+            | Op::Server(_) => None,
         }
     }
 
@@ -360,16 +474,27 @@ impl Room {
             if !whole || slots.is_empty() || channel == Channel::Unreliable {
                 return None;
             }
+            let mut bases = Bases::default();
+            bases.push(0.0, &slots[0].data);
             let part = Part {
                 slots: slots.iter().map(|s| s.data.clone()).collect(),
+                bases,
                 smooth: sender,
             };
             item.parts.insert(kind, part);
+            self.restless.insert(sender.0);
             return Some(slots);
         };
-        slots.retain(|s| s.index < part.slots.len() && (s.index > 0 || newer(sender, part.smooth)));
+        let (steady, fresh) = (channel == Channel::Reliable, newer(sender, part.smooth));
+        slots.retain(|s| s.index < part.slots.len() && (s.index > 0 || steady || fresh));
         for slot in &slots {
             if slot.index == 0 {
+                if steady {
+                    part.bases.push(0.0, &slot.data);
+                }
+                if !fresh {
+                    continue;
+                }
                 part.smooth = sender;
             }
             part.slots[slot.index].clone_from(&slot.data);
@@ -402,11 +527,27 @@ impl Room {
             }
             return;
         }
+        if let (Audience::Viewers { who, me: false }, _) = &news[0]
+            && news.iter().all(|(audience, _)| *audience == news[0].0)
+        {
+            let who = who.clone();
+            let ops = news.into_iter().map(|(_, op)| op).collect();
+            let bytes = Batch { from, tick, ops }.encode();
+            for to in who
+                .into_iter()
+                .filter(|to| *to != from && !skip.contains(to))
+            {
+                let bytes = bytes.clone();
+                self.outbox.push(Packet { to, channel, bytes });
+            }
+            return;
+        }
         for &to in self.players.iter().filter(|to| !skip.contains(to)) {
             let ops: Vec<Op> = news
                 .iter()
                 .filter(|(audience, _)| match audience {
                     Audience::Everyone => true,
+                    Audience::Viewers { who, me } => who.contains(&to) && (*me || to != from),
                     Audience::Others => to != from,
                     Audience::Only(target) => *target == to,
                 })

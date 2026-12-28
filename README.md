@@ -206,6 +206,27 @@ world.join_room("K7QF2M");
 - `room-server` is one program for all games. It listens on the addresses in `ROOMS_PLAY` and `ROOMS_DIRECT`. A proxy with TLS sends `/play/` to the first and `/direct/` to the second, without the prefix.
 - `make deploy-rooms HOST=<ssh host>` builds it, copies it to `~/room-server/bin` and restarts the `room-server` user service, which must already exist there.
 
+### Big worlds
+
+Set `NetConfig::sight` to send each player only what is near, for worlds with many players.
+
+```rust
+world.insert_resource(NetConfig { sight: Some(20.0), ..NetConfig::DEFAULT });
+```
+
+- Everything shared within `sight` units of the player's avatar exists in that player's world. What goes farther disappears, and arrives again when it returns. `world.look_from(position)` replaces the avatar as the center.
+- A parent and its children always come and go together, by the position of the topmost parent.
+- The leader has the whole world. Use a dedicated server, so that no player has to.
+- Entities without `Transform`, and those with the `Everywhere` component, exist for everyone.
+- An `Entity` field that points to something out of sight arrives as `Entity::NONE`. Links between parent and child are not affected.
+- Movement is sent as the difference from a state the others already have, with or without `sight`.
+
+### UDP through the room server
+
+A room server started with `ROOMS_UDP=1` also carries movement by UDP, for games in `Route::Relay` and for pairs that cannot connect directly. Players see the address of the server, never each other's. It needs a server that accepts UDP from the internet, which a TCP proxy or tunnel does not. Without it, or when the connection fails, movement uses TCP in the same room. `world.uses_udp()` tells which one is in use.
+
+When UDP stops arriving, movement freezes for up to 1.5 seconds and then goes by TCP. `world.is_unsteady()` is true during that time, so that the game can show a "reconnecting" notice. With `Route::Direct` it is true when any linked player goes quiet.
+
 ### Lobby
 
 The engine keeps the lobby, the game draws it. Call `add_lobby` in the setup of every copy, including the dedicated server.

@@ -22,6 +22,18 @@ pub trait Transport {
 
     fn forget(&mut self, _player: PlayerId) {}
 
+    fn open_lane(&mut self, _name: &str) {}
+
+    fn is_unsteady(&self) -> bool {
+        false
+    }
+
+    fn uses_udp(&self) -> bool {
+        false
+    }
+
+    fn watched_by(&mut self, _players: Vec<PlayerId>) {}
+
     fn direct_players(&self) -> Vec<PlayerId> {
         Vec::new()
     }
@@ -101,6 +113,7 @@ struct Hub {
     conditions: Conditions,
     rng: Rng,
     links: BTreeMap<PlayerId, Link>,
+    sent: usize,
 }
 
 impl Hub {
@@ -117,6 +130,7 @@ impl Hub {
 
     fn dispatch(&mut self) {
         for packet in self.room.take_outbox() {
+            self.sent += packet.bytes.len();
             if let Some(link) = self.links.get_mut(&packet.to) {
                 let (now, with) = (self.now, self.conditions);
                 link.down
@@ -143,7 +157,12 @@ impl LocalNet {
             conditions,
             rng: Rng::seeded(seed),
             links: BTreeMap::new(),
+            sent: 0,
         })))
+    }
+
+    pub fn bytes_delivered(&self) -> usize {
+        self.0.borrow().sent
     }
 
     pub fn connect(&self) -> LocalTransport {

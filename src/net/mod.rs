@@ -1,8 +1,12 @@
 mod account;
+mod area;
+#[cfg(test)]
+mod area_tests;
 mod bits;
 #[cfg(feature = "online")]
 mod code;
 mod config;
+mod delta;
 #[cfg(feature = "online")]
 mod direct;
 mod foresight;
@@ -45,6 +49,7 @@ pub mod prelude {
 pub type PlayerId = u16;
 
 pub use account::Account;
+pub use area::Everywhere;
 pub use bits::{BitReader, BitWriter, EntityIds, NetError, NetId};
 pub use config::{NetConfig, Route};
 pub use ecs_macros::Multiplayer;

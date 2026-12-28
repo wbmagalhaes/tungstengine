@@ -26,6 +26,7 @@ const LATE_DECAY: f64 = 0.01;
 const MAX_LATE: f64 = 0.25;
 const MAX_DRIFT: f64 = 0.3;
 const MAX_WARP: f64 = 0.1;
+const NOTICED: f64 = 2.0;
 const WARP_RATE: f64 = 4.0;
 
 #[derive(Default)]
@@ -112,6 +113,7 @@ struct Playback {
     measured: bool,
     transit: f64,
     pull: f64,
+    noticed: f64,
 }
 
 #[derive(Default)]
@@ -134,6 +136,7 @@ impl Clocks {
             measured,
             transit: 0.0,
             pull: 0.0,
+            noticed: f64::NEG_INFINITY,
         });
         if play.measured && !measured {
             return;
@@ -179,6 +182,17 @@ impl Clocks {
             let round_trip = play.offset + offset as f64 / MICROS;
             play.transit = (round_trip / 2.0).max(0.0);
         }
+    }
+
+    pub fn notice(&mut self, player: PlayerId) {
+        if let Some(play) = self.players.get_mut(&player) {
+            play.noticed = self.now;
+        }
+    }
+
+    pub fn hears(&self, player: PlayerId) -> bool {
+        let play = self.players.get(&player);
+        play.is_some_and(|play| self.now - play.noticed < NOTICED)
     }
 
     #[cfg(test)]

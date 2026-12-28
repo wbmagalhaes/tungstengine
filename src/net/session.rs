@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
 use super::account::{Account, Restore, greet, restore_pending};
+use super::area::{Cell, Spot, cell_at, gaze, spot_of};
+use super::delta::Bases;
 use super::kind::{Clocks, Encoded, Incoming, Kind, Scope};
 use super::room::newer;
 use super::transport::Line;
@@ -8,13 +10,15 @@ use super::wire::{Batch, Op, PeerKey, ROOM, Slot};
 use super::{
     Arrival, Channel, Conditions, EntityIds, NetConfig, NetError, NetId, PlayerId, Transport,
 };
-use crate::ecs::{Component, Entity, Puppet, RenderOffset, Resource, World};
+use crate::ecs::{Children, Component, Entity, Puppet, RenderOffset, Resource, Transform, World};
 use crate::rng::Rng;
 
 const UNRELIABLE_BYTES: usize = 1000;
 const OP_BYTES: usize = 12;
 const STOP_SENDS: u8 = 3;
 const HEARD_EVERY: f64 = 0.25;
+const REBASE_EVERY: f64 = 1.0;
+const GROWTH: usize = 4;
 
 #[derive(Component, Clone, Copy, Debug)]
 pub struct Shared {
@@ -30,6 +34,8 @@ impl Shared {
 
 #[derive(Default)]
 struct Sent {
+    bases: Bases,
+    used: Option<(u16, usize)>,
     slots: Encoded,
     unsettled: u8,
     smooth: (PlayerId, u32),
@@ -41,6 +47,7 @@ struct Known {
     avatar: bool,
     announced: bool,
     taking: u32,
+    spot: Option<Spot>,
     resend: bool,
     parts: Vec<Option<Sent>>,
 }
@@ -94,6 +101,7 @@ pub(super) struct Net {
     pub server: Option<super::RoomServer>,
     pub kicked: bool,
     peer_key: Option<PeerKey>,
+    view: Option<Cell>,
     pub greeted: PlayerId,
     pub restored: bool,
     pub pending: Vec<Restore>,
@@ -138,6 +146,18 @@ impl Net {
         }
     }
 
+    fn forget_dead(&mut self, world: &World) {
+        let me = self.me;
+        let ids = &mut self.ids;
+        self.entities.retain(|id, known| {
+            let gone = *id != ROOM && known.owner != me && !world.is_alive(known.entity);
+            if gone {
+                ids.unlink(known.entity);
+            }
+            !gone
+        });
+    }
+
     fn know(&mut self, id: NetId, entity: Entity, owner: PlayerId, avatar: bool) {
         let known = Known {
             entity,
@@ -145,6 +165,7 @@ impl Net {
             avatar,
             announced: owner != self.me || id == ROOM,
             taking: 0,
+            spot: None,
             resend: false,
             parts: Vec::new(),
         };
@@ -190,6 +211,7 @@ impl Net {
         };
         known.owner = owner;
         known.resend = owner == self.me;
+        known.spot = None;
         let e = known.entity;
         if !world.is_alive(e) {
             return;
@@ -286,7 +308,9 @@ impl Net {
                     transport.introduce(by, id);
                 }
             }
-            Op::Spawn { id, owner, avatar } => {
+            Op::Spawn {
+                id, owner, avatar, ..
+            } => {
                 if self.entities.contains_key(&id) {
                     return Ok(());
                 }
@@ -299,11 +323,18 @@ impl Net {
                 world.insert(e, Shared { owner, avatar });
                 make_puppet(world, e);
                 self.know(id, e, owner, avatar);
+                if owner == self.me {
+                    self.set_owner(world, id, owner);
+                }
             }
             Op::Despawn(id) => {
                 if let Some(known) = self.entities.remove(&id) {
                     self.ids.unlink(known.entity);
+                    let has_children = world.has::<Children>(known.entity);
                     world.despawn(known.entity);
+                    if has_children {
+                        self.forget_dead(world);
+                    }
                 }
             }
             Op::Own { id, owner } => {
@@ -319,6 +350,38 @@ impl Net {
             Op::Set { id, kind, slots } => {
                 return self.set(world, channel, (from, tick), (id, kind), slots);
             }
+            Op::Move {
+                id,
+                kind,
+                base,
+                patch,
+            } => {
+                let known = self.entities.get_mut(&id);
+                let part = known.and_then(|known| known.sent(kind).as_ref());
+                if let Some(data) = part.and_then(|part| part.bases.resolve(base, &patch)) {
+                    let slots = vec![Slot { index: 0, data }];
+                    return self.set(world, channel, (from, tick), (id, kind), slots);
+                }
+            }
+            Op::Bases { id, kind, bases } => {
+                let known = self.entities.get_mut(&id);
+                if let Some(part) = known.and_then(|known| known.sent(kind).as_mut()) {
+                    for base in &bases {
+                        part.bases.push(0.0, base);
+                    }
+                }
+            }
+            Op::Watchers(players) => {
+                if let Some(transport) = &mut self.transport {
+                    transport.watched_by(players);
+                }
+            }
+            Op::Lane(name) => {
+                if let Some(transport) = &mut self.transport {
+                    transport.open_lane(&name);
+                }
+            }
+            Op::Place { .. } | Op::View(_) => {}
             Op::Remove { id, kind } => {
                 let Some(known) = self.entities.get_mut(&id).filter(|k| k.taking == 0) else {
                     return Ok(());
@@ -354,13 +417,17 @@ impl Net {
         };
         let e = known.entity;
         let has = known.sent(index).is_some();
-        let ignored = known.taking > 0 && has
+        let ignored = (known.taking > 0 || known.owner == self.me) && has
             || channel == Channel::Unreliable && (!has || known.owner != sender.0)
             || id != ROOM && !world.is_alive(e);
         if ignored {
             return Ok(());
         }
         let part = known.sent(index).get_or_insert_default();
+        let base = slots.iter().find(|s| s.index == 0);
+        if let Some(base) = base.filter(|_| channel == Channel::Reliable) {
+            part.bases.push(0.0, &base.data);
+        }
         if has && !newer(sender, part.smooth) {
             slots.retain(|s| s.index > 0);
         }
@@ -383,15 +450,19 @@ impl Net {
     fn collect(&mut self, world: &World) -> (Vec<Op>, Vec<Op>) {
         let (mut steady, mut moving) = (Vec::new(), Vec::new());
         let mut dead = Vec::new();
+        let now = self.clocks.now;
         for (&id, known) in &mut self.entities {
             if id != ROOM && !world.is_alive(known.entity) {
                 dead.push((id, known.entity, known.announced));
             } else if !known.announced {
                 known.announced = true;
+                let spot = spot_of(world, known.entity, &self.ids, &self.config);
+                known.spot = Some(spot);
                 steady.push(Op::Spawn {
                     id,
                     owner: self.me,
                     avatar: known.avatar,
+                    spot,
                 });
             }
         }
@@ -400,6 +471,13 @@ impl Net {
             let gone = id != ROOM && !world.is_alive(known.entity);
             if known.owner != self.me || gone {
                 continue;
+            }
+            if self.config.sight.is_some() && id != ROOM {
+                let spot = spot_of(world, known.entity, &self.ids, &self.config);
+                if known.spot != Some(spot) {
+                    known.spot = Some(spot);
+                    steady.push(Op::Place { id, spot });
+                }
             }
             for (index, kind) in self.kinds.iter().enumerate() {
                 if (kind.scope == Scope::Room) != (id == ROOM) {
@@ -430,8 +508,35 @@ impl Net {
                         false => sent.unsettled.saturating_sub(1),
                     };
                     if sent.unsettled > 0 {
-                        let slots = vec![current.slot(0)];
-                        moving.push(Op::Set { id, kind, slots });
+                        let smooth = current.get(0);
+                        moving.push(match sent.bases.patch(now, smooth) {
+                            Some((base, patch)) => {
+                                let least = sent.used.filter(|(used, _)| *used == base);
+                                let least = least.map_or(patch.len(), |(_, least)| least);
+                                sent.used = Some((base, least.min(patch.len())));
+                                let grown = patch.len() >= least + GROWTH;
+                                if grown && sent.bases.age(now) >= REBASE_EVERY {
+                                    sent.bases.push(now, smooth);
+                                    let bases = vec![smooth.to_vec()];
+                                    steady.push(Op::Bases { id, kind, bases });
+                                }
+                                Op::Move {
+                                    id,
+                                    kind,
+                                    base,
+                                    patch,
+                                }
+                            }
+                            None => {
+                                if sent.bases.age(now) >= REBASE_EVERY {
+                                    sent.bases.push(now, smooth);
+                                    let bases = vec![smooth.to_vec()];
+                                    steady.push(Op::Bases { id, kind, bases });
+                                }
+                                let slots = vec![current.slot(0)];
+                                Op::Set { id, kind, slots }
+                            }
+                        });
                     }
                     let changed = |i: &usize| match i {
                         0 => stopped && !moved,
@@ -440,6 +545,9 @@ impl Net {
                     let changed = (0..current.len()).filter(changed);
                     changed.map(|i| current.slot(i)).collect()
                 };
+                if let Some(first) = slots.first().filter(|s| s.index == 0) {
+                    sent.bases.push(now, &first.data);
+                }
                 std::mem::swap(&mut sent.slots, current);
                 if !slots.is_empty() {
                     steady.push(Op::Set { id, kind, slots });
@@ -456,6 +564,22 @@ impl Net {
             }
         }
         (steady, moving)
+    }
+
+    fn look_around(&mut self, world: &World, steady: &mut Vec<Op>) {
+        let Some(sight) = self.config.sight else {
+            return;
+        };
+        let mut mine = self
+            .shared()
+            .filter(|(_, _, o, avatar)| *avatar && *o == self.me);
+        let avatar = || mine.find_map(|(_, e, ..)| Some(world.get::<Transform>(e)?.position));
+        let view = gaze(world).or_else(avatar).map(|at| cell_at(at, sight));
+        drop(mine);
+        if view != self.view {
+            self.view = view;
+            steady.extend(view.map(Op::View));
+        }
     }
 
     pub fn send(&mut self, world: &World) {
@@ -480,13 +604,16 @@ impl Net {
                 self.outgoing.extend(key.map(|id| Op::Peer { by, id }));
             }
         }
-        let (steady, mut moving) = self.collect(world);
+        let (mut steady, mut moving) = self.collect(world);
+        self.look_around(world, &mut steady);
         self.since_heard += steps * step;
         if self.since_heard >= HEARD_EVERY {
             self.since_heard = 0.0;
             let server = Some(self.server_id).filter(|s| *s != 0);
             let all = self.players.iter().copied().chain(server);
-            let others = all.filter(|p| *p != self.me);
+            let nearby = self.config.sight.is_some();
+            let clocks = &self.clocks;
+            let others = all.filter(|p| *p != self.me && (!nearby || clocks.hears(*p)));
             moving.extend(others.map(|of| Op::Heard {
                 by: self.me,
                 of,
@@ -529,6 +656,7 @@ impl Net {
 
 fn op_bytes(op: &Op) -> usize {
     match op {
+        Op::Move { patch, .. } => patch.len() * 9 / 8 + 4,
         Op::Set { slots, .. } => slots.iter().map(|s| s.data.len() * 9 / 8 + 2).sum(),
         _ => 0,
     }
@@ -559,6 +687,7 @@ fn genuine(
             let known = entities.get(id);
             known.is_some_and(|k| k.owner == player) && slots.iter().all(|s| s.index == 0)
         }
+        Op::Move { id, .. } => entities.get(id).is_some_and(|k| k.owner == player),
         Op::Heard { by, .. } => *by == player,
         _ => false,
     });
@@ -640,6 +769,10 @@ pub(super) fn receive(world: &mut World) -> crate::ecs::SysResult {
             let net = world.resource_mut::<Net>()?;
             let time = net.config.time(batch.tick);
             net.clocks.observe(batch.from, channel, time, age);
+            let moves = |op: &Op| matches!(op, Op::Set { .. } | Op::Move { .. });
+            if batch.ops.iter().any(moves) {
+                net.clocks.notice(batch.from);
+            }
         }
         let mut joined = false;
         for op in batch.ops {

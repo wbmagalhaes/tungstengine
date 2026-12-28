@@ -106,6 +106,7 @@ impl World {
         let config = self.net_config();
         hasher.write_u64(config.sends_per_second.to_bits());
         hasher.write_u64(config.clock_precision.to_bits());
+        hasher.write_u32(config.sight.unwrap_or(0.0).to_bits());
         let net = self.net();
         for shape in net
             .kinds
@@ -154,6 +155,18 @@ impl World {
 
     pub fn simulate_network(&mut self, conditions: Conditions) {
         self.net().simulated.get_or_insert_default().conditions = conditions;
+    }
+
+    pub fn is_unsteady(&self) -> bool {
+        let net = self.resource::<Net>().ok();
+        let transport = net.and_then(|net| net.transport.as_ref());
+        transport.is_some_and(|t| t.is_unsteady())
+    }
+
+    pub fn uses_udp(&self) -> bool {
+        let net = self.resource::<Net>().ok();
+        let transport = net.and_then(|net| net.transport.as_ref());
+        transport.is_some_and(|t| t.uses_udp())
     }
 
     pub fn is_joining(&self) -> bool {

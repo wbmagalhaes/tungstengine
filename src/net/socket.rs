@@ -13,8 +13,12 @@ use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tungstenite::{Error, Message, WebSocket};
 
+#[cfg(feature = "online")]
+use super::direct::Mesh;
 use super::frame::Frame;
 use super::room::dismissal;
+#[cfg(feature = "online")]
+use super::wire::Op;
 use super::wire::PROTOCOL;
 use super::{Arrival, Channel, PlayerId, Room, Transport};
 
@@ -33,6 +37,10 @@ const ROOM_FULL: &str = "the room is full";
 const WRONG_PROTOCOL: &str = "the room server and the game have different network protocols";
 const WRONG_KEY: &str = "the server key is wrong";
 const KICKED: &str = "you were removed from the room";
+#[cfg(feature = "online")]
+const LANE_PATIENCE: Duration = Duration::from_secs(8);
+#[cfg(feature = "online")]
+const LANE_TRIES: u32 = 3;
 const GOODBYE: Duration = Duration::from_secs(2);
 const LONGEST_VISITOR: usize = 64;
 const REPLACED: &str = "another dedicated server took over the room";
@@ -42,6 +50,7 @@ const WRONG_VERSION: &str = "the room runs another version of the game";
 pub struct RoomLimits {
     pub rooms: usize,
     pub players: usize,
+    pub served_players: usize,
     pub entities: usize,
     pub message_bytes: usize,
     pub bytes_per_second: f64,
@@ -52,6 +61,7 @@ impl Default for RoomLimits {
         RoomLimits {
             rooms: 64,
             players: 64,
+            served_players: 256,
             entities: usize::MAX,
             message_bytes: 16 << 20,
             bytes_per_second: f64::INFINITY,
@@ -296,7 +306,24 @@ struct Guest {
     key: Option<String>,
 }
 
+#[derive(Clone, Default)]
+struct Rules {
+    limits: RoomLimits,
+    key: String,
+    #[cfg(feature = "online")]
+    lanes: Option<String>,
+}
+
+#[cfg(feature = "online")]
+struct Lane {
+    mesh: Option<Mesh>,
+    waiting: Instant,
+    tries: u32,
+}
+
 struct Table {
+    #[cfg(feature = "online")]
+    fast: BTreeMap<PlayerId, Lane>,
     version: String,
     room: Room,
     lines: BTreeMap<PlayerId, Line<TcpStream>>,
@@ -326,12 +353,33 @@ impl RoomServer {
         key: &str,
     ) -> io::Result<Self> {
         let key = key.to_string();
+        let rules = Rules {
+            limits,
+            key,
+            #[cfg(feature = "online")]
+            lanes: None,
+        };
+        RoomServer::run(address, rules)
+    }
+
+    #[cfg(feature = "online")]
+    pub fn with_udp(
+        address: impl ToSocketAddrs,
+        limits: RoomLimits,
+        key: &str,
+        introductions: &str,
+    ) -> io::Result<Self> {
+        let (key, lanes) = (key.to_string(), Some(introductions.to_string()));
+        RoomServer::run(address, Rules { limits, key, lanes })
+    }
+
+    fn run(address: impl ToSocketAddrs, rules: Rules) -> io::Result<Self> {
         let listener = TcpListener::bind(address)?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
-        let thread = thread::spawn(move || serve(&listener, &stopped, limits, &key));
+        let thread = thread::spawn(move || serve(&listener, &stopped, &rules));
         Ok(RoomServer {
             address,
             stop,
@@ -401,7 +449,8 @@ fn speaks(version: &str) -> bool {
     u64::from_str_radix(protocol, 16) == Ok(PROTOCOL)
 }
 
-fn seat(tables: &mut BTreeMap<String, Table>, limits: &RoomLimits, key: &str, mut guest: Guest) {
+fn seat(tables: &mut BTreeMap<String, Table>, rules: &Rules, mut guest: Guest) {
+    let Rules { limits, key, .. } = rules;
     if !speaks(&guest.version) || guest.visitor.len() > LONGEST_VISITOR {
         refuse(guest, WRONG_PROTOCOL);
         return;
@@ -424,6 +473,8 @@ fn seat(tables: &mut BTreeMap<String, Table>, limits: &RoomLimits, key: &str, mu
         version: guest.version.clone(),
         room: Room::with_room_for(limits.entities),
         lines: BTreeMap::new(),
+        #[cfg(feature = "online")]
+        fast: BTreeMap::new(),
         leaving: Vec::new(),
         visitors: BTreeMap::new(),
         banned: BTreeSet::new(),
@@ -438,7 +489,7 @@ fn seat(tables: &mut BTreeMap<String, Table>, limits: &RoomLimits, key: &str, mu
         refuse(guest, KICKED);
         return;
     }
-    if !serves && table.room.players().count() >= limits.players {
+    if !serves && table.room.players().count() >= table.seats(limits) {
         refuse(guest, ROOM_FULL);
         return;
     }
@@ -458,7 +509,73 @@ fn seat(tables: &mut BTreeMap<String, Table>, limits: &RoomLimits, key: &str, mu
     }
 }
 
+#[cfg(feature = "online")]
 impl Table {
+    fn run_lanes(&mut self, url: &str) -> bool {
+        let server = self.room.server();
+        self.fast
+            .retain(|player, _| self.lines.contains_key(player));
+        for &player in self.lines.keys().filter(|p| Some(**p) != server) {
+            let lane = self.fast.entry(player).or_insert_with(|| Lane {
+                mesh: None,
+                waiting: Instant::now(),
+                tries: 0,
+            });
+            if lane.mesh.as_ref().is_some_and(Mesh::is_open) {
+                lane.waiting = Instant::now();
+                lane.tries = 1;
+            }
+            let due = lane.tries == 0 || lane.waiting.elapsed() > LANE_PATIENCE;
+            if due && lane.tries < LANE_TRIES {
+                let name = uuid::Uuid::new_v4().simple().to_string();
+                lane.mesh = Mesh::lane(&format!("{url}/{name}"));
+                lane.waiting = Instant::now();
+                lane.tries += 1;
+                self.room.tell(player, vec![Op::Lane(name)]);
+            }
+        }
+        let mut busy = false;
+        for (&player, lane) in &mut self.fast {
+            let Some(mesh) = &mut lane.mesh else {
+                continue;
+            };
+            if !mesh.update(0) {
+                lane.mesh = None;
+                continue;
+            }
+            while let Some(arrival) = mesh.receive() {
+                busy = true;
+                if let Some(line) = self.lines.get_mut(&player) {
+                    line.allowance += arrival.bytes.len() as f64;
+                }
+                let Some(frame) = Frame::unpack(arrival.bytes) else {
+                    continue;
+                };
+                let (channel, room) = (Channel::Unreliable, &mut self.room);
+                if let Err(e) = room.receive_except(player, channel, &frame.bytes, &frame.skip) {
+                    log::warn!("player {player}: {e}");
+                }
+            }
+        }
+        busy
+    }
+
+    fn send_fast(&mut self, player: PlayerId, bytes: &[u8]) -> bool {
+        let mesh = self.fast.get_mut(&player);
+        let mesh = mesh.and_then(|lane| lane.mesh.as_mut());
+        let mesh = mesh.filter(|mesh| mesh.is_open());
+        mesh.map(|mesh| mesh.send(bytes, |_| true)).is_some()
+    }
+}
+
+impl Table {
+    fn seats(&self, limits: &RoomLimits) -> usize {
+        match self.room.server() {
+            Some(_) => limits.served_players,
+            None => limits.players,
+        }
+    }
+
     fn dismiss(&mut self, player: PlayerId, reason: &'static str) {
         self.visitors.remove(&player);
         if let Some(mut line) = self.lines.remove(&player) {
@@ -512,6 +629,10 @@ impl Table {
         });
         for packet in self.room.take_outbox() {
             busy = true;
+            #[cfg(feature = "online")]
+            if packet.channel == Channel::Unreliable && self.send_fast(packet.to, &packet.bytes) {
+                continue;
+            }
             if let Some(line) = self.lines.get_mut(&packet.to) {
                 let frame = Frame::new(packet.channel, packet.bytes);
                 line.write(Message::binary(frame.pack()));
@@ -525,7 +646,8 @@ impl Table {
     }
 }
 
-fn serve(listener: &TcpListener, stop: &AtomicBool, limits: RoomLimits, key: &str) {
+fn serve(listener: &TcpListener, stop: &AtomicBool, rules: &Rules) {
+    let limits = rules.limits;
     let greeting = Arc::new(AtomicUsize::new(0));
     let mut turned = Instant::now();
     let (greeted, guests) = mpsc::channel();
@@ -546,7 +668,7 @@ fn serve(listener: &TcpListener, stop: &AtomicBool, limits: RoomLimits, key: &st
             });
         }
         while let Ok(guest) = guests.try_recv() {
-            seat(&mut tables, &limits, key, guest);
+            seat(&mut tables, rules, guest);
         }
         let ping = pinged.elapsed() >= PING_EVERY;
         if ping {
@@ -557,6 +679,10 @@ fn serve(listener: &TcpListener, stop: &AtomicBool, limits: RoomLimits, key: &st
         turned = Instant::now();
         for table in tables.values_mut() {
             busy |= table.turn(&limits, seconds, ping);
+            #[cfg(feature = "online")]
+            if let Some(url) = &rules.lanes {
+                busy |= table.run_lanes(url);
+            }
         }
         tables.retain(|_, table| !table.lines.is_empty());
         if tables.is_empty() {

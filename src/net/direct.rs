@@ -14,7 +14,8 @@ use crate::ecs::FastMap;
 
 const HELLO: u8 = 0;
 const DATA: u8 = 1;
-const HELLO_EVERY: Duration = Duration::from_millis(500);
+const HELLO_EVERY: Duration = Duration::from_millis(200);
+const UNSTEADY: Duration = Duration::from_millis(500);
 const SILENCE_LIMIT: Duration = Duration::from_millis(1500);
 const MOST_PEERS: usize = 16;
 const LOSS_SCALE: f32 = 255.0;
@@ -54,6 +55,7 @@ pub(super) struct Mesh {
     links: FastMap<PeerId, Link>,
     known: FastMap<PlayerId, PeerKey>,
     ready: VecDeque<Arrival>,
+    private: bool,
     greeted: Option<Instant>,
 }
 
@@ -71,6 +73,7 @@ impl Mesh {
             links: FastMap::default(),
             known: FastMap::default(),
             ready: VecDeque::new(),
+            private: false,
             greeted: None,
         })
     }
@@ -86,6 +89,24 @@ impl Mesh {
                 self.greeted = None;
             }
         }
+    }
+
+    pub fn lane(url: &str) -> Option<Self> {
+        let mut mesh = Mesh::join(url)?;
+        mesh.private = true;
+        Some(mesh)
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.links.values().any(|link| link.player().is_some())
+    }
+
+    pub fn is_unsteady(&self) -> bool {
+        let quiet = |link: &Link| {
+            let heard = link.claims.map(|(_, heard)| heard.elapsed());
+            link.player().is_some() && heard.is_some_and(|heard| heard > UNSTEADY)
+        };
+        self.links.values().any(quiet)
     }
 
     pub fn is_linked(&self) -> bool {
@@ -136,7 +157,10 @@ impl Mesh {
             [HELLO, low, high, loss, confirms_me] => {
                 link.claims = Some((PlayerId::from_le_bytes([*low, *high]), at));
                 link.confirms_me = *confirms_me != 0;
-                if link.confirm(peer, &self.known) {
+                if self.private && !link.confirmed {
+                    link.confirmed = true;
+                    self.greeted = None;
+                } else if !self.private && link.confirm(peer, &self.known) {
                     self.greeted = None;
                 }
                 link.outgoing.loss = *loss as f32 / LOSS_SCALE;
@@ -146,6 +170,8 @@ impl Mesh {
                 if direct.is_none() {
                     return;
                 }
+                link.claims = link.claims.map(|(player, heard)| (player, heard.max(at)));
+                let direct = direct.filter(|_| !self.private);
                 let age = at.elapsed().as_secs_f64();
                 let packets = link.incoming.open(data).into_iter();
                 self.ready.extend(packets.map(|bytes| Arrival {
@@ -159,9 +185,9 @@ impl Mesh {
         }
     }
 
-    pub fn send(&mut self, bytes: &[u8]) {
+    pub fn send(&mut self, bytes: &[u8], wanted: impl Fn(PlayerId) -> bool) {
         for (&peer, link) in &mut self.links {
-            if link.player().is_none() {
+            if !link.player().is_some_and(&wanted) {
                 continue;
             }
             let mut data = vec![DATA];

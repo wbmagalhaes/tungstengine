@@ -18,8 +18,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let play = address("ROOMS_PLAY")?;
     let key = std::env::var("ROOMS_KEY").unwrap_or_default();
     let direct = address("ROOMS_DIRECT")?;
-    let rooms = RoomServer::with_key(play, PUBLIC, &key)?;
-    log::info!("rooms on {play}, introductions on {direct}");
+    let udp = std::env::var("ROOMS_UDP").is_ok_and(|on| on == "1");
+    let rooms = match udp {
+        true => RoomServer::with_udp(play, PUBLIC, &key, &format!("ws://{direct}"))?,
+        false => RoomServer::with_key(play, PUBLIC, &key)?,
+    };
+    log::info!("rooms on {play}, introductions on {direct}, udp {udp}");
     introductions(direct, PUBLIC).serve().await?;
     drop(rooms);
     Ok(())

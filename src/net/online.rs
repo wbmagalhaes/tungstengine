@@ -5,6 +5,7 @@ use web_time::Instant;
 use super::account::visitor;
 use super::code::{new_code, read_code};
 use super::direct::Mesh;
+use super::frame::Frame;
 use super::session::{Net, scoped};
 use super::{Arrival, Channel, PlayerId, Route, SocketTransport, Transport};
 use crate::ecs::{FastMap, World};
@@ -17,8 +18,11 @@ pub struct OnlineTransport {
     mesh: Option<Mesh>,
     introductions: Option<String>,
     known: FastMap<PlayerId, [u8; 16]>,
+    lanes: Option<String>,
+    lane: Option<Mesh>,
     others: usize,
     server: bool,
+    watchers: Option<Vec<PlayerId>>,
     unlinked: Option<Instant>,
     retries: u32,
 }
@@ -30,11 +34,19 @@ impl OnlineTransport {
             mesh: direct.and_then(Mesh::join),
             introductions: direct.map(str::to_string),
             known: FastMap::default(),
+            lanes: None,
+            lane: None,
             others: 0,
             server: false,
+            watchers: None,
             unlinked: None,
             retries: 0,
         }
+    }
+
+    pub fn with_lanes(mut self, url: &str) -> Self {
+        self.lanes = Some(url.to_string());
+        self
     }
 
     fn retry(&mut self) {
@@ -67,18 +79,33 @@ impl Transport for OnlineTransport {
     fn send(&mut self, channel: Channel, bytes: Vec<u8>) {
         let direct = match (&mut self.mesh, channel) {
             (Some(mesh), Channel::Unreliable) => {
-                mesh.send(&bytes);
-                mesh.players()
+                let watchers = self.watchers.as_deref();
+                let watched = |player| watchers.is_none_or(|w| w.contains(&player));
+                mesh.send(&bytes, watched);
+                let mut players = mesh.players();
+                players.retain(|player| watched(*player));
+                players
             }
             _ => Vec::new(),
         };
-        if self.server || direct.is_empty() || direct.len() < self.others {
-            self.relay.send_except(channel, bytes, direct);
+        let others = self.watchers.as_ref().map_or(self.others, Vec::len);
+        if self.server || channel == Channel::Reliable || direct.len() < others {
+            let lane = self.lane.as_mut();
+            let lane = lane.filter(|l| channel == Channel::Unreliable && l.is_open());
+            match lane {
+                Some(lane) => {
+                    let mut frame = Frame::new(channel, bytes);
+                    frame.skip = direct;
+                    lane.send(&frame.pack(), |_| true);
+                }
+                None => self.relay.send_except(channel, bytes, direct),
+            }
         }
     }
 
     fn receive(&mut self) -> Option<Arrival> {
         let direct = self.mesh.as_mut().and_then(Mesh::receive);
+        let direct = direct.or_else(|| self.lane.as_mut()?.receive());
         direct.or_else(|| self.relay.receive())
     }
 
@@ -92,7 +119,28 @@ impl Transport for OnlineTransport {
         if me != 0 && self.mesh.as_mut().is_some_and(|mesh| !mesh.update(me)) {
             self.mesh = None;
         }
+        if self.lane.as_mut().is_some_and(|lane| !lane.update(me)) {
+            self.lane = None;
+        }
         self.retry();
+    }
+
+    fn is_unsteady(&self) -> bool {
+        let mut meshes = self.mesh.iter().chain(&self.lane);
+        meshes.any(Mesh::is_unsteady)
+    }
+
+    fn uses_udp(&self) -> bool {
+        self.lane.as_ref().is_some_and(Mesh::is_open) || !self.direct_players().is_empty()
+    }
+
+    fn open_lane(&mut self, name: &str) {
+        let url = self.lanes.as_ref().map(|url| format!("{url}/{name}"));
+        self.lane = url.and_then(|url| Mesh::lane(&url));
+    }
+
+    fn watched_by(&mut self, players: Vec<PlayerId>) {
+        self.watchers = Some(players);
     }
 
     fn peer_key(&mut self) -> Option<[u8; 16]> {
@@ -151,7 +199,8 @@ impl World {
         let relay = format!("{server}/play/{code}/{version}/{visitor}");
         let direct = format!("{server}/direct/{code}-{version}");
         let direct = (config.route == Route::Direct).then_some(direct.as_str());
-        self.join(OnlineTransport::connect(&relay, direct));
+        let lanes = format!("{server}/direct");
+        self.join(OnlineTransport::connect(&relay, direct).with_lanes(&lanes));
         scoped(self, |_, net| net.code = Some(code.to_string()));
     }
 

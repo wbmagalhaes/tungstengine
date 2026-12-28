@@ -12,6 +12,7 @@ const LONGEST_ROOM: usize = 32;
 pub const PUBLIC: RoomLimits = RoomLimits {
     rooms: 200,
     players: 16,
+    served_players: 128,
     entities: 5000,
     message_bytes: 1 << 20,
     bytes_per_second: 256.0 * 1024.0,
@@ -24,7 +25,7 @@ fn builder(address: SocketAddr) -> Introductions {
 }
 
 pub fn introductions(address: SocketAddr, limits: RoomLimits) -> SignalingServer {
-    let most = limits.rooms * limits.players;
+    let most = limits.rooms * limits.players * 2;
     let present = Arc::new(AtomicUsize::new(0));
     let (counted, came, left) = (present.clone(), present.clone(), present);
     builder(address)

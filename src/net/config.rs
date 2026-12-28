@@ -15,6 +15,7 @@ pub struct NetConfig {
     pub clock_precision: f64,
     pub max_prediction: f64,
     pub route: Route,
+    pub sight: Option<f32>,
     pub server: Option<&'static str>,
     pub player_key: Option<&'static str>,
 }
@@ -32,6 +33,7 @@ impl NetConfig {
         clock_precision: 0.000_1,
         max_prediction: 0.25,
         route: Route::Relay,
+        sight: None,
         server: None,
         player_key: Some("player.key"),
     };
@@ -42,6 +44,7 @@ impl NetConfig {
             buffered_sends: self.buffered_sends.max(0.0),
             clock_precision: self.clock_precision.clamp(FINEST_CLOCK, 0.1),
             max_prediction: self.max_prediction.clamp(0.0, 1.0),
+            sight: self.sight.filter(|sight| *sight > 0.0),
             ..self
         }
     }

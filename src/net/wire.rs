@@ -1,3 +1,4 @@
+use super::area::{Cell, Spot};
 use super::{BitReader, BitWriter, EntityIds, Multiplayer, NetError, NetId, NetValue, PlayerId};
 
 pub(super) const PROTOCOL: u64 = 1;
@@ -63,6 +64,7 @@ pub(super) enum Op {
         id: NetId,
         owner: PlayerId,
         avatar: bool,
+        spot: Spot,
     },
     Despawn(NetId),
     Own {
@@ -74,6 +76,24 @@ pub(super) enum Op {
         kind: u16,
         slots: Vec<Slot>,
     },
+    Move {
+        id: NetId,
+        kind: u16,
+        base: u16,
+        patch: Vec<u8>,
+    },
+    Bases {
+        id: NetId,
+        kind: u16,
+        bases: Vec<Vec<u8>>,
+    },
+    Place {
+        id: NetId,
+        spot: Spot,
+    },
+    View(Cell),
+    Watchers(Vec<PlayerId>),
+    Lane(String),
     Heard {
         by: PlayerId,
         of: PlayerId,
