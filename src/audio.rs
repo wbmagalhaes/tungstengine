@@ -291,6 +291,12 @@ impl Audio {
         }
     }
 
+    pub fn stream(&self, samples: impl Iterator<Item = f32> + Send + 'static) -> Option<Stream> {
+        let sink = self.sink()?;
+        sink.append(Samples(samples));
+        Some(Stream { _sink: sink })
+    }
+
     fn sink(&self) -> Option<Sink> {
         Sink::try_new(&self.output.as_ref()?.handle).ok()
     }
@@ -2235,6 +2241,38 @@ pub mod prelude {
 }
 
 pub const SAMPLE_RATE: u32 = RATE;
+
+pub struct Stream {
+    _sink: Sink,
+}
+
+struct Samples<I>(I);
+
+impl<I: Iterator<Item = f32>> Iterator for Samples<I> {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        self.0.next()
+    }
+}
+
+impl<I: Iterator<Item = f32>> Source for Samples<I> {
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> u16 {
+        1
+    }
+
+    fn sample_rate(&self) -> u32 {
+        RATE
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
 
 pub(crate) fn tone_samples(freq: f32, gain: f32) -> Vec<f32> {
     SoftTone::new(freq, gain).collect()
