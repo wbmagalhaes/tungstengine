@@ -8,7 +8,7 @@ use web_sys::{BinaryType, CloseEvent, Event, MessageEvent, WebSocket};
 use web_time::Instant;
 
 use super::frame::Frame;
-use super::{Arrival, Channel, PlayerId, Transport};
+use super::{Arrival, Channel, Failure, PlayerId, Transport};
 
 #[derive(Default)]
 struct Shared {
@@ -16,6 +16,7 @@ struct Shared {
     waiting: Vec<Vec<u8>>,
     connected: bool,
     closed: bool,
+    failure: Option<Failure>,
 }
 
 struct Listeners {
@@ -86,7 +87,9 @@ fn listen(socket: &WebSocket, shared: &Rc<RefCell<Shared>>) -> Listeners {
         if !event.reason().is_empty() {
             log::error!("the room refused the connection: {}", event.reason());
         }
-        state.borrow_mut().closed = true;
+        let mut state = state.borrow_mut();
+        state.failure = Failure::from_code(event.code());
+        state.closed = true;
     });
     socket.set_onopen(Some(open.as_ref().unchecked_ref()));
     socket.set_onmessage(Some(message.as_ref().unchecked_ref()));
@@ -116,6 +119,14 @@ impl Transport for SocketTransport {
     fn is_open(&self) -> bool {
         let shared = self.shared.borrow();
         !shared.closed || !shared.incoming.is_empty()
+    }
+
+    fn is_connected(&self) -> bool {
+        self.shared.borrow().connected
+    }
+
+    fn failure(&self) -> Option<Failure> {
+        self.shared.borrow().failure
     }
 }
 

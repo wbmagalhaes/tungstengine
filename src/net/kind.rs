@@ -126,6 +126,15 @@ pub(super) struct Clocks {
 }
 
 impl Clocks {
+    pub fn restart(&self) -> Self {
+        Clocks {
+            now: self.now,
+            buffer: self.buffer,
+            max_prediction: self.max_prediction,
+            ..Clocks::default()
+        }
+    }
+
     pub fn observe(&mut self, player: PlayerId, channel: Channel, time: f64, age: f64) {
         let seen = self.now - age - time;
         let measured = channel == Channel::Unreliable;

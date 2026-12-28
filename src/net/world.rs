@@ -82,12 +82,16 @@ impl World {
     }
 
     pub fn join(&mut self, transport: impl Transport + 'static) {
+        self.join_boxed(Box::new(transport));
+    }
+
+    pub(super) fn join_boxed(&mut self, transport: Box<dyn Transport>) {
         self.leave_room();
         let config = self.net_config();
         let net = self.net();
         net.config = config;
         net.clocks.buffer = config.buffer();
-        net.transport = Some(Box::new(transport));
+        net.transport = Some(transport);
     }
 
     pub fn leave_room(&mut self) {
@@ -149,18 +153,8 @@ impl World {
         self.net().outgoing.push(Op::Kick(player));
     }
 
-    pub fn was_kicked(&self) -> bool {
-        self.resource::<Net>().is_ok_and(|net| net.kicked)
-    }
-
     pub fn simulate_network(&mut self, conditions: Conditions) {
         self.net().simulated.get_or_insert_default().conditions = conditions;
-    }
-
-    pub fn is_unsteady(&self) -> bool {
-        let net = self.resource::<Net>().ok();
-        let transport = net.and_then(|net| net.transport.as_ref());
-        transport.is_some_and(|t| t.is_unsteady())
     }
 
     pub fn uses_udp(&self) -> bool {
@@ -169,7 +163,8 @@ impl World {
         transport.is_some_and(|t| t.uses_udp())
     }
 
-    pub fn is_joining(&self) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn is_joining(&self) -> bool {
         self.resource::<Net>()
             .is_ok_and(|net| net.transport.is_some() && !net.online())
     }
@@ -253,7 +248,7 @@ impl World {
             To::Leader => (net.leads(), !net.leads()),
             To::Player(player) => (player == me, player != me),
         };
-        if away && net.online() {
+        if away && net.online() && net.retry.is_none() {
             let data = bytes(&message, &net.ids);
             net.outgoing.push(Op::Message { to, kind, data });
         }

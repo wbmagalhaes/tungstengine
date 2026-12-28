@@ -83,6 +83,10 @@ fn secret(world: &mut World) -> [u8; 16] {
     id.into_bytes()
 }
 
+pub(super) fn new_session() -> String {
+    Uuid::new_v4().simple().to_string()
+}
+
 pub(super) fn visitor(world: &mut World, room: &str) -> String {
     let mut digest = Sha256::new();
     digest.update(secret(world));

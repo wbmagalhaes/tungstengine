@@ -6,6 +6,9 @@ mod bits;
 #[cfg(feature = "online")]
 mod code;
 mod config;
+mod connection;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod connection_tests;
 mod delta;
 #[cfg(feature = "online")]
 mod direct;
@@ -52,9 +55,10 @@ pub use account::Account;
 pub use area::Everywhere;
 pub use bits::{BitReader, BitWriter, EntityIds, NetError, NetId};
 pub use config::{NetConfig, Route};
+pub use connection::{Connection, Failure};
 pub use ecs_macros::Multiplayer;
 pub use foresight::{Foresight, Predict};
-pub use lobby::{ChatLine, Lobby, LobbyPlayer, LobbyRules};
+pub use lobby::{ChatLine, Lobby, LobbyPhase, LobbyPlayer, LobbyRules};
 #[cfg(feature = "online")]
 pub use online::OnlineTransport;
 #[cfg(all(feature = "online", target_arch = "wasm32"))]

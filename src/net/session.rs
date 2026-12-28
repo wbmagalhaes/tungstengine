@@ -2,13 +2,15 @@ use std::collections::BTreeMap;
 
 use super::account::{Account, Restore, greet, restore_pending};
 use super::area::{Cell, Spot, cell_at, gaze, spot_of};
+use super::connection::{Address, Outcome, Retry};
 use super::delta::Bases;
 use super::kind::{Clocks, Encoded, Incoming, Kind, Scope};
 use super::room::newer;
 use super::transport::Line;
 use super::wire::{Batch, Op, PeerKey, ROOM, Slot};
 use super::{
-    Arrival, Channel, Conditions, EntityIds, NetConfig, NetError, NetId, PlayerId, Transport,
+    Arrival, Channel, Conditions, EntityIds, Failure, NetConfig, NetError, NetId, PlayerId,
+    Transport,
 };
 use crate::ecs::{Children, Component, Entity, Puppet, RenderOffset, Resource, Transform, World};
 use crate::rng::Rng;
@@ -95,11 +97,13 @@ pub(super) struct Net {
     pub outgoing: Vec<Op>,
     pub takes: Vec<Op>,
     pub simulated: Option<Simulated>,
-    #[cfg(feature = "online")]
     pub code: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     pub server: Option<super::RoomServer>,
-    pub kicked: bool,
+    pub address: Option<Address>,
+    pub retry: Option<Retry>,
+    pub failure: Option<Failure>,
+    early: Option<Arrival>,
     peer_key: Option<PeerKey>,
     view: Option<Cell>,
     pub greeted: PlayerId,
@@ -268,6 +272,36 @@ impl Net {
             }),
             ..Net::default()
         };
+    }
+
+    fn resume(&mut self, world: &mut World, transport: Box<dyn Transport>, first: Arrival) {
+        let me = self.me;
+        let others = self
+            .shared()
+            .filter(|(.., owner, avatar)| *owner != me && !avatar);
+        let others: Vec<NetId> = others.map(|(id, ..)| id).collect();
+        for id in others {
+            self.set_owner(world, id, me);
+        }
+        let restored = self.restored && self.pending.is_empty();
+        let (next_index, config) = (self.next_index, self.config);
+        let clocks = self.clocks.restart();
+        let (address, code) = (self.address.take(), self.code.take());
+        #[cfg(not(target_arch = "wasm32"))]
+        let server = self.server.take();
+        self.close(world);
+        self.restored = restored;
+        self.next_index = next_index;
+        self.config = config;
+        self.clocks = clocks;
+        self.address = address;
+        self.code = code;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.server = server;
+        }
+        self.transport = Some(transport);
+        self.early = Some(first);
     }
 
     fn apply(
@@ -591,7 +625,7 @@ impl Net {
         }
         self.since_send -= steps * step;
         self.tick = self.config.tick(self.clocks.now);
-        if !self.online() {
+        if !self.online() || self.retry.is_some() {
             return;
         }
         if let Some(transport) = &mut self.transport {
@@ -695,6 +729,9 @@ fn genuine(
 }
 
 fn next_packet(net: &mut Net) -> Option<Arrival> {
+    if let Some(first) = net.early.take() {
+        return Some(first);
+    }
     let transport = net.transport.as_mut()?;
     let Some(s) = &mut net.simulated else {
         return transport.receive();
@@ -734,6 +771,47 @@ fn run_arrivals(world: &mut World) -> crate::ecs::SysResult {
     Ok(())
 }
 
+fn mend(world: &mut World, dt: f64) -> bool {
+    let limit = world.net_config().reconnect_for;
+    let Ok(net) = world.resource_mut::<Net>() else {
+        return false;
+    };
+    let (Some(retry), Some(address)) = (&mut net.retry, &net.address) else {
+        return false;
+    };
+    match retry.step(dt, limit, address) {
+        Outcome::Waiting => return false,
+        Outcome::GaveUp(failure) => {
+            world.fail(failure);
+            return false;
+        }
+        Outcome::Back(transport, first) => {
+            log::info!("back in the room");
+            scoped(world, |world, net| net.resume(world, transport, first));
+        }
+    }
+    true
+}
+
+fn lose(world: &mut World) {
+    let patient = world.net_config().reconnect_for > 0.0;
+    let Ok(net) = world.resource_mut::<Net>() else {
+        return;
+    };
+    let refused = net.transport.as_ref().and_then(|t| t.failure());
+    if patient && refused.is_none() && net.online() && net.address.is_some() {
+        log::warn!("lost the connection to the room, trying again");
+        net.transport = None;
+        net.retry = Some(Retry::default());
+        return;
+    }
+    let usual = match net.online() {
+        true => Failure::Lost,
+        false => Failure::Unreachable,
+    };
+    world.fail(refused.unwrap_or(usual));
+}
+
 pub(super) fn receive(world: &mut World) -> crate::ecs::SysResult {
     #[cfg(all(feature = "persist", not(target_arch = "wasm32")))]
     super::persist::load_once(world);
@@ -745,6 +823,10 @@ pub(super) fn receive(world: &mut World) -> crate::ecs::SysResult {
     net.clocks.advance(dt);
     for deliver in std::mem::take(&mut net.local) {
         deliver(world);
+    }
+    let resumed = world.is_reconnecting();
+    if resumed && !mend(world, dt) {
+        return Ok(());
     }
     while let Some(Arrival {
         channel,
@@ -777,9 +859,7 @@ pub(super) fn receive(world: &mut World) -> crate::ecs::SysResult {
         let mut joined = false;
         for op in batch.ops {
             if let Op::Kick(_) = op {
-                log::warn!("removed from the room");
-                world.leave_room();
-                world.resource_mut::<Net>()?.kicked = true;
+                world.fail(Failure::Kicked);
                 return Ok(());
             }
             joined |= matches!(op, Op::Welcome { .. });
@@ -801,7 +881,7 @@ pub(super) fn receive(world: &mut World) -> crate::ecs::SysResult {
             }
         }
         run_arrivals(world)?;
-        if joined {
+        if joined && !resumed {
             for hook in world.resource::<Net>()?.joined.clone() {
                 hook(world);
             }
@@ -811,18 +891,15 @@ pub(super) fn receive(world: &mut World) -> crate::ecs::SysResult {
     if lost {
         world.save_world();
     }
+    if lost {
+        lose(world);
+        return Ok(());
+    }
     scoped(world, |world, net| {
-        if lost {
-            log::warn!("lost the connection to the room");
-            net.close(world);
-        }
         for kind in &net.kinds {
             (kind.advance)(world, &net.clocks);
         }
     });
-    if lost {
-        super::lobby::clear(world);
-    }
     greet(world);
     restore_pending(world);
     #[cfg(all(feature = "persist", not(target_arch = "wasm32")))]

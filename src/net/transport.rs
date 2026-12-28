@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use super::{Channel, PlayerId, Room};
+use super::{Channel, Failure, PlayerId, Room};
 use crate::rng::Rng;
 
 pub trait Transport {
@@ -11,6 +11,14 @@ pub trait Transport {
     fn receive(&mut self) -> Option<Arrival>;
 
     fn is_open(&self) -> bool;
+
+    fn is_connected(&self) -> bool {
+        true
+    }
+
+    fn failure(&self) -> Option<Failure> {
+        None
+    }
 
     fn meet(&mut self, _me: PlayerId, _others: usize, _server: bool) {}
 

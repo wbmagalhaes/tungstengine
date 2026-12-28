@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 use glam::Vec3;
 use tungstengine::ecs::Transform;
 use tungstengine::ecs::prelude::*;
-use tungstengine::net::{OnlineTransport, RoomLimits, RoomServer, Shared, SocketTransport};
+use tungstengine::net::{
+    Connection, OnlineTransport, RoomLimits, RoomServer, Shared, SocketTransport,
+};
 use tungstengine_room_server::{PUBLIC, introductions};
 
 const KEY: &str = "secret";
@@ -165,18 +167,22 @@ fn movement_goes_by_udp_through_the_server_and_falls_back() {
     assert!(slow > Duration::from_millis(400), "{slow:?}");
 }
 
+fn unsteady(world: &World) -> bool {
+    world.connection() == Connection::Playing { unsteady: true }
+}
+
 #[test]
 fn a_silent_link_is_unsteady_until_it_is_given_up() {
     let servers = Servers::start(PUBLIC);
     let mut worlds = [servers.join(true), servers.join(true)];
     let linked = |w: &[World]| w.iter().all(|w| w.direct_players().len() == 1);
     assert!(until(&mut worlds, 15, linked));
-    assert!(!until(&mut worlds, 1, |w| w[0].is_unsteady()));
+    assert!(!until(&mut worlds, 1, |w| unsteady(&w[0])));
     let [here, _] = &mut worlds;
     let here = std::slice::from_mut(here);
-    assert!(until(here, 1, |w| w[0].is_unsteady() && w[0].uses_udp()));
-    assert!(until(here, 3, |w| !w[0].is_unsteady() && !w[0].uses_udp()));
-    assert!(until(&mut worlds, 5, |w| linked(w) && !w[0].is_unsteady()));
+    assert!(until(here, 1, |w| unsteady(&w[0]) && w[0].uses_udp()));
+    assert!(until(here, 3, |w| !unsteady(&w[0]) && !w[0].uses_udp()));
+    assert!(until(&mut worlds, 5, |w| linked(w) && !unsteady(&w[0])));
 }
 
 fn stall_first(count: usize, onward: SocketAddr) -> SocketAddr {

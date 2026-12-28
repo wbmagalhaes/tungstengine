@@ -1,8 +1,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::io;
 
-use super::SocketTransport;
-use super::account::visitor;
+use super::account::{new_session, visitor};
+use super::connection::Address;
 #[cfg(not(target_arch = "wasm32"))]
 use super::session::{Net, scoped};
 #[cfg(not(target_arch = "wasm32"))]
@@ -15,6 +15,7 @@ impl World {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn host_lan(&mut self, port: u16) -> io::Result<()> {
         let server = RoomServer::start(("0.0.0.0", port))?;
+        server.close_on_stop();
         let port = server.address().port();
         self.join_lan("127.0.0.1", port);
         scoped(self, |_, net| net.server = Some(server));
@@ -36,8 +37,8 @@ impl World {
     pub fn join_url(&mut self, room: &str) {
         let version = self.version_tag();
         let visitor = visitor(self, room);
-        self.join(SocketTransport::connect(&format!(
-            "{room}/{version}/{visitor}"
-        )));
+        let session = new_session();
+        let url = format!("{room}/{version}/{visitor}/{session}");
+        self.enter(Address::Url(url));
     }
 }

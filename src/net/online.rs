@@ -2,12 +2,13 @@ use std::time::Duration;
 
 use web_time::Instant;
 
-use super::account::visitor;
+use super::account::{new_session, visitor};
 use super::code::{new_code, read_code};
+use super::connection::Address;
 use super::direct::Mesh;
 use super::frame::Frame;
 use super::session::{Net, scoped};
-use super::{Arrival, Channel, PlayerId, Route, SocketTransport, Transport};
+use super::{Arrival, Channel, Failure, PlayerId, Route, SocketTransport, Transport};
 use crate::ecs::{FastMap, World};
 
 const FIRST_RETRY: Duration = Duration::from_secs(6);
@@ -113,6 +114,14 @@ impl Transport for OnlineTransport {
         self.relay.is_open()
     }
 
+    fn is_connected(&self) -> bool {
+        self.relay.is_connected()
+    }
+
+    fn failure(&self) -> Option<Failure> {
+        self.relay.failure()
+    }
+
     fn meet(&mut self, me: PlayerId, others: usize, server: bool) {
         self.others = others;
         self.server = server;
@@ -191,16 +200,20 @@ impl World {
     fn enter_room(&mut self, code: &str) {
         let config = self.net_config();
         let Some(server) = config.server else {
-            log::error!("NetConfig::server has no room server address");
+            self.fail(Failure::NoServer);
             return;
         };
         let version = self.version_tag();
-        let visitor = visitor(self, code);
-        let relay = format!("{server}/play/{code}/{version}/{visitor}");
+        let (visitor, session) = (visitor(self, code), new_session());
+        let relay = format!("{server}/play/{code}/{version}/{visitor}/{session}");
         let direct = format!("{server}/direct/{code}-{version}");
-        let direct = (config.route == Route::Direct).then_some(direct.as_str());
+        let direct = (config.route == Route::Direct).then_some(direct);
         let lanes = format!("{server}/direct");
-        self.join(OnlineTransport::connect(&relay, direct).with_lanes(&lanes));
+        self.enter(Address::Online {
+            relay,
+            direct,
+            lanes,
+        });
         scoped(self, |_, net| net.code = Some(code.to_string()));
     }
 

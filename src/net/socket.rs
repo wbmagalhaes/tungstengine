@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -20,7 +20,7 @@ use super::room::dismissal;
 #[cfg(feature = "online")]
 use super::wire::Op;
 use super::wire::PROTOCOL;
-use super::{Arrival, Channel, PlayerId, Room, Transport};
+use super::{Arrival, Channel, Failure, PlayerId, Room, Transport};
 
 const IDLE: Duration = Duration::from_millis(1);
 const HANDSHAKE_LIMIT: Duration = Duration::from_secs(5);
@@ -32,19 +32,13 @@ const EMPTY: Duration = Duration::from_millis(20);
 const BURST_SECONDS: f64 = 4.0;
 const MOST_WAITING: usize = 8 << 20;
 const MOST_GREETING: usize = 64;
-const SERVER_FULL: &str = "the server has no space for another room";
-const ROOM_FULL: &str = "the room is full";
-const WRONG_PROTOCOL: &str = "the room server and the game have different network protocols";
-const WRONG_KEY: &str = "the server key is wrong";
-const KICKED: &str = "you were removed from the room";
 #[cfg(feature = "online")]
 const LANE_PATIENCE: Duration = Duration::from_secs(8);
 #[cfg(feature = "online")]
 const LANE_TRIES: u32 = 3;
+const FAREWELL: Duration = Duration::from_millis(200);
 const GOODBYE: Duration = Duration::from_secs(2);
 const LONGEST_VISITOR: usize = 64;
-const REPLACED: &str = "another dedicated server took over the room";
-const WRONG_VERSION: &str = "the room runs another version of the game";
 
 #[derive(Clone, Copy, Debug)]
 pub struct RoomLimits {
@@ -75,6 +69,7 @@ struct Line<S> {
     socket: WebSocket<S>,
     heard: Instant,
     open: bool,
+    refused: u16,
     allowance: f64,
 }
 
@@ -96,6 +91,7 @@ impl<S: Read + Write> Line<S> {
             socket,
             heard: Instant::now(),
             open: true,
+            refused: 0,
             allowance: 0.0,
         }
     }
@@ -138,6 +134,7 @@ impl<S: Read + Write> Line<S> {
                             }
                         }
                         Message::Close(Some(close)) if !close.reason.is_empty() => {
+                            self.refused = close.code.into();
                             log::error!("the room refused the connection: {}", close.reason);
                         }
                         _ => {}
@@ -157,7 +154,14 @@ impl<S: Read + Write> Line<S> {
 pub struct SocketTransport {
     outgoing: Sender<Frame>,
     incoming: Receiver<(Frame, Instant)>,
-    open: Arc<AtomicBool>,
+    status: Arc<Status>,
+}
+
+#[derive(Default)]
+struct Status {
+    connected: AtomicBool,
+    closed: AtomicBool,
+    refused: AtomicU16,
 }
 
 impl SocketTransport {
@@ -172,18 +176,18 @@ impl SocketTransport {
     fn open(url: &str, key: Option<String>) -> Self {
         let (outgoing, to_send) = mpsc::channel();
         let (received, incoming) = mpsc::channel();
-        let open = Arc::new(AtomicBool::new(true));
-        let (url, alive) = (url.to_string(), open.clone());
+        let status = Arc::new(Status::default());
+        let (url, state) = (url.to_string(), status.clone());
         thread::spawn(move || {
-            if let Err(e) = dial(&url, key.as_deref(), &to_send, &received) {
+            if let Err(e) = dial(&url, key.as_deref(), &to_send, &received, &state) {
                 log::error!("could not connect to {url}: {e}");
             }
-            alive.store(false, Ordering::Release);
+            state.closed.store(true, Ordering::Release);
         });
         SocketTransport {
             outgoing,
             incoming,
-            open,
+            status,
         }
     }
 
@@ -211,7 +215,15 @@ impl Transport for SocketTransport {
     }
 
     fn is_open(&self) -> bool {
-        self.open.load(Ordering::Acquire)
+        !self.status.closed.load(Ordering::Acquire)
+    }
+
+    fn is_connected(&self) -> bool {
+        self.status.connected.load(Ordering::Acquire)
+    }
+
+    fn failure(&self) -> Option<Failure> {
+        Failure::from_code(self.status.refused.load(Ordering::Acquire))
     }
 }
 
@@ -234,6 +246,7 @@ fn dial(
     key: Option<&str>,
     outgoing: &Receiver<Frame>,
     incoming: &Sender<(Frame, Instant)>,
+    status: &Status,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (scheme, rest) = url.split_once("://").ok_or("the address has no scheme")?;
     let host = rest.split('/').next().unwrap_or(rest);
@@ -249,7 +262,7 @@ fn dial(
             let (socket, _) = tungstenite::client::client_with_config(request, stream, config)
                 .map_err(|e| e.to_string())?;
             hurry(socket.get_ref())?;
-            carry(Line::new(socket), outgoing, incoming);
+            carry(Line::new(socket), outgoing, incoming, status);
         }
         #[cfg(feature = "online")]
         "wss" => {
@@ -259,7 +272,7 @@ fn dial(
             let (socket, _) = tungstenite::client_tls_with_config(request, stream, config, None)
                 .map_err(|e| e.to_string())?;
             hurry(&handle)?;
-            carry(Line::new(socket), outgoing, incoming);
+            carry(Line::new(socket), outgoing, incoming, status);
         }
         _ => return Err(format!("{scheme}:// is not supported in this build").into()),
     }
@@ -270,7 +283,9 @@ fn carry<S: Read + Write>(
     mut line: Line<S>,
     outgoing: &Receiver<Frame>,
     incoming: &Sender<(Frame, Instant)>,
+    status: &Status,
 ) {
+    status.connected.store(true, Ordering::Release);
     while line.open {
         let mut busy = false;
         loop {
@@ -292,6 +307,7 @@ fn carry<S: Read + Write>(
             busy = true;
         }
         line.flush();
+        status.refused.store(line.refused, Ordering::Release);
         if !busy {
             thread::sleep(IDLE);
         }
@@ -303,6 +319,7 @@ struct Guest {
     room: String,
     version: String,
     visitor: String,
+    session: String,
     key: Option<String>,
 }
 
@@ -330,11 +347,13 @@ struct Table {
     leaving: Vec<(Line<TcpStream>, Instant)>,
     visitors: BTreeMap<PlayerId, String>,
     banned: BTreeSet<String>,
+    sessions: BTreeMap<String, PlayerId>,
 }
 
 pub struct RoomServer {
     address: SocketAddr,
     stop: Arc<AtomicBool>,
+    closes: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -378,17 +397,46 @@ impl RoomServer {
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
-        let stopped = stop.clone();
-        let thread = thread::spawn(move || serve(&listener, &stopped, &rules));
+        let closes = Arc::new(AtomicBool::new(false));
+        let (stopped, parting) = (stop.clone(), closes.clone());
+        let thread = thread::spawn(move || {
+            let mut tables = serve(&listener, &stopped, &rules);
+            if parting.load(Ordering::Acquire) {
+                close_all(&mut tables);
+            }
+        });
         Ok(RoomServer {
             address,
             stop,
+            closes,
             thread: Some(thread),
         })
     }
 
     pub fn address(&self) -> SocketAddr {
         self.address
+    }
+}
+
+impl RoomServer {
+    pub(super) fn close_on_stop(&self) {
+        self.closes.store(true, Ordering::Release);
+    }
+}
+
+fn close_all(tables: &mut BTreeMap<String, Table>) {
+    for table in tables.values_mut() {
+        let players: Vec<PlayerId> = table.lines.keys().copied().collect();
+        for player in players {
+            table.dismiss(player, Failure::Closed);
+        }
+    }
+    let since = Instant::now();
+    while since.elapsed() < FAREWELL && tables.values().any(|t| !t.leaving.is_empty()) {
+        for table in tables.values_mut() {
+            table.drain_leaving();
+        }
+        thread::sleep(IDLE);
     }
 }
 
@@ -422,21 +470,22 @@ fn greet(stream: TcpStream, most_bytes: usize) -> Option<Guest> {
         room: parts.next()?.to_string(),
         version: parts.next().unwrap_or_default().to_string(),
         visitor: parts.next().unwrap_or_default().to_string(),
+        session: parts.next().unwrap_or_default().to_string(),
         key,
     })
 }
 
-fn dismiss(socket: &mut Socket, reason: &'static str) {
+fn dismiss(socket: &mut Socket, failure: Failure) {
     let close = CloseFrame {
-        code: CloseCode::Policy,
-        reason: reason.into(),
+        code: CloseCode::from(failure.code()),
+        reason: failure.to_string().into(),
     };
     socket.close(Some(close)).ok();
     socket.flush().ok();
 }
 
-fn refuse(mut guest: Guest, reason: &'static str) {
-    dismiss(&mut guest.socket, reason);
+fn refuse(mut guest: Guest, failure: Failure) {
+    dismiss(&mut guest.socket, failure);
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -451,8 +500,9 @@ fn speaks(version: &str) -> bool {
 
 fn seat(tables: &mut BTreeMap<String, Table>, rules: &Rules, mut guest: Guest) {
     let Rules { limits, key, .. } = rules;
-    if !speaks(&guest.version) || guest.visitor.len() > LONGEST_VISITOR {
-        refuse(guest, WRONG_PROTOCOL);
+    let longest = guest.visitor.len().max(guest.session.len());
+    if !speaks(&guest.version) || longest > LONGEST_VISITOR {
+        refuse(guest, Failure::WrongVersion);
         return;
     }
     let serves = guest.key.is_some();
@@ -462,11 +512,11 @@ fn seat(tables: &mut BTreeMap<String, Table>, rules: &Rules, mut guest: Guest) {
         .is_some_and(|k| key.is_empty() || !same(k, key))
     {
         log::warn!("refused a dedicated server with a wrong key");
-        refuse(guest, WRONG_KEY);
+        refuse(guest, Failure::WrongKey);
         return;
     }
     if !tables.contains_key(&guest.room) && tables.len() >= limits.rooms {
-        refuse(guest, SERVER_FULL);
+        refuse(guest, Failure::ServerFull);
         return;
     }
     let table = tables.entry(guest.room.clone()).or_insert_with(|| Table {
@@ -478,33 +528,47 @@ fn seat(tables: &mut BTreeMap<String, Table>, rules: &Rules, mut guest: Guest) {
         leaving: Vec::new(),
         visitors: BTreeMap::new(),
         banned: BTreeSet::new(),
+        sessions: BTreeMap::new(),
     });
     if table.version != guest.version {
-        refuse(guest, WRONG_VERSION);
+        refuse(guest, Failure::WrongVersion);
         return;
     }
     if !serves && table.banned.contains(&guest.visitor) {
         let frame = Frame::new(Channel::Reliable, dismissal(0));
         guest.socket.write(Message::binary(frame.pack())).ok();
-        refuse(guest, KICKED);
+        refuse(guest, Failure::Kicked);
         return;
     }
-    if !serves && table.room.players().count() >= table.seats(limits) {
-        refuse(guest, ROOM_FULL);
+    let back = table.sessions.get(&guest.session).copied();
+    let back = back.filter(|_| !serves);
+    if let Some(player) = back {
+        table.dismiss(player, Failure::Replaced);
+    }
+    let seated = back.is_some_and(|player| table.room.players().any(|p| p == player));
+    if !serves && !seated && table.room.players().count() >= table.seats(limits) {
+        refuse(guest, Failure::RoomFull);
         return;
     }
     if hurry(guest.socket.get_ref()).is_ok() {
         let line = Line::new(guest.socket);
         let replaced = table.room.server().filter(|_| serves);
-        let player = match serves {
-            true => table.room.join_server(),
-            false => table.room.join(),
+        let player = match (serves, back) {
+            (true, _) => table.room.join_server(),
+            (_, Some(player)) => {
+                table.room.rejoin(player);
+                player
+            }
+            _ => table.room.join(),
         };
+        if !serves && !guest.session.is_empty() {
+            table.sessions.insert(guest.session, player);
+        }
         table.lines.insert(player, line);
         table.visitors.insert(player, guest.visitor);
         if let Some(old) = replaced {
             table.room.leave(old);
-            table.dismiss(old, REPLACED);
+            table.dismiss(old, Failure::Replaced);
         }
     }
 }
@@ -576,10 +640,10 @@ impl Table {
         }
     }
 
-    fn dismiss(&mut self, player: PlayerId, reason: &'static str) {
+    fn dismiss(&mut self, player: PlayerId, failure: Failure) {
         self.visitors.remove(&player);
         if let Some(mut line) = self.lines.remove(&player) {
-            dismiss(&mut line.socket, reason);
+            dismiss(&mut line.socket, failure);
             self.leaving.push((line, Instant::now()));
         }
     }
@@ -588,8 +652,12 @@ impl Table {
         for player in self.room.take_kicked() {
             let visitor = self.visitors.get(&player).cloned();
             self.banned.insert(visitor.unwrap_or_default());
-            self.dismiss(player, KICKED);
+            self.dismiss(player, Failure::Kicked);
         }
+        self.drain_leaving();
+    }
+
+    fn drain_leaving(&mut self) {
         self.leaving.retain_mut(|(line, since)| {
             while line.read().is_some() {}
             line.flush();
@@ -646,7 +714,7 @@ impl Table {
     }
 }
 
-fn serve(listener: &TcpListener, stop: &AtomicBool, rules: &Rules) {
+fn serve(listener: &TcpListener, stop: &AtomicBool, rules: &Rules) -> BTreeMap<String, Table> {
     let limits = rules.limits;
     let greeting = Arc::new(AtomicUsize::new(0));
     let mut turned = Instant::now();
@@ -691,4 +759,5 @@ fn serve(listener: &TcpListener, stop: &AtomicBool, rules: &Rules) {
             thread::sleep(IDLE);
         }
     }
+    tables
 }

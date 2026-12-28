@@ -136,6 +136,12 @@ impl Room {
         self.last_player
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn rejoin(&mut self, player: PlayerId) {
+        self.leave(player);
+        self.enter(player);
+    }
+
     pub fn join_server(&mut self) -> PlayerId {
         self.last_server = self.last_server.wrapping_sub(1);
         self.server = Some(self.last_server);

@@ -2,7 +2,8 @@ use glam::{Vec2, Vec3};
 
 use super::session::Net;
 use super::{
-    BitReader, BitWriter, Conditions, EntityIds, LocalNet, Multiplayer, NetConfig, Shared,
+    BitReader, BitWriter, Conditions, Connection, EntityIds, Failure, LocalNet, Multiplayer,
+    NetConfig, Shared,
 };
 use crate::ecs::{Component, Entity, Parent, Puppet, Resource, Time, Transform, World, set_parent};
 use crate::num::BigNumber;
@@ -54,6 +55,9 @@ struct Heard(Vec<(Entity, i32, u16)>);
 
 #[derive(Resource, Default)]
 struct Joined(u32);
+
+#[derive(Component, Multiplayer)]
+pub(super) struct Extra(u8);
 
 fn ship(x: f32) -> Ship {
     Ship {
@@ -529,7 +533,7 @@ fn two_players_meet_over_a_real_socket() {
     assert!(until(&mut worlds, |w| w[0].is_online()));
     worlds[1].simulate_network(USUAL);
     worlds[1].join_lan("127.0.0.1", port);
-    assert!(worlds[1].is_joining());
+    assert_eq!(worlds[1].connection(), Connection::Connecting);
     let e = worlds[0].spawn_shared();
     worlds[0].insert(e, ship(3.0));
     assert!(until(&mut worlds, |w| ship_seen(&w[1]) == Some(3.0)));
@@ -538,7 +542,8 @@ fn two_players_meet_over_a_real_socket() {
     assert_eq!((worlds[1].player_id(), worlds[1].is_leader()), (2, false));
 
     worlds[0].leave_room();
-    assert!(until(&mut worlds, |w| !w[1].is_online()));
+    let closed = Connection::Failed(Failure::Closed);
+    assert!(until(&mut worlds, |w| w[1].connection() == closed));
     assert_eq!(ship_seen(&worlds[1]), None);
 }
 

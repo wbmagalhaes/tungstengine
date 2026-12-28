@@ -1,7 +1,8 @@
 use super::sync_tests::{Party, USUAL, player, until};
 use super::wire::{Batch, Op, Slot, To};
 use super::{
-    Arrival, Channel, LobbyRules, LocalTransport, NetId, PlayerId, Room, RoomServer, Transport,
+    Arrival, Channel, Connection, Failure, LobbyRules, LocalTransport, NetId, PlayerId, Room,
+    RoomServer, Transport,
 };
 use crate::ecs::{Resource, World};
 
@@ -58,7 +59,7 @@ fn the_match_starts_once_everyone_is_ready_and_can_be_played_again() {
     party.worlds[0].set_ready(true);
     party.worlds[1].set_ready(true);
     party.run(1.0);
-    assert!(party.worlds.iter().all(|w| !w.lobby().started));
+    assert!(party.worlds.iter().all(|w| !w.lobby().is_started()));
     let ready: Vec<bool> = party.worlds[2]
         .lobby()
         .players
@@ -72,7 +73,7 @@ fn the_match_starts_once_everyone_is_ready_and_can_be_played_again() {
         party
             .worlds
             .iter()
-            .all(|w| w.lobby().started && calls(w) == (1, 0))
+            .all(|w| w.lobby().is_started() && calls(w) == (1, 0))
     );
 
     let late = party.add(guest("Duda"));
@@ -81,14 +82,14 @@ fn the_match_starts_once_everyone_is_ready_and_can_be_played_again() {
     party.worlds[1].end_match();
     party.run(1.0);
     assert!(
-        party.worlds[0].lobby().started,
+        party.worlds[0].lobby().is_started(),
         "only the host ends a match"
     );
     party.worlds[0].end_match();
     party.run(1.0);
     for world in &party.worlds {
         let lobby = world.lobby();
-        assert!(!lobby.started && lobby.players.iter().all(|p| !p.ready));
+        assert!(!lobby.is_started() && lobby.players.iter().all(|p| !p.ready));
         assert_eq!(calls(world), (1, 1));
     }
     ready_all(&mut party);
@@ -99,14 +100,14 @@ fn the_match_starts_once_everyone_is_ready_and_can_be_played_again() {
 fn one_ready_player_waits_for_company_unless_the_host_starts() {
     let mut party = party(&["Ana"]);
     ready_all(&mut party);
-    assert!(!party.worlds[0].lobby().started);
+    assert!(!party.worlds[0].lobby().is_started());
     party.add(guest("Bia"));
     party.worlds[1].start_match();
     party.run(1.0);
-    assert!(!party.worlds[1].lobby().started);
+    assert!(!party.worlds[1].lobby().is_started());
     party.worlds[0].start_match();
     party.run(1.0);
-    assert!(party.worlds.iter().all(|w| w.lobby().started));
+    assert!(party.worlds.iter().all(|w| w.lobby().is_started()));
 }
 
 #[test]
@@ -129,7 +130,7 @@ fn the_host_is_a_player_and_can_hand_the_room_over() {
     party.run(1.0);
     assert_eq!(hosts(&party), [1; 3]);
     ready_all(&mut party);
-    assert!(party.worlds.iter().all(|w| w.lobby().started));
+    assert!(party.worlds.iter().all(|w| w.lobby().is_started()));
 }
 
 #[test]
@@ -140,10 +141,10 @@ fn whoever_gave_the_room_away_no_longer_starts_the_match() {
     assert!(party.worlds[0].is_leader() && party.worlds[1].is_room_host());
     party.worlds[0].start_match();
     party.run(1.0);
-    assert!(!party.worlds[0].lobby().started);
+    assert!(!party.worlds[0].lobby().is_started());
     party.worlds[1].start_match();
     party.run(1.0);
-    assert!(party.worlds.iter().all(|w| w.lobby().started));
+    assert!(party.worlds.iter().all(|w| w.lobby().is_started()));
 }
 
 #[test]
@@ -156,7 +157,10 @@ fn only_the_host_kicks() {
     assert!(party.worlds.iter().all(|w| w.players().len() == 3));
     party.worlds[0].kick(2);
     party.run(1.0);
-    assert!(party.worlds[1].was_kicked() && !party.worlds[1].is_online());
+    assert!(
+        party.worlds[1].connection() == Connection::Failed(Failure::Kicked)
+            && !party.worlds[1].is_online()
+    );
     assert!(party.worlds[1].lobby().players.is_empty());
     for i in [0, 2] {
         assert_eq!(party.worlds[i].lobby().players.len(), 2);
@@ -195,11 +199,13 @@ fn a_kicked_player_cannot_come_back_but_others_can() {
     assert!(until(&mut worlds, |w| w[0].players().len() == 2));
     let bia = worlds[1].player_id();
     worlds[0].kick(bia);
-    assert!(until(&mut worlds, |w| w[1].was_kicked()
+    assert!(until(&mut worlds, |w| w[1].connection()
+        == Connection::Failed(Failure::Kicked)
         && w[0].players().len() == 1));
     worlds[1].join_url(&url);
-    assert!(!worlds[1].was_kicked());
-    assert!(until(&mut worlds, |w| w[1].was_kicked()));
+    assert!(worlds[1].connection() != Connection::Failed(Failure::Kicked));
+    assert!(until(&mut worlds, |w| w[1].connection()
+        == Connection::Failed(Failure::Kicked)));
     worlds[2].join_url(&url);
     assert!(until(&mut worlds, |w| w[2].is_online()
         && w[0].players().len() == 2));
@@ -330,7 +336,76 @@ fn a_direct_packet_cannot_speak_for_others_or_give_orders() {
     party.add(guest("Caio"));
     party.run(1.0);
     let ana = &party.worlds[0];
-    assert!(ana.is_online() && !ana.was_kicked() && !ana.has_server());
-    assert!(ana.is_room_host() && !ana.lobby().started);
+    assert!(ana.is_online() && ana.connection() == Connection::Lobby && !ana.has_server());
+    assert!(ana.is_room_host() && !ana.lobby().is_started());
     assert_eq!((ana.players(), ana.chat_lines()), (&[1, 2, 3][..], &[][..]));
+}
+
+#[test]
+fn the_match_waits_until_everyone_has_loaded() {
+    let mut party = Party::new(USUAL, 4, 0);
+    let ready = || {
+        let mut w = guest("");
+        w.add_lobby(LobbyRules {
+            min_players: 2,
+            wait_for_loading: true,
+            loading_limit: 5.0,
+            ..Default::default()
+        });
+        w
+    };
+    let server = party.add_server(ready());
+    party.add(ready());
+    party.add(ready());
+    for world in &party.worlds {
+        assert_eq!(world.connection(), Connection::Lobby);
+    }
+    ready_all(&mut party);
+    let playing = Connection::Playing { unsteady: false };
+    for world in &party.worlds {
+        assert_eq!(
+            (world.connection(), calls(world)),
+            (Connection::Loading, (0, 0))
+        );
+    }
+    party.worlds[server].set_loaded();
+    party.worlds[1].set_loaded();
+    party.run(1.0);
+    assert_eq!(party.worlds[1].connection(), Connection::Loading);
+    let loaded: Vec<bool> = party.worlds[2]
+        .lobby()
+        .players
+        .iter()
+        .map(|p| p.loaded)
+        .collect();
+    assert_eq!(loaded, [true, false]);
+    party.worlds[2].set_loaded();
+    party.run(1.0);
+    for world in &party.worlds {
+        assert_eq!((world.connection(), calls(world)), (playing, (1, 0)));
+    }
+    let late = party.add(ready());
+    assert_eq!(party.worlds[late].connection(), Connection::Loading);
+    party.worlds[late].set_loaded();
+    party.run(0.5);
+    assert_eq!(
+        (party.worlds[late].connection(), calls(&party.worlds[late])),
+        (playing, (1, 0))
+    );
+
+    party.worlds[1].end_match();
+    party.run(1.0);
+    assert!(
+        party
+            .worlds
+            .iter()
+            .all(|w| w.connection() == Connection::Lobby)
+    );
+    ready_all(&mut party);
+    party.worlds[1].set_loaded();
+    party.run(3.0);
+    assert_eq!(party.worlds[1].connection(), Connection::Loading);
+    party.run(3.0);
+    assert_eq!(party.worlds[1].connection(), playing);
+    assert_eq!(party.worlds[2].connection(), Connection::Loading);
 }

@@ -1,5 +1,5 @@
 use super::session::Net;
-use super::{Multiplayer, PlayerId, Shared};
+use super::{Connection, Multiplayer, PlayerId, Shared};
 use crate::ecs::{Component, Entity, Resource, Stage, SysResult, World};
 
 const LONGEST_NAME: usize = 24;
@@ -10,6 +10,16 @@ const MOST_LINES: usize = 100;
 pub struct LobbyRules {
     pub min_players: usize,
     pub start_when_ready: bool,
+    pub wait_for_loading: bool,
+    pub loading_limit: f32,
+}
+
+#[derive(Multiplayer, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LobbyPhase {
+    #[default]
+    Waiting,
+    Loading,
+    Playing,
 }
 
 impl Default for LobbyRules {
@@ -17,6 +27,8 @@ impl Default for LobbyRules {
         LobbyRules {
             min_players: 1,
             start_when_ready: true,
+            wait_for_loading: false,
+            loading_limit: 30.0,
         }
     }
 }
@@ -26,6 +38,7 @@ pub struct LobbyPlayer {
     pub id: PlayerId,
     pub name: String,
     pub ready: bool,
+    pub loaded: bool,
     pub host: bool,
     pub me: bool,
 }
@@ -33,7 +46,13 @@ pub struct LobbyPlayer {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Lobby {
     pub players: Vec<LobbyPlayer>,
-    pub started: bool,
+    pub phase: LobbyPhase,
+}
+
+impl Lobby {
+    pub fn is_started(&self) -> bool {
+        self.phase != LobbyPhase::Waiting
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -47,12 +66,13 @@ pub struct ChatLine {
 struct LobbySeat {
     name: String,
     ready_for: u32,
+    loaded_for: u32,
 }
 
 #[derive(Resource, Multiplayer, Clone, Copy, Default, PartialEq)]
 struct LobbyMatch {
     number: u32,
-    started: bool,
+    phase: LobbyPhase,
 }
 
 #[derive(Multiplayer)]
@@ -68,8 +88,11 @@ enum LobbyOrder {
 struct Desk {
     rules: LobbyRules,
     mine: LobbySeat,
-    seen: LobbyMatch,
+    prepared: u32,
+    begun: u32,
+    loading: f32,
     chat: Vec<ChatLine>,
+    on_loading: Vec<fn(&mut World)>,
     on_started: Vec<fn(&mut World)>,
     on_ended: Vec<fn(&mut World)>,
 }
@@ -113,19 +136,43 @@ fn obey(world: &mut World, order: LobbyOrder, from: PlayerId) {
         LobbyOrder::Start => start(world),
         LobbyOrder::End => {
             if let Ok(game) = world.resource_mut::<LobbyMatch>() {
-                game.started = false;
+                game.phase = LobbyPhase::Waiting;
             }
         }
     }
 }
 
 fn start(world: &mut World) {
+    let Ok(desk) = world.resource_mut::<Desk>() else {
+        return;
+    };
+    desk.loading = 0.0;
+    let phase = match desk.rules.wait_for_loading {
+        true => LobbyPhase::Loading,
+        false => LobbyPhase::Playing,
+    };
     if let Ok(game) = world.resource_mut::<LobbyMatch>()
-        && !game.started
+        && game.phase == LobbyPhase::Waiting
     {
         game.number += 1;
-        game.started = true;
+        game.phase = phase;
     }
+}
+
+fn watch_loading(world: &mut World) -> SysResult {
+    let (dt, number, serves) = (world.dt(), current(world).number, world.is_server());
+    let desk = world.resource_mut::<Desk>()?;
+    desk.loading += dt;
+    let late = desk.loading >= desk.rules.loading_limit;
+    let me = !serves || desk.mine.loaded_for == number;
+    let loaded = |player: &PlayerId| {
+        let mut seats = seats(world);
+        seats.any(|(_, owner, seat)| owner == *player && seat.loaded_for == number)
+    };
+    if late || me && world.players().iter().all(loaded) {
+        world.resource_mut::<LobbyMatch>()?.phase = LobbyPhase::Playing;
+    }
+    Ok(())
 }
 
 fn all_ready(world: &World, rules: LobbyRules) -> bool {
@@ -158,25 +205,38 @@ fn sit(world: &mut World) -> SysResult {
 }
 
 fn run_lobby(world: &mut World) -> SysResult {
-    if !world.is_online() {
+    if !world.is_online() || world.is_reconnecting() {
         return Ok(());
     }
     if !world.is_server() {
         sit(world)?;
     }
     let rules = world.resource::<Desk>()?.rules;
-    let waiting = world.is_leader() && rules.start_when_ready && !current(world).started;
-    if waiting && all_ready(world, rules) {
-        start(world);
+    let phase = world.is_leader().then(|| current(world).phase);
+    match phase {
+        Some(LobbyPhase::Waiting) if rules.start_when_ready && all_ready(world, rules) => {
+            start(world);
+        }
+        Some(LobbyPhase::Loading) => watch_loading(world)?,
+        _ => {}
     }
     let now = current(world);
     let desk = world.resource_mut::<Desk>()?;
-    let before = std::mem::replace(&mut desk.seen, now);
+    let active = now.phase != LobbyPhase::Waiting;
     let mut hooks: Vec<fn(&mut World)> = Vec::new();
-    if before.started && (!now.started || now.number != before.number) {
+    if desk.prepared != 0 && (!active || desk.prepared != now.number) {
         hooks.extend(&desk.on_ended);
+        (desk.prepared, desk.begun) = (0, 0);
     }
-    if now.started && (!before.started || now.number != before.number) {
+    if active && desk.prepared != now.number {
+        desk.prepared = now.number;
+        if rules.wait_for_loading {
+            hooks.extend(&desk.on_loading);
+        }
+    }
+    let loaded = !rules.wait_for_loading || desk.mine.loaded_for == now.number;
+    if now.phase == LobbyPhase::Playing && loaded && desk.begun != now.number {
+        desk.begun = now.number;
         hooks.extend(&desk.on_started);
     }
     for hook in hooks {
@@ -185,12 +245,24 @@ fn run_lobby(world: &mut World) -> SysResult {
     Ok(())
 }
 
+pub(super) fn stage(world: &World) -> Option<Connection> {
+    let desk = world.resource::<Desk>().ok()?;
+    let game = current(world);
+    let loaded = !desk.rules.wait_for_loading || desk.mine.loaded_for == game.number;
+    match game.phase {
+        LobbyPhase::Waiting => Some(Connection::Lobby),
+        LobbyPhase::Playing if loaded => None,
+        _ => Some(Connection::Loading),
+    }
+}
+
 pub(super) fn clear(world: &mut World) {
     let Ok(desk) = world.resource_mut::<Desk>() else {
         return;
     };
     desk.mine.ready_for = 0;
-    desk.seen = LobbyMatch::default();
+    desk.mine.loaded_for = 0;
+    (desk.prepared, desk.begun) = (0, 0);
     desk.chat.clear();
     world.insert_resource(LobbyMatch::default());
     let seats: Vec<Entity> = seats(world).map(|(e, ..)| e).collect();
@@ -209,7 +281,10 @@ impl World {
         self.insert_resource(Desk {
             rules,
             mine: LobbySeat::default(),
-            seen: LobbyMatch::default(),
+            prepared: 0,
+            begun: 0,
+            loading: 0.0,
+            on_loading: Vec::new(),
             chat: Vec::new(),
             on_started: Vec::new(),
             on_ended: Vec::new(),
@@ -246,13 +321,14 @@ impl World {
                 id,
                 name: seat.map_or(String::new(), |s| clean(&s.name, LONGEST_NAME)),
                 ready: seat.is_some_and(|s| s.ready_for == game.number + 1),
+                loaded: game.number > 0 && seat.is_some_and(|s| s.loaded_for == game.number),
                 host: id == host,
                 me: id == me,
             }
         });
         Lobby {
             players: players.collect(),
-            started: game.started,
+            phase: game.phase,
         }
     }
 
@@ -268,11 +344,26 @@ impl World {
 
     pub fn set_ready(&mut self, ready: bool) {
         let game = current(self);
-        let waiting = self.is_online() && !game.started;
+        let waiting = self.is_online() && game.phase == LobbyPhase::Waiting;
         if let Some(desk) = self.desk()
             && waiting
         {
             desk.mine.ready_for = if ready { game.number + 1 } else { 0 };
+        }
+    }
+
+    pub fn set_loaded(&mut self) {
+        let game = current(self);
+        if let Some(desk) = self.desk()
+            && game.phase != LobbyPhase::Waiting
+        {
+            desk.mine.loaded_for = game.number;
+        }
+    }
+
+    pub fn on_match_loading(&mut self, run: fn(&mut World)) {
+        if let Some(desk) = self.desk() {
+            desk.on_loading.push(run);
         }
     }
 

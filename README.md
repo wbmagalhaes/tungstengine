@@ -206,6 +206,30 @@ world.join_room("K7QF2M");
 - `room-server` is one program for all games. It listens on the addresses in `ROOMS_PLAY` and `ROOMS_DIRECT`. A proxy with TLS sends `/play/` to the first and `/direct/` to the second, without the prefix.
 - `make deploy-rooms HOST=<ssh host>` builds it, copies it to `~/room-server/bin` and restarts the `room-server` user service, which must already exist there.
 
+### Connection state
+
+`world.connection()` tells everything a loading screen needs.
+
+```rust
+match world.connection() {
+    Connection::Offline => draw_menu(ui),
+    Connection::Connecting => notice(ui, "Connecting to the server"),
+    Connection::Entering => notice(ui, "Entering the room"),
+    Connection::Lobby => draw_lobby(world, ui),
+    Connection::Loading => notice(ui, "Loading"),
+    Connection::Playing { unsteady: false } => {}
+    Connection::Playing { unsteady: true } => notice(ui, "Unstable connection"),
+    Connection::Reconnecting { .. } => notice(ui, "Reconnecting"),
+    Connection::Failed(failure) => draw_failure(ui, failure),
+}
+```
+
+- `Lobby` and `Loading` only happen with `add_lobby`. Without it, a player in a room is `Playing`.
+- `Failure` tells the reason: `NoServer`, `Unreachable`, `Lost`, `RoomFull`, `ServerFull`, `WrongVersion`, `WrongKey`, `Kicked`, `Replaced` or `Closed`. It stays until the next join or `leave_room()`.
+- When the connection drops, the engine tries to return to the same room for `NetConfig::reconnect_for` seconds (30, and 0 turns it off). The world stays on screen, `is_online()` stays true, and messages sent meanwhile are lost.
+- Whoever returns is the same player, in the same match, with the same avatar. Other objects they owned stay with whoever received them.
+- If the room server restarts, the first player to return brings back the world as they saw it, and players can get new ids.
+
 ### Big worlds
 
 Set `NetConfig::sight` to send each player only what is near, for worlds with many players.
@@ -225,14 +249,14 @@ world.insert_resource(NetConfig { sight: Some(20.0), ..NetConfig::DEFAULT });
 
 A room server started with `ROOMS_UDP=1` also carries movement by UDP, for games in `Route::Relay` and for pairs that cannot connect directly. Players see the address of the server, never each other's. It needs a server that accepts UDP from the internet, which a TCP proxy or tunnel does not. Without it, or when the connection fails, movement uses TCP in the same room. `world.uses_udp()` tells which one is in use.
 
-When UDP stops arriving, movement freezes for up to 1.5 seconds and then goes by TCP. `world.is_unsteady()` is true during that time, so that the game can show a "reconnecting" notice. With `Route::Direct` it is true when any linked player goes quiet.
+When UDP stops arriving, movement freezes for up to 1.5 seconds and then goes by TCP. `world.connection()` is `Playing { unsteady: true }` during that time. With `Route::Direct` this happens when any linked player goes quiet.
 
 ### Lobby
 
 The engine keeps the lobby, the game draws it. Call `add_lobby` in the setup of every copy, including the dedicated server.
 
 ```rust
-world.add_lobby(LobbyRules { min_players: 2, start_when_ready: true });
+world.add_lobby(LobbyRules { min_players: 2, ..Default::default() });
 world.on_match_started(spawn_level);
 world.on_match_ended(clear_level);
 
@@ -249,7 +273,8 @@ for player in world.lobby().players {
 - The match starts when every player is ready. Ready counts for one match, so after `end_match` everyone starts as not ready.
 - Someone who joins during a match also gets `on_match_started`.
 - `world.chat_lines()` has the last 100 lines since this player joined. Names have up to 24 characters and lines up to 200.
-- A kicked player gets `world.was_kicked()` and cannot return to that room while it exists. Deleting the player key gets around this.
+- A kicked player gets `Failed(Failure::Kicked)` and cannot return to that room while it exists. Deleting the player key gets around this.
+- With `wait_for_loading: true`, the match first goes through `Loading`. Load the level in `world.on_match_loading(run)` and call `world.set_loaded()` when it is done, on every copy, including the dedicated server. `on_match_started` runs when everyone has loaded, or after `loading_limit` seconds (30). `lobby().players` tells who has `loaded`.
 - `kick`, `give_room` and `room_host` also work without `add_lobby`.
 
 ### Dedicated server

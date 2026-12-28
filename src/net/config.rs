@@ -16,6 +16,7 @@ pub struct NetConfig {
     pub max_prediction: f64,
     pub route: Route,
     pub sight: Option<f32>,
+    pub reconnect_for: f64,
     pub server: Option<&'static str>,
     pub player_key: Option<&'static str>,
 }
@@ -34,6 +35,7 @@ impl NetConfig {
         max_prediction: 0.25,
         route: Route::Relay,
         sight: None,
+        reconnect_for: 30.0,
         server: None,
         player_key: Some("player.key"),
     };
