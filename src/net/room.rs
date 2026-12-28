@@ -37,17 +37,42 @@ enum Audience {
     Only(PlayerId),
 }
 
-#[derive(Default)]
 pub struct Room {
     last_player: PlayerId,
+    last_server: PlayerId,
+    server: Option<PlayerId>,
     players: BTreeSet<PlayerId>,
     items: BTreeMap<NetId, Item>,
     outbox: Vec<Packet>,
+    most_items: usize,
+}
+
+impl Default for Room {
+    fn default() -> Self {
+        Room::with_room_for(usize::MAX)
+    }
 }
 
 impl Room {
+    pub fn with_room_for(most_items: usize) -> Self {
+        Room {
+            last_player: 0,
+            last_server: 0,
+            server: None,
+            players: BTreeSet::new(),
+            items: BTreeMap::new(),
+            outbox: Vec::new(),
+            most_items,
+        }
+    }
+
     pub fn players(&self) -> impl Iterator<Item = PlayerId> + '_ {
-        self.players.iter().copied()
+        let players = self.players.iter().copied();
+        players.filter(|p| Some(*p) != self.server)
+    }
+
+    pub fn server(&self) -> Option<PlayerId> {
+        self.server
     }
 
     pub fn is_empty(&self) -> bool {
@@ -64,26 +89,55 @@ impl Room {
 
     pub fn join(&mut self) -> PlayerId {
         self.last_player += 1;
-        let player = self.last_player;
+        self.enter(self.last_player);
+        self.last_player
+    }
+
+    pub fn join_server(&mut self) -> PlayerId {
+        self.last_server = self.last_server.wrapping_sub(1);
+        self.server = Some(self.last_server);
+        self.enter(self.last_server);
+        self.last_server
+    }
+
+    fn enter(&mut self, player: PlayerId) {
         let first = self.players.is_empty();
         if first {
             self.items.clear();
             self.items.insert(ROOM, Item::new(player, false));
         }
         self.players.insert(player);
-        let news = vec![(Audience::Others, Op::PlayerJoined(player))];
+        let mut ops = self.snapshot(player, first);
+        let mut news = vec![Op::PlayerJoined(player)];
+        if self.server == Some(player) {
+            let handed = self.hand_over(player);
+            ops.extend(handed.iter().cloned());
+            news = vec![Op::Server(player)];
+            news.extend(handed);
+        }
+        let news = news.into_iter().map(|op| (Audience::Others, op)).collect();
         self.publish(player, 0, Channel::Reliable, news);
         let batch = Batch {
             from: 0,
             tick: 0,
-            ops: self.snapshot(player, first),
+            ops,
         };
         self.outbox.push(Packet {
             to: player,
             channel: Channel::Reliable,
             bytes: batch.encode(),
         });
-        player
+    }
+
+    fn hand_over(&mut self, server: PlayerId) -> Vec<Op> {
+        let leader = self.leader();
+        let items = self.items.iter_mut();
+        let led = items.filter(|(_, i)| Some(i.owner) == leader && !i.avatar);
+        led.map(|(&id, item)| {
+            item.owner = server;
+            Op::Own { id, owner: server }
+        })
+        .collect()
     }
 
     pub fn leave(&mut self, player: PlayerId) {
@@ -92,10 +146,15 @@ impl Room {
         }
         let Some(&heir) = self.players.first() else {
             self.items.clear();
+            self.server = None;
             return;
         };
         let leader = self.leader().filter(|l| *l != player).unwrap_or(heir);
-        let mut news = vec![(Audience::Others, Op::PlayerLeft(player))];
+        let gone = match self.server == Some(player) {
+            true => Op::Server(0),
+            false => Op::PlayerLeft(player),
+        };
+        let mut news = vec![(Audience::Others, gone)];
         self.items.retain(|&id, item| {
             if item.owner != player {
                 return true;
@@ -108,6 +167,7 @@ impl Room {
             news.push((Audience::Others, Op::Own { id, owner: leader }));
             true
         });
+        self.server = self.server.filter(|s| *s != player);
         self.publish(player, 0, Channel::Reliable, news);
     }
 
@@ -117,6 +177,16 @@ impl Room {
         channel: Channel,
         bytes: &[u8],
     ) -> Result<(), NetError> {
+        self.receive_except(player, channel, bytes, &[])
+    }
+
+    pub fn receive_except(
+        &mut self,
+        player: PlayerId,
+        channel: Channel,
+        bytes: &[u8],
+        skip: &[PlayerId],
+    ) -> Result<(), NetError> {
         if !self.players.contains(&player) {
             return Ok(());
         }
@@ -125,7 +195,7 @@ impl Room {
         let news = ops
             .filter_map(|op| self.accept(player, batch.tick, channel, op))
             .collect();
-        self.publish(player, batch.tick, channel, news);
+        self.publish_except(player, batch.tick, channel, news, skip);
         Ok(())
     }
 
@@ -133,6 +203,7 @@ impl Room {
         let mut ops = vec![Op::Welcome {
             you: player,
             players: self.players().collect(),
+            server: self.server.unwrap_or(0),
             first,
         }];
         ops.extend(self.items.iter().map(|(&id, item)| Op::Spawn {
@@ -159,7 +230,8 @@ impl Room {
     ) -> Option<(Audience, Op)> {
         match op {
             Op::Spawn { id, avatar, .. } => {
-                if id.player != player || self.items.contains_key(&id) {
+                let full = self.items.len() >= self.most_items;
+                if full || id.player != player || self.items.contains_key(&id) {
                     return None;
                 }
                 self.items.insert(id, Item::new(player, avatar));
@@ -174,6 +246,9 @@ impl Room {
                 Some((Audience::Others, op))
             }
             Op::Own { id, .. } => {
+                if id == ROOM {
+                    return None;
+                }
                 self.items.get_mut(&id)?.owner = player;
                 Some((Audience::Everyone, Op::Own { id, owner: player }))
             }
@@ -198,7 +273,7 @@ impl Room {
                 };
                 Some((audience, op))
             }
-            Op::Welcome { .. } | Op::PlayerJoined(_) | Op::PlayerLeft(_) => None,
+            Op::Welcome { .. } | Op::PlayerJoined(_) | Op::PlayerLeft(_) | Op::Server(_) => None,
         }
     }
 
@@ -233,7 +308,31 @@ impl Room {
     }
 
     fn publish(&mut self, from: PlayerId, tick: u32, channel: Channel, news: Vec<(Audience, Op)>) {
-        for &to in &self.players {
+        self.publish_except(from, tick, channel, news, &[]);
+    }
+
+    fn publish_except(
+        &mut self,
+        from: PlayerId,
+        tick: u32,
+        channel: Channel,
+        news: Vec<(Audience, Op)>,
+        skip: &[PlayerId],
+    ) {
+        if news.is_empty() {
+            return;
+        }
+        if news.iter().all(|(to, _)| matches!(to, Audience::Others)) {
+            let ops = news.into_iter().map(|(_, op)| op).collect();
+            let bytes = Batch { from, tick, ops }.encode();
+            let others = |to: &&PlayerId| **to != from && !skip.contains(to);
+            for &to in self.players.iter().filter(others) {
+                let bytes = bytes.clone();
+                self.outbox.push(Packet { to, channel, bytes });
+            }
+            return;
+        }
+        for &to in self.players.iter().filter(|to| !skip.contains(to)) {
             let ops: Vec<Op> = news
                 .iter()
                 .filter(|(audience, _)| match audience {

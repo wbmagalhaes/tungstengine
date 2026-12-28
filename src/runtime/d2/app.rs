@@ -127,7 +127,8 @@ impl App {
         {
             pads.poll(input);
         }
-        tick(&mut self.world, &mut self.ui, Some(self.frame_ui), w, h, dt);
+        let ui = Some((&mut self.ui, self.frame_ui));
+        tick(&mut self.world, ui, w, h, dt);
         let ticked = Instant::now();
 
         if self
@@ -243,7 +244,8 @@ pub fn install_core(world: &mut World) {
     crate::perf::install(world);
 }
 
-pub fn tick(world: &mut World, ui: &mut UI, frame_ui: Option<FrameUi>, w: f32, h: f32, dt: f32) {
+pub fn tick(world: &mut World, ui: Option<(&mut UI, FrameUi)>, w: f32, h: f32, dt: f32) {
+    let draws_ui = ui.is_some();
     if let Ok(input) = world.resource_mut::<Input>() {
         input.tick(dt);
     }
@@ -270,14 +272,14 @@ pub fn tick(world: &mut World, ui: &mut UI, frame_ui: Option<FrameUi>, w: f32, h
     #[cfg(feature = "perf-overlay")]
     crate::perf::sample(world, dt);
 
-    if let Some(frame_ui) = frame_ui {
+    if let Some((ui, frame_ui)) = ui {
         crate::runtime::ui_pass(world, ui, frame_ui, (w, h, dt));
     }
 
     if let Ok(input) = world.resource_mut::<Input>() {
         input.end_frame();
     }
-    if frame_ui.is_some() {
+    if draws_ui {
         propagate_transforms(world);
         update_view(world, Vec2::new(w, h));
     }

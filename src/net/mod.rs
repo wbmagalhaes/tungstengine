@@ -1,10 +1,25 @@
+mod account;
 mod bits;
+#[cfg(feature = "online")]
+mod code;
 mod config;
+#[cfg(feature = "online")]
+mod direct;
 mod foresight;
+mod frame;
 mod kind;
-#[cfg(not(target_arch = "wasm32"))]
 mod lan;
+#[cfg(feature = "online")]
+mod online;
+#[cfg(all(feature = "persist", not(target_arch = "wasm32")))]
+mod persist;
+#[cfg(all(test, feature = "persist", not(target_arch = "wasm32")))]
+mod persist_tests;
+#[cfg(feature = "online")]
+mod repeat;
 mod room;
+#[cfg(not(target_arch = "wasm32"))]
+mod serve;
 mod session;
 #[cfg(not(target_arch = "wasm32"))]
 mod socket;
@@ -15,24 +30,33 @@ mod sync_tests;
 mod tests;
 mod transport;
 mod value;
+#[cfg(target_arch = "wasm32")]
+mod web_socket;
 mod wire;
 mod world;
 
 pub mod prelude {
-    pub use super::{Multiplayer, NetConfig, PlayerId, Shared};
+    pub use super::{Multiplayer, NetConfig, PlayerId, Route, Shared};
 }
 
 pub type PlayerId = u16;
 
+pub use account::Account;
 pub use bits::{BitReader, BitWriter, EntityIds, NetError, NetId};
-pub use config::NetConfig;
+pub use config::{NetConfig, Route};
 pub use ecs_macros::Multiplayer;
 pub use foresight::{Foresight, Predict};
+#[cfg(feature = "online")]
+pub use online::OnlineTransport;
+#[cfg(all(feature = "online", target_arch = "wasm32"))]
+pub use online::room_in_link;
 pub use room::{Packet, Room};
 pub use session::Shared;
 #[cfg(not(target_arch = "wasm32"))]
-pub use socket::{RoomServer, SocketTransport};
+pub use socket::{RoomLimits, RoomServer, SocketTransport};
 pub use sync::{Multiplayer, Slots};
-pub use transport::{Conditions, LocalNet, LocalTransport, Transport};
+pub use transport::{Arrival, Conditions, LocalNet, LocalTransport, Transport};
 pub use value::NetValue;
+#[cfg(target_arch = "wasm32")]
+pub use web_socket::SocketTransport;
 pub use wire::Channel;

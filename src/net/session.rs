@@ -1,15 +1,19 @@
 use std::collections::BTreeMap;
 
-use super::kind::{Clocks, Incoming, Kind, Scope};
+use super::account::{Account, Restore, greet, restore_pending};
+use super::kind::{Clocks, Encoded, Incoming, Kind, Scope};
 use super::room::newer;
 use super::transport::Line;
-use super::wire::{Batch, Op, ROOM, Slot, numbered};
-use super::{Channel, Conditions, EntityIds, NetConfig, NetError, NetId, PlayerId, Transport};
+use super::wire::{Batch, Op, ROOM, Slot};
+use super::{
+    Arrival, Channel, Conditions, EntityIds, NetConfig, NetError, NetId, PlayerId, Transport,
+};
 use crate::ecs::{Component, Entity, Puppet, RenderOffset, Resource, World};
 use crate::rng::Rng;
 
 const UNRELIABLE_BYTES: usize = 1000;
 const OP_BYTES: usize = 12;
+const STOP_SENDS: u8 = 3;
 const HEARD_EVERY: f64 = 0.25;
 
 #[derive(Component, Clone, Copy, Debug)]
@@ -26,8 +30,8 @@ impl Shared {
 
 #[derive(Default)]
 struct Sent {
-    slots: Vec<Vec<u8>>,
-    moving: bool,
+    slots: Encoded,
+    unsettled: u8,
     smooth: (PlayerId, u32),
 }
 
@@ -38,7 +42,21 @@ struct Known {
     announced: bool,
     taking: u32,
     resend: bool,
-    parts: BTreeMap<u16, Sent>,
+    parts: Vec<Option<Sent>>,
+}
+
+impl Known {
+    fn sent(&mut self, kind: u16) -> &mut Option<Sent> {
+        let kind = kind as usize;
+        if self.parts.len() <= kind {
+            self.parts.resize_with(kind + 1, || None);
+        }
+        &mut self.parts[kind]
+    }
+
+    fn forget(&mut self, kind: u16) -> bool {
+        self.sent(kind).take().is_some()
+    }
 }
 
 pub(super) type Local = Box<dyn FnOnce(&mut World)>;
@@ -61,6 +79,7 @@ pub(super) struct Net {
     pub me: PlayerId,
     pub leader: PlayerId,
     pub players: Vec<PlayerId>,
+    pub server_id: PlayerId,
     pub ids: EntityIds,
     pub config: NetConfig,
     pub clocks: Clocks,
@@ -68,17 +87,30 @@ pub(super) struct Net {
     pub outgoing: Vec<Op>,
     pub takes: Vec<Op>,
     pub simulated: Option<Simulated>,
+    #[cfg(feature = "online")]
+    pub code: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     pub server: Option<super::RoomServer>,
+    pub greeted: PlayerId,
+    pub restored: bool,
+    pub pending: Vec<Restore>,
+    pub accounts: BTreeMap<PlayerId, Account>,
+    #[cfg(all(feature = "persist", not(target_arch = "wasm32")))]
+    pub restoring: BTreeMap<PlayerId, Vec<u16>>,
     entities: BTreeMap<NetId, Known>,
     arrivals: Vec<(u16, Entity)>,
     next_index: u32,
     since_send: f64,
     since_heard: f64,
     tick: u32,
+    scratch: Encoded,
 }
 
 impl Net {
+    pub fn lost(&self) -> bool {
+        self.transport.as_ref().is_some_and(|t| !t.is_open())
+    }
+
     pub fn online(&self) -> bool {
         self.me != 0
     }
@@ -91,6 +123,18 @@ impl Net {
         self.leader == self.me && (self.online() || self.transport.is_none())
     }
 
+    pub fn shared(&self) -> impl Iterator<Item = (NetId, Entity, PlayerId, bool)> + '_ {
+        let entities = self.entities.iter().filter(|(id, _)| **id != ROOM);
+        entities.map(|(&id, known)| (id, known.entity, known.owner, known.avatar))
+    }
+
+    pub fn resend(&mut self, e: Entity) {
+        let id = self.ids.net(e);
+        if let Some(known) = id.and_then(|id| self.entities.get_mut(&id)) {
+            known.resend = true;
+        }
+    }
+
     fn know(&mut self, id: NetId, entity: Entity, owner: PlayerId, avatar: bool) {
         let known = Known {
             entity,
@@ -99,7 +143,7 @@ impl Net {
             announced: owner != self.me || id == ROOM,
             taking: 0,
             resend: false,
-            parts: BTreeMap::new(),
+            parts: Vec::new(),
         };
         self.entities.insert(id, known);
         if id != ROOM {
@@ -212,8 +256,16 @@ impl Net {
             Op::Welcome {
                 you,
                 players,
+                server,
                 first,
-            } => self.welcome(world, you, players, first),
+            } => {
+                self.server_id = server;
+                if server == you {
+                    log::info!("serving the room, {} players", players.len());
+                }
+                self.welcome(world, you, players, first);
+            }
+            Op::Server(server) => self.server_id = server,
             Op::PlayerJoined(player) => self.players.push(player),
             Op::PlayerLeft(player) => self.players.retain(|p| *p != player),
             Op::Spawn { id, owner, avatar } => {
@@ -253,13 +305,14 @@ impl Net {
                 let Some(known) = self.entities.get_mut(&id).filter(|k| k.taking == 0) else {
                     return Ok(());
                 };
-                known.parts.remove(&kind);
+                known.forget(kind);
                 if known.entity == Entity::NONE || world.is_alive(known.entity) {
                     let kind = self.kinds.get(kind as usize);
                     (kind.ok_or(NetError::InvalidData)?.remove)(world, known.entity);
                 }
             }
-            Op::Heard { by, offset, .. } => self.clocks.heard(by, offset),
+            Op::Heard { by, of, offset } if of == self.me => self.clocks.heard(by, offset),
+            Op::Heard { .. } => {}
             Op::Message { .. } => {}
         }
         Ok(())
@@ -282,14 +335,14 @@ impl Net {
             return Ok(());
         };
         let e = known.entity;
-        let has = known.parts.contains_key(&index);
+        let has = known.sent(index).is_some();
         let ignored = known.taking > 0 && has
             || channel == Channel::Unreliable && (!has || known.owner != sender.0)
             || id != ROOM && !world.is_alive(e);
         if ignored {
             return Ok(());
         }
-        let part = known.parts.entry(index).or_default();
+        let part = known.sent(index).get_or_insert_default();
         if has && !newer(sender, part.smooth) {
             slots.retain(|s| s.index > 0);
         }
@@ -334,33 +387,42 @@ impl Net {
                 if (kind.scope == Scope::Room) != (id == ROOM) {
                     continue;
                 }
-                let current = (kind.encode)(world, known.entity, &self.ids);
+                let current = &mut self.scratch;
+                current.clear();
+                let present = (kind.encode)(world, known.entity, &self.ids, current).is_some();
                 let kind = index as u16;
-                let Some(current) = current else {
-                    if known.parts.remove(&kind).is_some() {
+                if !present {
+                    if known.forget(kind) {
                         steady.push(Op::Remove { id, kind });
                     }
                     continue;
                 };
-                let full = known.resend || !known.parts.contains_key(&kind);
-                let sent = known.parts.entry(kind).or_default();
-                let mut slots = numbered(current.clone());
-                if full {
-                    sent.moving = false;
+                let resend = known.resend;
+                let sent = known.sent(kind);
+                let full = resend || sent.is_none();
+                let sent = sent.get_or_insert_default();
+                let slots: Vec<Slot> = if full {
+                    sent.unsettled = 0;
+                    (0..current.len()).map(|i| current.slot(i)).collect()
                 } else {
-                    let moved = sent.slots[0] != current[0];
-                    if moved {
-                        let slots = vec![slots[0].clone()];
+                    let stopped = sent.unsettled == 1;
+                    let moved = sent.slots.get(0) != current.get(0);
+                    sent.unsettled = match moved {
+                        true => STOP_SENDS,
+                        false => sent.unsettled.saturating_sub(1),
+                    };
+                    if sent.unsettled > 0 {
+                        let slots = vec![current.slot(0)];
                         moving.push(Op::Set { id, kind, slots });
                     }
-                    let stopped = sent.moving && !moved;
-                    sent.moving = moved;
-                    slots.retain(|s| match s.index {
-                        0 => stopped,
-                        index => sent.slots[index] != current[index],
-                    });
-                }
-                sent.slots = current;
+                    let changed = |i: &usize| match i {
+                        0 => stopped && !moved,
+                        i => sent.slots.get(*i) != current.get(*i),
+                    };
+                    let changed = (0..current.len()).filter(changed);
+                    changed.map(|i| current.slot(i)).collect()
+                };
+                std::mem::swap(&mut sent.slots, current);
                 if !slots.is_empty() {
                     steady.push(Op::Set { id, kind, slots });
                 }
@@ -390,12 +452,18 @@ impl Net {
         if !self.online() {
             return;
         }
+        if let Some(transport) = &mut self.transport {
+            let others = self.players.iter().filter(|p| **p != self.me).count();
+            transport.meet(self.me, others, self.server_id != 0);
+        }
         let (steady, mut moving) = self.collect(world);
         self.since_heard += steps * step;
         if self.since_heard >= HEARD_EVERY {
             self.since_heard = 0.0;
-            let players = self.players.iter().filter(|p| **p != self.me);
-            moving.extend(players.map(|&of| Op::Heard {
+            let server = Some(self.server_id).filter(|s| *s != 0);
+            let all = self.players.iter().copied().chain(server);
+            let others = all.filter(|p| *p != self.me);
+            moving.extend(others.map(|of| Op::Heard {
                 by: self.me,
                 of,
                 offset: self.clocks.offset(of),
@@ -454,7 +522,7 @@ pub(super) fn scoped<R>(world: &mut World, f: impl FnOnce(&mut World, &mut Net) 
     result
 }
 
-fn next_packet(net: &mut Net) -> Option<(Channel, Vec<u8>)> {
+fn next_packet(net: &mut Net) -> Option<Arrival> {
     let transport = net.transport.as_mut()?;
     let Some(s) = &mut net.simulated else {
         return transport.receive();
@@ -463,10 +531,16 @@ fn next_packet(net: &mut Net) -> Option<(Channel, Vec<u8>)> {
     while let Some(flight) = s.up.pop(now) {
         transport.send(flight.channel, flight.bytes);
     }
-    while let Some((channel, bytes)) = transport.receive() {
-        s.down.push(now, s.conditions, &mut s.rng, channel, bytes);
+    while let Some(a) = transport.receive() {
+        let at = now - a.age;
+        s.down
+            .push(at, s.conditions, &mut s.rng, a.channel, a.bytes);
     }
-    s.down.pop(now).map(|f| (f.channel, f.bytes))
+    s.down.pop(now).map(|f| Arrival {
+        channel: f.channel,
+        bytes: f.bytes,
+        age: now - f.due,
+    })
 }
 
 fn run_arrivals(world: &mut World) -> crate::ecs::SysResult {
@@ -484,6 +558,8 @@ fn run_arrivals(world: &mut World) -> crate::ecs::SysResult {
 }
 
 pub(super) fn receive(world: &mut World) -> crate::ecs::SysResult {
+    #[cfg(all(feature = "persist", not(target_arch = "wasm32")))]
+    super::persist::load_once(world);
     let dt = world.dt() as f64;
     let max_prediction = world.net_config().max_prediction;
     let net = world.resource_mut::<Net>()?;
@@ -492,7 +568,12 @@ pub(super) fn receive(world: &mut World) -> crate::ecs::SysResult {
     for deliver in std::mem::take(&mut net.local) {
         deliver(world);
     }
-    while let Some((channel, bytes)) = next_packet(world.resource_mut::<Net>()?) {
+    while let Some(Arrival {
+        channel,
+        bytes,
+        age,
+    }) = next_packet(world.resource_mut::<Net>()?)
+    {
         let batch = match Batch::decode(&bytes) {
             Ok(batch) => batch,
             Err(e) => {
@@ -504,7 +585,7 @@ pub(super) fn receive(world: &mut World) -> crate::ecs::SysResult {
         if batch.tick > 0 {
             let net = world.resource_mut::<Net>()?;
             let time = net.config.time(batch.tick);
-            net.clocks.observe(batch.from, channel, time);
+            net.clocks.observe(batch.from, channel, time, age);
         }
         let mut joined = false;
         for op in batch.ops {
@@ -517,6 +598,11 @@ pub(super) fn receive(world: &mut World) -> crate::ecs::SysResult {
                 }
                 continue;
             }
+            if let Op::PlayerLeft(player) = op {
+                #[cfg(all(feature = "persist", not(target_arch = "wasm32")))]
+                super::persist::save_player(world, player);
+                world.resource_mut::<Net>()?.accounts.remove(&player);
+            }
             if let Err(e) = scoped(world, |world, net| net.apply(world, channel, sender, op)) {
                 log::warn!("ignored a network change: {e}");
             }
@@ -528,8 +614,12 @@ pub(super) fn receive(world: &mut World) -> crate::ecs::SysResult {
             }
         }
     }
+    #[cfg(all(feature = "persist", not(target_arch = "wasm32")))]
+    if world.resource::<Net>()?.lost() {
+        world.save_world();
+    }
     scoped(world, |world, net| {
-        if net.transport.as_ref().is_some_and(|t| !t.is_open()) {
+        if net.lost() {
             log::warn!("lost the connection to the room");
             net.close(world);
         }
@@ -537,6 +627,10 @@ pub(super) fn receive(world: &mut World) -> crate::ecs::SysResult {
             (kind.advance)(world, &net.clocks);
         }
     });
+    greet(world);
+    restore_pending(world);
+    #[cfg(all(feature = "persist", not(target_arch = "wasm32")))]
+    super::persist::save_sometimes(world, dt);
     Ok(())
 }
 

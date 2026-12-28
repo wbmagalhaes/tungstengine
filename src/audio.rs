@@ -1,4 +1,5 @@
 pub use ecs_macros::Sound;
+use std::any::Any;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -215,7 +216,7 @@ pub fn sync_volume(world: &mut World) {
 }
 
 struct Output {
-    _stream: OutputStream,
+    _stream: Box<dyn Any>,
     handle: OutputStreamHandle,
 }
 
@@ -245,7 +246,7 @@ impl Audio {
             output: OutputStream::try_default()
                 .ok()
                 .map(|(stream, handle)| Output {
-                    _stream: stream,
+                    _stream: Box::new(stream),
                     handle,
                 }),
             levels: Levels::default(),

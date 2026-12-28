@@ -1,12 +1,11 @@
+use std::any::TypeId;
 use std::hash::Hasher;
 
 use super::kind::{Kind, bytes};
 use super::session::{Net, Shared, receive, scoped, send};
-use super::wire::{Op, To};
+use super::wire::{Op, PROTOCOL, To};
 use super::{BitReader, Conditions, Multiplayer, NetConfig, NetValue, PlayerId, Transport};
 use crate::ecs::{Component, Entity, FastHasher, Resource, Stage, World};
-
-const PROTOCOL: u64 = 1;
 
 type Handler<M> = fn(&mut World, M, PlayerId);
 
@@ -37,6 +36,7 @@ impl World {
             let mut net = Net::default();
             net.kinds.push(Kind::parent());
             self.insert_resource(net);
+            super::account::install(self);
             self.add_system_to(Stage::PreUpdate, receive);
             self.add_system_to(Stage::Late, send);
         }
@@ -52,6 +52,14 @@ impl World {
 
     pub fn sync<T: Component + Multiplayer>(&mut self, on_arrive: fn(&mut World, Entity)) {
         self.register(Kind::component::<T>(on_arrive));
+    }
+
+    pub fn save_component<T: Component + Multiplayer>(&mut self) {
+        let kinds = &mut self.net().kinds;
+        match kinds.iter_mut().find(|k| k.type_id == TypeId::of::<T>()) {
+            Some(kind) => kind.always_saved = true,
+            None => log::error!("call sync before save_component for `{}`", T::SHAPE),
+        }
     }
 
     pub fn sync_resource<T: Resource + Multiplayer>(&mut self) {
@@ -94,7 +102,6 @@ impl World {
 
     pub fn net_version(&mut self) -> u64 {
         let mut hasher = FastHasher::default();
-        hasher.write_u64(PROTOCOL);
         let config = self.net_config();
         hasher.write_u64(config.sends_per_second.to_bits());
         hasher.write_u64(config.clock_precision.to_bits());
@@ -109,6 +116,19 @@ impl World {
             hasher.write_u64(shape.len() as u64);
         }
         hasher.finish()
+    }
+
+    pub(super) fn version_tag(&mut self) -> String {
+        format!("{PROTOCOL:x}-{:016x}", self.net_version())
+    }
+
+    pub fn is_server(&self) -> bool {
+        self.resource::<Net>()
+            .is_ok_and(|net| net.online() && net.me == net.server_id)
+    }
+
+    pub fn has_server(&self) -> bool {
+        self.resource::<Net>().is_ok_and(|net| net.server_id != 0)
     }
 
     pub fn simulate_network(&mut self, conditions: Conditions) {

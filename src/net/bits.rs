@@ -66,11 +66,12 @@ pub struct BitWriter<'a> {
 
 impl<'a> BitWriter<'a> {
     pub fn new(ids: &'a EntityIds) -> Self {
-        BitWriter {
-            ids,
-            bytes: Vec::new(),
-            bits: 0,
-        }
+        BitWriter::after(Vec::new(), ids)
+    }
+
+    pub fn after(bytes: Vec<u8>, ids: &'a EntityIds) -> Self {
+        let bits = bytes.len() * 8;
+        BitWriter { ids, bytes, bits }
     }
 
     pub fn ids(&self) -> &'a EntityIds {
@@ -86,21 +87,35 @@ impl<'a> BitWriter<'a> {
     }
 
     pub fn bits(&mut self, value: u64, count: u32) {
-        let mut left = count;
-        let mut value = value;
-        while left > 0 {
-            let used = (self.bits % 8) as u32;
-            if used == 0 {
-                self.bytes.push(0);
-            }
-            let take = left.min(8 - used);
-            let part = (value & ((1 << take) - 1)) as u8;
-            if let Some(last) = self.bytes.last_mut() {
-                *last |= part << used;
-            }
-            value >>= take;
-            left -= take;
-            self.bits += take as usize;
+        debug_assert!(count <= u64::BITS);
+        if count == 0 {
+            return;
+        }
+        let used = self.bits % 8;
+        let kept = value & (u64::MAX >> (u64::BITS - count));
+        let mut wide = (kept as u128) << used;
+        if used > 0 {
+            wide |= self.bytes.pop().unwrap_or(0) as u128;
+        }
+        let len = (used + count as usize).div_ceil(8);
+        let end = self.bytes.len() + len;
+        self.bytes.extend_from_slice(&wide.to_le_bytes());
+        self.bytes.truncate(end);
+        self.bits += count as usize;
+    }
+
+    pub fn bytes(&mut self, bytes: &[u8]) {
+        if self.bits.is_multiple_of(8) {
+            self.bytes.extend_from_slice(bytes);
+            self.bits += bytes.len() * 8;
+            return;
+        }
+        let (words, rest) = bytes.as_chunks();
+        for word in words {
+            self.bits(u64::from_le_bytes(*word), u64::BITS);
+        }
+        for &byte in rest {
+            self.bits(byte as u64, u8::BITS);
         }
     }
 
@@ -148,17 +163,38 @@ impl<'a> BitReader<'a> {
         if self.remaining_bits() < count as usize {
             return Err(NetError::UnexpectedEnd);
         }
-        let mut value = 0;
-        let mut done = 0;
-        while done < count {
-            let used = (self.at % 8) as u32;
-            let take = (count - done).min(8 - used);
-            let part = (self.bytes[self.at / 8] >> used) as u64 & ((1 << take) - 1);
-            value |= part << done;
-            done += take;
-            self.at += take as usize;
+        if count == 0 {
+            return Ok(0);
         }
-        Ok(value)
+        let (first, used) = (self.at / 8, self.at % 8);
+        let len = (used + count as usize).div_ceil(8);
+        let mut wide = [0; 16];
+        match self.bytes.get(first..first + 16) {
+            Some(near) => wide.copy_from_slice(near),
+            None => wide[..len].copy_from_slice(&self.bytes[first..first + len]),
+        }
+        self.at += count as usize;
+        let value = (u128::from_le_bytes(wide) >> used) as u64;
+        Ok(value & (u64::MAX >> (u64::BITS - count)))
+    }
+
+    pub fn bytes(&mut self, len: usize) -> Result<Vec<u8>, NetError> {
+        if self.remaining_bits() / 8 < len {
+            return Err(NetError::UnexpectedEnd);
+        }
+        if self.at.is_multiple_of(8) {
+            let start = self.at / 8;
+            self.at += len * 8;
+            return Ok(self.bytes[start..start + len].to_vec());
+        }
+        let mut bytes = Vec::with_capacity(len);
+        for _ in 0..len / 8 {
+            bytes.extend_from_slice(&self.bits(u64::BITS)?.to_le_bytes());
+        }
+        for _ in 0..len % 8 {
+            bytes.push(self.bits(u8::BITS)? as u8);
+        }
+        Ok(bytes)
     }
 
     pub fn bit(&mut self) -> Result<bool, NetError> {

@@ -1,5 +1,7 @@
 use super::{BitReader, BitWriter, EntityIds, Multiplayer, NetError, NetId, NetValue, PlayerId};
 
+pub(super) const PROTOCOL: u64 = 1;
+
 pub(super) const ROOM: NetId = NetId {
     player: 0,
     index: 0,
@@ -18,10 +20,24 @@ pub(super) enum To {
     Player(PlayerId),
 }
 
-#[derive(Multiplayer, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Slot {
     pub index: usize,
     pub data: Vec<u8>,
+}
+
+impl NetValue for Slot {
+    fn write(&self, w: &mut BitWriter) {
+        self.index.write(w);
+        self.data.len().write(w);
+        w.bytes(&self.data);
+    }
+
+    fn read(r: &mut BitReader) -> Result<Self, NetError> {
+        let (index, len) = (usize::read(r)?, usize::read(r)?);
+        let data = r.bytes(len)?;
+        Ok(Slot { index, data })
+    }
 }
 
 #[derive(Multiplayer, Clone, Debug, PartialEq)]
@@ -29,10 +45,12 @@ pub(super) enum Op {
     Welcome {
         you: PlayerId,
         players: Vec<PlayerId>,
+        server: PlayerId,
         first: bool,
     },
     PlayerJoined(PlayerId),
     PlayerLeft(PlayerId),
+    Server(PlayerId),
     Spawn {
         id: NetId,
         owner: PlayerId,

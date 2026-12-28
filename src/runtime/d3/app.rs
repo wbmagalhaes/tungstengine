@@ -441,7 +441,7 @@ pub fn install_core(world: &mut World) {
     crate::perf::install(world);
 }
 
-pub fn tick(world: &mut World, ui: &mut UI, frame_ui: FrameUi, w: f32, h: f32, dt: f32) {
+pub fn tick(world: &mut World, ui: Option<(&mut UI, FrameUi)>, w: f32, h: f32, dt: f32) {
     if let Ok(input) = world.resource_mut::<Input>() {
         input.tick(dt);
     }
@@ -460,7 +460,9 @@ pub fn tick(world: &mut World, ui: &mut UI, frame_ui: FrameUi, w: f32, h: f32, d
     world.run();
     #[cfg(feature = "perf-overlay")]
     crate::perf::sample(world, dt);
-    crate::runtime::ui_pass(world, ui, frame_ui, (w, h, dt));
+    if let Some((ui, frame_ui)) = ui {
+        crate::runtime::ui_pass(world, ui, frame_ui, (w, h, dt));
+    }
     if let Ok(input) = world.resource_mut::<Input>() {
         input.end_frame();
     }
@@ -856,7 +858,8 @@ impl ApplicationHandler for App {
                 }
                 let (w, h) = self.gfx.as_ref().map(Gfx::size).unwrap_or((0.0, 0.0));
                 let started = Instant::now();
-                tick(&mut self.world, &mut self.ui, self.frame_ui, w, h, dt);
+                let ui = Some((&mut self.ui, self.frame_ui));
+                tick(&mut self.world, ui, w, h, dt);
                 let ticked = Instant::now();
 
                 let exit = self

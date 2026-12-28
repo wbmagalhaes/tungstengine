@@ -1,12 +1,17 @@
+#[cfg(not(target_arch = "wasm32"))]
 use std::io;
 
+use super::SocketTransport;
+#[cfg(not(target_arch = "wasm32"))]
 use super::session::{Net, scoped};
-use super::socket::{RoomServer, SocketTransport};
+#[cfg(not(target_arch = "wasm32"))]
+use super::socket::RoomServer;
 use crate::ecs::World;
 
-const LAN_ROOM: &str = "lan";
+pub(super) const LAN_ROOM: &str = "lan";
 
 impl World {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn host_lan(&mut self, port: u16) -> io::Result<()> {
         let server = RoomServer::start(("0.0.0.0", port))?;
         let port = server.address().port();
@@ -15,9 +20,12 @@ impl World {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn lan_port(&self) -> Option<u16> {
-        let net = self.resource::<Net>().ok()?;
-        net.server.as_ref().map(|server| server.address().port())
+        let net = self.resource::<Net>().ok();
+        let server = net.and_then(|net| net.server.as_ref());
+        let server = server.or_else(|| self.hosted())?;
+        Some(server.address().port())
     }
 
     pub fn join_lan(&mut self, host: &str, port: u16) {
@@ -25,7 +33,7 @@ impl World {
     }
 
     pub fn join_url(&mut self, room: &str) {
-        let version = self.net_version();
-        self.join(SocketTransport::connect(&format!("{room}/{version:016x}")));
+        let version = self.version_tag();
+        self.join(SocketTransport::connect(&format!("{room}/{version}")));
     }
 }

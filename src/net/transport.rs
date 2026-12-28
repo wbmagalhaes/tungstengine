@@ -8,9 +8,21 @@ use crate::rng::Rng;
 pub trait Transport {
     fn send(&mut self, channel: Channel, bytes: Vec<u8>);
 
-    fn receive(&mut self) -> Option<(Channel, Vec<u8>)>;
+    fn receive(&mut self) -> Option<Arrival>;
 
     fn is_open(&self) -> bool;
+
+    fn meet(&mut self, _me: PlayerId, _others: usize, _server: bool) {}
+
+    fn direct_players(&self) -> Vec<PlayerId> {
+        Vec::new()
+    }
+}
+
+pub struct Arrival {
+    pub channel: Channel,
+    pub bytes: Vec<u8>,
+    pub age: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -21,7 +33,7 @@ pub struct Conditions {
 }
 
 pub(super) struct Flight {
-    due: f64,
+    pub due: f64,
     pub channel: Channel,
     pub bytes: Vec<u8>,
 }
@@ -126,8 +138,16 @@ impl LocalNet {
     }
 
     pub fn connect(&self) -> LocalTransport {
+        self.enter(Room::join)
+    }
+
+    pub fn connect_server(&self) -> LocalTransport {
+        self.enter(Room::join_server)
+    }
+
+    fn enter(&self, join: fn(&mut Room) -> PlayerId) -> LocalTransport {
         let mut hub = self.0.borrow_mut();
-        let player = hub.room.join();
+        let player = join(&mut hub.room);
         hub.links.insert(player, Link::default());
         hub.dispatch();
         LocalTransport {
@@ -166,11 +186,15 @@ impl Transport for LocalTransport {
         }
     }
 
-    fn receive(&mut self) -> Option<(Channel, Vec<u8>)> {
+    fn receive(&mut self) -> Option<Arrival> {
         let mut hub = self.net.0.borrow_mut();
         let now = hub.now;
         let flight = hub.links.get_mut(&self.player)?.down.pop(now)?;
-        Some((flight.channel, flight.bytes))
+        Some(Arrival {
+            channel: flight.channel,
+            bytes: flight.bytes,
+            age: now - flight.due,
+        })
     }
 
     fn is_open(&self) -> bool {

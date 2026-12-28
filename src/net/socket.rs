@@ -1,58 +1,96 @@
 use std::collections::BTreeMap;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use tungstenite::client::{ClientRequestBuilder, IntoClientRequest};
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
-use tungstenite::protocol::CloseFrame;
 use tungstenite::protocol::frame::coding::CloseCode;
+use tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tungstenite::{Error, Message, WebSocket};
 
-use super::{Channel, PlayerId, Room, Transport};
+use super::frame::Frame;
+use super::wire::PROTOCOL;
+use super::{Arrival, Channel, PlayerId, Room, Transport};
 
 const IDLE: Duration = Duration::from_millis(1);
 const HANDSHAKE_LIMIT: Duration = Duration::from_secs(5);
 const PING_EVERY: Duration = Duration::from_secs(2);
 const SILENCE_LIMIT: Duration = Duration::from_secs(10);
+const KEY_HEADER: &str = "Authorization";
+const KEY_SCHEME: &str = "Bearer ";
+const EMPTY: Duration = Duration::from_millis(20);
+const BURST_SECONDS: f64 = 4.0;
+const MOST_WAITING: usize = 8 << 20;
+const MOST_GREETING: usize = 64;
+const SERVER_FULL: &str = "the server has no space for another room";
+const ROOM_FULL: &str = "the room is full";
+const WRONG_PROTOCOL: &str = "the room server and the game have different network protocols";
+const WRONG_KEY: &str = "the server key is wrong";
+const REPLACED: &str = "another dedicated server took over the room";
 const WRONG_VERSION: &str = "the room runs another version of the game";
 
+#[derive(Clone, Copy, Debug)]
+pub struct RoomLimits {
+    pub rooms: usize,
+    pub players: usize,
+    pub entities: usize,
+    pub message_bytes: usize,
+    pub bytes_per_second: f64,
+}
+
+impl Default for RoomLimits {
+    fn default() -> Self {
+        RoomLimits {
+            rooms: 64,
+            players: 64,
+            entities: usize::MAX,
+            message_bytes: 16 << 20,
+            bytes_per_second: f64::INFINITY,
+        }
+    }
+}
+
 type Socket = WebSocket<TcpStream>;
-type Frame = (Channel, Vec<u8>);
 
-fn pack((channel, mut bytes): Frame) -> Message {
-    bytes.push((channel == Channel::Unreliable) as u8);
-    Message::binary(bytes)
-}
-
-fn unpack(mut bytes: Vec<u8>) -> Option<Frame> {
-    let channel = match bytes.pop()? {
-        0 => Channel::Reliable,
-        1 => Channel::Unreliable,
-        _ => return None,
-    };
-    Some((channel, bytes))
-}
-
-struct Line {
-    socket: Socket,
+struct Line<S> {
+    socket: WebSocket<S>,
     heard: Instant,
     open: bool,
+    allowance: f64,
 }
 
-impl Line {
-    fn new(socket: Socket) -> io::Result<Self> {
-        let stream = socket.get_ref();
-        stream.set_nodelay(true)?;
-        stream.set_nonblocking(true)?;
-        Ok(Line {
+fn settings(most_bytes: usize) -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_message_size(Some(most_bytes))
+        .max_frame_size(Some(most_bytes))
+        .max_write_buffer_size(MOST_WAITING)
+}
+
+fn hurry(stream: &TcpStream) -> io::Result<()> {
+    stream.set_nodelay(true)?;
+    stream.set_nonblocking(true)
+}
+
+impl<S: Read + Write> Line<S> {
+    fn new(socket: WebSocket<S>) -> Self {
+        Line {
             socket,
             heard: Instant::now(),
             open: true,
-        })
+            allowance: 0.0,
+        }
+    }
+
+    fn within(&mut self, limits: &RoomLimits, seconds: f64) {
+        let earned = limits.bytes_per_second * seconds;
+        let most = limits.bytes_per_second * BURST_SECONDS;
+        self.allowance = (self.allowance - earned).max(0.0);
+        self.open &= self.allowance <= most;
     }
 
     fn settle(&mut self, result: Result<(), Error>) {
@@ -80,7 +118,8 @@ impl Line {
                     self.heard = Instant::now();
                     match message {
                         Message::Binary(bytes) => {
-                            if let Some(frame) = unpack(bytes.to_vec()) {
+                            self.allowance += bytes.len() as f64;
+                            if let Some(frame) = Frame::unpack(bytes.to_vec()) {
                                 return Some(frame);
                             }
                         }
@@ -103,20 +142,27 @@ impl Line {
 
 pub struct SocketTransport {
     outgoing: Sender<Frame>,
-    incoming: Receiver<Frame>,
+    incoming: Receiver<(Frame, Instant)>,
     open: Arc<AtomicBool>,
 }
 
 impl SocketTransport {
     pub fn connect(url: &str) -> Self {
+        SocketTransport::open(url, None)
+    }
+
+    pub fn serve(url: &str, key: &str) -> Self {
+        SocketTransport::open(url, Some(key.to_string()))
+    }
+
+    fn open(url: &str, key: Option<String>) -> Self {
         let (outgoing, to_send) = mpsc::channel();
         let (received, incoming) = mpsc::channel();
         let open = Arc::new(AtomicBool::new(true));
         let (url, alive) = (url.to_string(), open.clone());
         thread::spawn(move || {
-            match dial(&url) {
-                Ok(line) => carry(line, &to_send, &received),
-                Err(e) => log::error!("could not connect to {url}: {e}"),
+            if let Err(e) = dial(&url, key.as_deref(), &to_send, &received) {
+                log::error!("could not connect to {url}: {e}");
             }
             alive.store(false, Ordering::Release);
         });
@@ -126,15 +172,27 @@ impl SocketTransport {
             open,
         }
     }
+
+    pub(super) fn send_except(&mut self, channel: Channel, bytes: Vec<u8>, skip: Vec<PlayerId>) {
+        let mut frame = Frame::new(channel, bytes);
+        frame.skip = skip;
+        self.outgoing.send(frame).ok();
+    }
 }
 
 impl Transport for SocketTransport {
     fn send(&mut self, channel: Channel, bytes: Vec<u8>) {
-        self.outgoing.send((channel, bytes)).ok();
+        self.send_except(channel, bytes, Vec::new());
     }
 
-    fn receive(&mut self) -> Option<Frame> {
-        self.incoming.try_recv().ok()
+    fn receive(&mut self) -> Option<Arrival> {
+        let (Frame { channel, bytes, .. }, at) = self.incoming.try_recv().ok()?;
+        let age = at.elapsed().as_secs_f64();
+        Some(Arrival {
+            channel,
+            bytes,
+            age,
+        })
     }
 
     fn is_open(&self) -> bool {
@@ -142,32 +200,68 @@ impl Transport for SocketTransport {
     }
 }
 
-fn dial(url: &str) -> Result<Line, Box<dyn std::error::Error>> {
-    let host = url
-        .strip_prefix("ws://")
-        .ok_or("only ws:// works for now")?;
-    let host = host.split('/').next().unwrap_or(host);
+fn reach(host: &str) -> io::Result<TcpStream> {
     let mut last = io::Error::from(ErrorKind::NotFound);
     for address in host.to_socket_addrs()? {
         match TcpStream::connect_timeout(&address, HANDSHAKE_LIMIT) {
             Ok(stream) => {
                 stream.set_read_timeout(Some(HANDSHAKE_LIMIT))?;
-                let (socket, _) = tungstenite::client(url, stream).map_err(|e| e.to_string())?;
-                return Ok(Line::new(socket)?);
+                return Ok(stream);
             }
             Err(e) => last = e,
         }
     }
-    Err(last.into())
+    Err(last)
 }
 
-fn carry(mut line: Line, outgoing: &Receiver<Frame>, incoming: &Sender<Frame>) {
+fn dial(
+    url: &str,
+    key: Option<&str>,
+    outgoing: &Receiver<Frame>,
+    incoming: &Sender<(Frame, Instant)>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (scheme, rest) = url.split_once("://").ok_or("the address has no scheme")?;
+    let host = rest.split('/').next().unwrap_or(rest);
+    let config = Some(settings(RoomLimits::default().message_bytes));
+    let mut request = ClientRequestBuilder::new(url.parse()?);
+    if let Some(key) = key {
+        request = request.with_header(KEY_HEADER, format!("{KEY_SCHEME}{key}"));
+    }
+    let request = request.into_client_request()?;
+    match scheme {
+        "ws" => {
+            let stream = reach(host)?;
+            let (socket, _) = tungstenite::client::client_with_config(request, stream, config)
+                .map_err(|e| e.to_string())?;
+            hurry(socket.get_ref())?;
+            carry(Line::new(socket), outgoing, incoming);
+        }
+        #[cfg(feature = "online")]
+        "wss" => {
+            let port = if host.contains(':') { "" } else { ":443" };
+            let stream = reach(&format!("{host}{port}"))?;
+            let handle = stream.try_clone()?;
+            let (socket, _) = tungstenite::client_tls_with_config(request, stream, config, None)
+                .map_err(|e| e.to_string())?;
+            hurry(&handle)?;
+            carry(Line::new(socket), outgoing, incoming);
+        }
+        _ => return Err(format!("{scheme}:// is not supported in this build").into()),
+    }
+    Ok(())
+}
+
+fn carry<S: Read + Write>(
+    mut line: Line<S>,
+    outgoing: &Receiver<Frame>,
+    incoming: &Sender<(Frame, Instant)>,
+) {
     while line.open {
         let mut busy = false;
         loop {
             match outgoing.try_recv() {
                 Ok(frame) => {
-                    line.write(pack(frame));
+                    line.write(Message::binary(frame.pack()));
                     busy = true;
                 }
                 Err(TryRecvError::Empty) => break,
@@ -179,7 +273,7 @@ fn carry(mut line: Line, outgoing: &Receiver<Frame>, incoming: &Sender<Frame>) {
             }
         }
         while let Some(frame) = line.read() {
-            incoming.send(frame).ok();
+            incoming.send((frame, Instant::now())).ok();
             busy = true;
         }
         line.flush();
@@ -193,12 +287,13 @@ struct Guest {
     socket: Socket,
     room: String,
     version: String,
+    key: Option<String>,
 }
 
 struct Table {
     version: String,
     room: Room,
-    lines: BTreeMap<PlayerId, Line>,
+    lines: BTreeMap<PlayerId, Line<TcpStream>>,
 }
 
 pub struct RoomServer {
@@ -209,12 +304,25 @@ pub struct RoomServer {
 
 impl RoomServer {
     pub fn start(address: impl ToSocketAddrs) -> io::Result<Self> {
+        RoomServer::with_limits(address, RoomLimits::default())
+    }
+
+    pub fn with_limits(address: impl ToSocketAddrs, limits: RoomLimits) -> io::Result<Self> {
+        RoomServer::with_key(address, limits, "")
+    }
+
+    pub fn with_key(
+        address: impl ToSocketAddrs,
+        limits: RoomLimits,
+        key: &str,
+    ) -> io::Result<Self> {
+        let key = key.to_string();
         let listener = TcpListener::bind(address)?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
-        let thread = thread::spawn(move || serve(&listener, &stopped));
+        let thread = thread::spawn(move || serve(&listener, &stopped, limits, &key));
         Ok(RoomServer {
             address,
             stop,
@@ -236,52 +344,118 @@ impl Drop for RoomServer {
     }
 }
 
-fn greet(stream: TcpStream) -> Option<Guest> {
+fn greet(stream: TcpStream, most_bytes: usize) -> Option<Guest> {
     stream.set_nonblocking(false).ok()?;
     stream.set_read_timeout(Some(HANDSHAKE_LIMIT)).ok()?;
-    let mut path = String::new();
+    let (mut path, mut key) = (String::new(), None);
     #[allow(clippy::result_large_err)]
     let note_path = |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
         path = request.uri().path().to_string();
+        key = request.headers().get(KEY_HEADER).map(|key| {
+            let key = key.to_str().unwrap_or_default();
+            key.strip_prefix(KEY_SCHEME).unwrap_or_default().to_string()
+        });
         Ok(response)
     };
-    let socket = tungstenite::accept_hdr(stream, note_path).ok()?;
+    let config = Some(settings(most_bytes));
+    let socket = tungstenite::accept_hdr_with_config(stream, note_path, config).ok()?;
     let mut parts = path.split('/').skip(1);
     Some(Guest {
         socket,
         room: parts.next()?.to_string(),
         version: parts.next().unwrap_or_default().to_string(),
+        key,
     })
 }
 
-fn seat(tables: &mut BTreeMap<String, Table>, mut guest: Guest) {
-    let table = tables.entry(guest.room).or_insert_with(|| Table {
+fn dismiss(socket: &mut Socket, reason: &'static str) {
+    let close = CloseFrame {
+        code: CloseCode::Policy,
+        reason: reason.into(),
+    };
+    socket.close(Some(close)).ok();
+    socket.flush().ok();
+}
+
+fn refuse(mut guest: Guest, reason: &'static str) {
+    dismiss(&mut guest.socket, reason);
+}
+
+fn same(a: &str, b: &str) -> bool {
+    let pairs = a.bytes().zip(b.bytes());
+    a.len() == b.len() && pairs.fold(0, |all, (a, b)| all | (a ^ b)) == 0
+}
+
+fn speaks(version: &str) -> bool {
+    let protocol = version.split('-').next().unwrap_or_default();
+    u64::from_str_radix(protocol, 16) == Ok(PROTOCOL)
+}
+
+fn seat(tables: &mut BTreeMap<String, Table>, limits: &RoomLimits, key: &str, guest: Guest) {
+    if !speaks(&guest.version) {
+        refuse(guest, WRONG_PROTOCOL);
+        return;
+    }
+    let serves = guest.key.is_some();
+    if guest
+        .key
+        .as_ref()
+        .is_some_and(|k| key.is_empty() || !same(k, key))
+    {
+        log::warn!("refused a dedicated server with a wrong key");
+        refuse(guest, WRONG_KEY);
+        return;
+    }
+    if !tables.contains_key(&guest.room) && tables.len() >= limits.rooms {
+        refuse(guest, SERVER_FULL);
+        return;
+    }
+    let table = tables.entry(guest.room.clone()).or_insert_with(|| Table {
         version: guest.version.clone(),
-        room: Room::default(),
+        room: Room::with_room_for(limits.entities),
         lines: BTreeMap::new(),
     });
     if table.version != guest.version {
-        let close = CloseFrame {
-            code: CloseCode::Policy,
-            reason: WRONG_VERSION.into(),
-        };
-        guest.socket.close(Some(close)).ok();
-        guest.socket.flush().ok();
+        refuse(guest, WRONG_VERSION);
         return;
     }
-    if let Ok(line) = Line::new(guest.socket) {
-        let player = table.room.join();
+    if !serves && table.room.players().count() >= limits.players {
+        refuse(guest, ROOM_FULL);
+        return;
+    }
+    if hurry(guest.socket.get_ref()).is_ok() {
+        let line = Line::new(guest.socket);
+        let replaced = table.room.server().filter(|_| serves);
+        let player = match serves {
+            true => table.room.join_server(),
+            false => table.room.join(),
+        };
         table.lines.insert(player, line);
+        if let Some(old) = replaced {
+            table.room.leave(old);
+            if let Some(mut line) = table.lines.remove(&old) {
+                dismiss(&mut line.socket, REPLACED);
+            }
+        }
     }
 }
 
 impl Table {
-    fn turn(&mut self, ping: bool) -> bool {
+    fn turn(&mut self, limits: &RoomLimits, seconds: f64, ping: bool) -> bool {
         let mut busy = false;
         for (&player, line) in &mut self.lines {
-            while let Some((channel, bytes)) = line.read() {
+            if self.room.server() != Some(player) {
+                line.within(limits, seconds);
+            }
+            while let Some(frame) = line.read() {
                 busy = true;
-                if let Err(e) = self.room.receive(player, channel, &bytes) {
+                let Frame {
+                    channel,
+                    bytes,
+                    skip,
+                } = frame;
+                let room = &mut self.room;
+                if let Err(e) = room.receive_except(player, channel, &bytes, &skip) {
                     log::warn!("player {player}: {e}");
                 }
             }
@@ -299,7 +473,8 @@ impl Table {
         for packet in self.room.take_outbox() {
             busy = true;
             if let Some(line) = self.lines.get_mut(&packet.to) {
-                line.write(pack((packet.channel, packet.bytes)));
+                let frame = Frame::new(packet.channel, packet.bytes);
+                line.write(Message::binary(frame.pack()));
             }
         }
         for line in self.lines.values_mut() {
@@ -309,32 +484,43 @@ impl Table {
     }
 }
 
-fn serve(listener: &TcpListener, stop: &AtomicBool) {
+fn serve(listener: &TcpListener, stop: &AtomicBool, limits: RoomLimits, key: &str) {
+    let greeting = Arc::new(AtomicUsize::new(0));
+    let mut turned = Instant::now();
     let (greeted, guests) = mpsc::channel();
     let mut tables: BTreeMap<String, Table> = BTreeMap::new();
     let mut pinged = Instant::now();
     while !stop.load(Ordering::Acquire) {
         while let Ok((stream, _)) = listener.accept() {
-            let greeted = greeted.clone();
+            if greeting.load(Ordering::Acquire) >= MOST_GREETING {
+                continue;
+            }
+            let (greeted, greeting) = (greeted.clone(), greeting.clone());
+            greeting.fetch_add(1, Ordering::AcqRel);
             thread::spawn(move || {
-                if let Some(guest) = greet(stream) {
+                if let Some(guest) = greet(stream, limits.message_bytes) {
                     greeted.send(guest).ok();
                 }
+                greeting.fetch_sub(1, Ordering::AcqRel);
             });
         }
         while let Ok(guest) = guests.try_recv() {
-            seat(&mut tables, guest);
+            seat(&mut tables, &limits, key, guest);
         }
         let ping = pinged.elapsed() >= PING_EVERY;
         if ping {
             pinged = Instant::now();
         }
         let mut busy = false;
+        let seconds = turned.elapsed().as_secs_f64();
+        turned = Instant::now();
         for table in tables.values_mut() {
-            busy |= table.turn(ping);
+            busy |= table.turn(&limits, seconds, ping);
         }
         tables.retain(|_, table| !table.lines.is_empty());
-        if !busy {
+        if tables.is_empty() {
+            thread::sleep(EMPTY);
+        } else if !busy {
             thread::sleep(IDLE);
         }
     }

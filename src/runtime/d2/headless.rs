@@ -44,8 +44,7 @@ impl Headless {
     pub fn frame(&mut self) {
         tick(
             &mut self.world,
-            &mut self.ui,
-            self.draw_ui.then_some(self.frame_ui),
+            self.draw_ui.then_some((&mut self.ui, self.frame_ui)),
             self.width,
             self.height,
             self.dt,

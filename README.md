@@ -35,6 +35,8 @@ A 2D and 3D game engine in Rust, built on wgpu and winit.
 | `scene` | Scenes, prefabs and tilemap spawning |
 | `dialog` | Yarn Spinner dialog |
 | `multiplayer` | Shared components between players |
+| `online` | `multiplayer` plus rooms over the internet |
+| `persist` | `multiplayer` plus a dedicated server that saves to SQLite |
 
 ## Usage
 
@@ -161,6 +163,7 @@ world.send(Hit { target, damage: 3 });
 | `#[net(predict)]` | Like `smooth`, but shown where it should be now |
 | no attribute | Sent when it changes, always delivered |
 | `#[net(skip)]` | Stays local |
+| `#[net(save)]` | Also saved by the dedicated server, works together with `smooth` and `predict` |
 
 | `NetConfig` | Default | Effect |
 |---|---|---|
@@ -180,6 +183,71 @@ world.send(Hit { target, damage: 3 });
 - A 2D entity with a `Collider2D`, even a sensor, is not predicted through walls.
 - `world.simulate_network` adds latency, jitter and loss.
 - `host_lan` accepts connections from the whole local network and is native only.
+
+### Online rooms
+
+The `online` feature adds rooms over the internet. Players join with a six-character code.
+
+```rust
+let code = world.open_room();
+world.join_room("K7QF2M");
+```
+
+| `NetConfig` | Default | Effect |
+|---|---|---|
+| `route` | `Route::Relay` | `Route::Direct` sends movement by UDP between players |
+| `server` | None | Address of the room server, like `Some("wss://rooms.example.com")` |
+
+- With `Route::Relay`, everything goes through the room server over TCP and no player sees another's IP address.
+- With `Route::Direct`, movement has less delay, but everyone in the room can see each other's IP address, even when the direct connection fails. A pair that cannot connect directly uses the room server, and the engine tries again up to three times.
+- Everything except movement always goes through the room server.
+- In the browser, `net::room_in_link()` reads the code from a link like `https://example.com/game?room=K7QF2M`.
+- `world.room_code()` returns the current code. `world.direct_players()` lists who is connected directly.
+- `room-server` is one program for all games. It listens on the addresses in `ROOMS_PLAY` and `ROOMS_DIRECT`. A proxy with TLS sends `/play/` to the first and `/direct/` to the second, without the prefix.
+- `make deploy-rooms HOST=<ssh host>` builds it, copies it to `~/room-server/bin` and restarts the `room-server` user service, which must already exist there.
+
+### Dedicated server
+
+`run_server` runs the game without window, graphics, sound or UI, at 60 ticks per second, until the process is asked to stop. It is always the leader, is not listed in `world.players()` and takes no player's place.
+
+```rust
+fn main() -> std::io::Result<()> {
+    tungstengine::runtime::d2::run_server(setup_server)
+}
+```
+
+- `world.host_server(7777)` hosts the room in the same process.
+- `world.serve_room("K7QF2M", &key)` serves a room of the room server in `NetConfig::server`. The key is the room server's `ROOMS_KEY`. Without it, no one can serve.
+- If the server stops, a player leads. When it returns, it gets back the world as the players left it.
+- `world.is_server()` and `world.has_server()` tell who is serving.
+- Give the server its own binary. The compiler then leaves graphics and sound libraries out of it.
+
+### Saved worlds
+
+With the `persist` feature, the dedicated server keeps what is marked with `#[net(save)]` in a SQLite file. Without a dedicated server, nothing is saved.
+
+```rust
+#[derive(Component, Multiplayer, Default)]
+struct Backpack {
+    #[net(save)]
+    coins: u32,
+    #[net(save)]
+    items: Vec<String>,
+    open: bool,
+}
+
+world.persist("world.db")?;
+```
+
+- On an avatar, the marked fields belong to the player and come back when that player joins again. `world.on_restored(run)` tells the player's game that they arrived.
+- On a synced resource, the marked fields belong to the world.
+- Any other shared entity with a marked field is saved whole. A saved world replaces the ones that `setup` creates.
+- `#[net(save)]` on the type marks every field. `world.save_component::<Transform>()` does the same for a type of the engine.
+- It saves every 30 seconds, when a player leaves and when the server stops. `world.save_world()` saves now.
+- Players have no login. The game creates a secret key and keeps it in `NetConfig::player_key`, a file or `localStorage`. Without that key the progress cannot be recovered. `world.account(player)` is the player's fixed identity.
+- Two copies of the game that share the key file are the same player, and only the last one to join is saved.
+- Every dedicated server a player joins receives that key.
+- A renamed field, or one with another type, starts from its default. When an entity no longer fits, the server first copies the old file to `world.db.<time>.bak`.
 
 ## Physics
 

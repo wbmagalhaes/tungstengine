@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 
 use glam::Vec3;
 
-use super::foresight::SEEN;
+use super::foresight::{SEEN, pull, rates};
 use super::wire::Slot;
 use super::{
     BitReader, BitWriter, Channel, EntityIds, Foresight, Multiplayer, NetError, NetValue, PlayerId,
@@ -13,12 +13,14 @@ use crate::ecs::{
     Component, Entity, FastMap, Parent, RenderOffset, Resource, Transform, World, set_parent,
     unparent,
 };
-use crate::physics::d2::{Body2D, Collider2D, slide2d};
+use crate::physics::d2::Body2D;
 #[cfg(feature = "3d")]
 use crate::physics::d3::Body3D;
+use crate::physics::slide2d::{Slide, slide2d};
 
 const MICROS: f64 = 1e6;
-const PREDICTION_TAIL: f64 = 0.5;
+const MOTION_TRUST: f64 = 0.25;
+const PREDICTION_TAIL: f64 = 1.2;
 const OFFSET_DRIFT: f64 = 0.002;
 const LATE_DECAY: f64 = 0.01;
 const MAX_LATE: f64 = 0.25;
@@ -26,7 +28,46 @@ const MAX_DRIFT: f64 = 0.3;
 const MAX_WARP: f64 = 0.1;
 const WARP_RATE: f64 = 4.0;
 
-pub(super) type Blobs = Vec<Vec<u8>>;
+#[derive(Default)]
+pub(super) struct Encoded {
+    bytes: Vec<u8>,
+    ends: Vec<usize>,
+}
+
+impl Encoded {
+    pub fn clear(&mut self) {
+        self.bytes.clear();
+        self.ends.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    pub fn get(&self, index: usize) -> &[u8] {
+        let start = index.checked_sub(1).map_or(0, |before| self.ends[before]);
+        &self.bytes[start..self.ends[index]]
+    }
+
+    pub fn slot(&self, index: usize) -> Slot {
+        let data = self.get(index).to_vec();
+        Slot { index, data }
+    }
+
+    fn push(&mut self, ids: &EntityIds, write: impl FnOnce(&mut BitWriter)) {
+        let mut w = BitWriter::after(std::mem::take(&mut self.bytes), ids);
+        write(&mut w);
+        self.bytes = w.finish();
+        self.ends.push(self.bytes.len());
+    }
+
+    fn fill<T: Multiplayer>(&mut self, value: &T, ids: &EntityIds) {
+        self.push(ids, |w| value.smooth().write(w));
+        for field in 0..T::FIELDS {
+            self.push(ids, |w| value.write_field(field, w));
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Scope {
@@ -42,17 +83,26 @@ pub(super) struct Incoming<'a> {
     pub settled: bool,
 }
 
+#[cfg_attr(
+    any(not(feature = "persist"), target_arch = "wasm32"),
+    allow(dead_code)
+)]
 #[derive(Clone, Copy)]
 pub(super) struct Kind {
     pub type_id: TypeId,
     pub shape: &'static str,
     pub scope: Scope,
-    pub encode: fn(&World, Entity, &EntityIds) -> Option<Blobs>,
+    pub encode: fn(&World, Entity, &EntityIds, &mut Encoded) -> Option<()>,
     pub apply: fn(&mut World, Entity, &EntityIds, &Incoming) -> Result<bool, NetError>,
     pub remove: fn(&mut World, Entity),
     pub advance: fn(&mut World, &Clocks),
     pub settle: fn(&mut World, Entity),
     pub arrive: fn(&mut World, Entity),
+    pub restore: fn(&mut World, Entity, &[Slot]) -> bool,
+    pub blank: fn(usize, &mut BitWriter) -> bool,
+    pub slots: &'static [&'static str],
+    pub saved: &'static [usize],
+    pub always_saved: bool,
 }
 
 struct Playback {
@@ -61,6 +111,7 @@ struct Playback {
     at: f64,
     measured: bool,
     transit: f64,
+    pull: f64,
 }
 
 #[derive(Default)]
@@ -73,8 +124,8 @@ pub(super) struct Clocks {
 }
 
 impl Clocks {
-    pub fn observe(&mut self, player: PlayerId, channel: Channel, time: f64) {
-        let seen = self.now - time;
+    pub fn observe(&mut self, player: PlayerId, channel: Channel, time: f64, age: f64) {
+        let seen = self.now - age - time;
         let measured = channel == Channel::Unreliable;
         let play = self.players.entry(player).or_insert(Playback {
             offset: seen,
@@ -82,6 +133,7 @@ impl Clocks {
             at: time - self.buffer,
             measured,
             transit: 0.0,
+            pull: 0.0,
         });
         if play.measured && !measured {
             return;
@@ -103,6 +155,7 @@ impl Clocks {
         self.now += dt;
         self.dt = dt;
         for play in self.players.values_mut() {
+            play.pull = pull(dt, play.transit);
             let wanted = self.now - play.offset - play.late - self.buffer;
             let behind = wanted - play.at - dt;
             play.at = if behind.abs() > MAX_DRIFT {
@@ -128,6 +181,15 @@ impl Clocks {
         }
     }
 
+    #[cfg(test)]
+    pub fn late(&self, player: PlayerId) -> f64 {
+        self.players[&player].late
+    }
+
+    fn pull(&self, player: PlayerId) -> f64 {
+        self.players.get(&player).map_or(1.0, |play| play.pull)
+    }
+
     fn present(&self, player: PlayerId) -> f64 {
         let play = self.players.get(&player);
         play.map_or(self.now, |play| self.now - play.offset + play.transit)
@@ -141,9 +203,11 @@ impl Clocks {
 struct Track<T: Multiplayer> {
     samples: VecDeque<(f64, T::Smooth)>,
     seen: [(f64, T::Smooth); SEEN],
+    rates: [f64; SEEN - 1],
     fresh: bool,
     from: PlayerId,
     settled: bool,
+    began: f64,
 }
 
 impl<T: Multiplayer> Component for Track<T> {}
@@ -153,12 +217,17 @@ impl<T: Multiplayer> Track<T> {
         self.seen[SEEN - 1]
     }
 
+    fn moving(&self) -> f64 {
+        self.latest().0 - self.began
+    }
+
     fn push(&mut self, time: f64, smooth: T::Smooth) {
         self.samples.push_back((time, smooth));
         if time > self.latest().0 {
             self.seen.rotate_left(1);
         }
         self.seen[SEEN - 1] = (time, smooth);
+        self.rates = rates(&self.seen);
         self.fresh = true;
     }
 }
@@ -169,12 +238,13 @@ impl Kind {
             type_id: TypeId::of::<T>(),
             shape: T::SHAPE,
             scope: Scope::Entity,
-            encode: |world, e, ids| {
-                let value: &dyn Any = world.get::<T>(e)?;
-                match value.downcast_ref::<Transform>() {
-                    Some(t) => Some(encode(&drawn(world, e, t), ids)),
-                    None => Some(encode(world.get::<T>(e)?, ids)),
+            encode: |world, e, ids, out| {
+                let value = world.get::<T>(e)?;
+                match (value as &dyn Any).downcast_ref::<Transform>() {
+                    Some(t) => out.fill(&drawn(world, e, t), ids),
+                    None => out.fill(value, ids),
                 }
+                Some(())
             },
             apply: apply_component::<T>,
             remove: |world, e| {
@@ -184,6 +254,14 @@ impl Kind {
             advance: advance::<T>,
             settle: settle::<T>,
             arrive,
+            restore: |world, e, slots| {
+                let value = world.get_mut::<T>(e);
+                value.map(|value| restore(value, slots)).is_some()
+            },
+            blank: T::blank,
+            slots: T::SLOTS,
+            saved: T::SAVED,
+            always_saved: false,
         }
     }
 
@@ -192,7 +270,10 @@ impl Kind {
             type_id: TypeId::of::<T>(),
             shape: T::SHAPE,
             scope: Scope::Room,
-            encode: |world, _, ids| Some(encode(world.resource::<T>().ok()?, ids)),
+            encode: |world, _, ids, out| {
+                out.fill(world.resource::<T>().ok()?, ids);
+                Some(())
+            },
             apply: |world, _, ids, set| {
                 let Ok(value) = world.resource_mut::<T>() else {
                     world.insert_resource(build::<T>(set.slots, ids)?);
@@ -209,6 +290,14 @@ impl Kind {
             advance: |_, _| {},
             settle: |_, _| {},
             arrive: |_, _| {},
+            restore: |world, _, slots| {
+                let value = world.resource_mut::<T>().ok();
+                value.map(|value| restore(value, slots)).is_some()
+            },
+            blank: T::blank,
+            slots: T::SLOTS,
+            saved: T::SAVED,
+            always_saved: false,
         }
     }
 
@@ -217,10 +306,12 @@ impl Kind {
             type_id: TypeId::of::<Parent>(),
             shape: "Parent",
             scope: Scope::Entity,
-            encode: |world, e, ids| {
+            encode: |world, e, ids, out| {
                 let parent = world.get::<Parent>(e)?.0;
                 ids.net(parent)?;
-                Some(vec![Vec::new(), bytes(&parent, ids)])
+                out.push(ids, |_| {});
+                out.push(ids, |w| parent.write(w));
+                Some(())
             },
             apply: |world, e, ids, set| {
                 for slot in set.slots.iter().filter(|s| s.index == 1) {
@@ -236,6 +327,25 @@ impl Kind {
             advance: |_, _| {},
             settle: |_, _| {},
             arrive: |_, _| {},
+            restore: |_, _, _| false,
+            blank: |_, _| false,
+            slots: &["", "entity"],
+            saved: &[],
+            always_saved: false,
+        }
+    }
+}
+
+fn restore<T: Multiplayer>(value: &mut T, slots: &[Slot]) {
+    let ids = EntityIds::default();
+    for slot in slots {
+        let mut r = BitReader::new(&slot.data, &ids);
+        let read = match slot.index {
+            0 => T::Smooth::read(&mut r).map(|smooth| value.blend(&smooth, &smooth, 1.0)),
+            index => value.read_field(index - 1, &mut r),
+        };
+        if let Err(e) = read {
+            log::error!("could not restore a part of `{}`: {e}", T::SHAPE);
         }
     }
 }
@@ -244,17 +354,6 @@ pub(super) fn bytes(value: &impl NetValue, ids: &EntityIds) -> Vec<u8> {
     let mut w = BitWriter::new(ids);
     value.write(&mut w);
     w.finish()
-}
-
-fn encode<T: Multiplayer>(value: &T, ids: &EntityIds) -> Blobs {
-    let mut slots = Vec::with_capacity(T::FIELDS + 1);
-    slots.push(bytes(&value.smooth(), ids));
-    slots.extend((0..T::FIELDS).map(|field| {
-        let mut w = BitWriter::new(ids);
-        value.write_field(field, &mut w);
-        w.finish()
-    }));
-    slots
 }
 
 fn drawn(world: &World, e: Entity, t: &Transform) -> Transform {
@@ -313,16 +412,22 @@ fn apply_component<T: Component + Multiplayer>(
         .get::<Track<T>>(e)
         .is_none_or(|track| track.from != set.from)
     {
+        let seen = std::array::from_fn(|i| (set.time - set.step * (SEEN - i) as f64, shown));
         let track = Track::<T> {
             samples: VecDeque::from([(set.time - set.step, shown)]),
-            seen: std::array::from_fn(|i| (set.time - set.step * (SEEN - i) as f64, shown)),
+            rates: rates(&seen),
+            seen,
             fresh: true,
             from: set.from,
             settled: false,
+            began: set.time - set.step,
         };
         world.insert(e, track);
     }
     if let Some(track) = world.get_mut::<Track<T>>(e) {
+        if track.settled {
+            track.began = set.time - set.step;
+        }
         if let Some(&(time, held)) = track.samples.back()
             && track.settled
             && set.time - time > set.step * 1.5
@@ -355,6 +460,7 @@ fn advance<T: Component + Multiplayer>(world: &mut World, clocks: &Clocks) {
                 value.blend(last, last, 1.0);
                 if track.settled && (!predicting || ahead > PREDICTION_TAIL) {
                     finished.push(e);
+                    continue;
                 }
             }
             _ => finished.push(e),
@@ -362,13 +468,20 @@ fn advance<T: Component + Multiplayer>(world: &mut World, clocks: &Clocks) {
         if predicting {
             let foresight = Foresight {
                 seen: track.seen,
-                ahead: ahead.clamp(0.0, clocks.max_prediction),
+                ahead: ahead.clamp(
+                    0.0,
+                    clocks.max_prediction.min(track.moving() * MOTION_TRUST),
+                ),
+                rates: track.rates,
                 dt: clocks.dt,
+                pull: clocks.pull(track.from),
                 fresh: std::mem::take(&mut track.fresh),
                 still: track.settled,
             };
             value.predict(&shown, &foresight);
-            guessed.push((e, track.latest().1));
+            if !track.settled {
+                guessed.push((e, track.latest().1));
+            }
         }
     }
     for e in finished {
@@ -380,16 +493,20 @@ fn advance<T: Component + Multiplayer>(world: &mut World, clocks: &Clocks) {
 }
 
 fn keep_out_of_walls<T: Multiplayer>(world: &mut World, guessed: &[(Entity, T::Smooth)]) {
-    for (e, seen) in guessed {
-        let seen = (seen as &dyn Any).downcast_ref::<<Transform as Multiplayer>::Smooth>();
-        let collider = world.get::<Collider2D>(*e).copied();
-        let shown = world.get::<Transform>(*e).map(|t| t.position);
-        let (Some((from, _)), Some(collider), Some(to)) = (seen, collider, shown) else {
-            continue;
-        };
-        let at = slide2d(world, *e, collider.shape, from.truncate(), to.truncate());
-        if let Some(t) = world.get_mut::<Transform>(*e) {
-            t.position = at.extend(to.z);
+    let slides = guessed.iter().filter_map(|(entity, seen)| {
+        let seen = (seen as &dyn Any).downcast_ref::<<Transform as Multiplayer>::Smooth>()?;
+        let to = world.get::<Transform>(*entity)?.position;
+        Some(Slide {
+            entity: *entity,
+            from: seen.0.truncate(),
+            to: to.truncate(),
+        })
+    });
+    let mut slides: Vec<Slide> = slides.collect();
+    slide2d(world, &mut slides);
+    for slide in slides {
+        if let Some(t) = world.get_mut::<Transform>(slide.entity) {
+            t.position = slide.to.extend(t.position.z);
         }
     }
 }

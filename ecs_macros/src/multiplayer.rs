@@ -21,10 +21,14 @@ pub fn derive(input: &DeriveInput) -> Result<TokenStream> {
     }
 }
 
-fn mode(attrs: &[Attribute]) -> Result<Mode> {
-    let mut mode = Mode::Steady;
+fn mode(attrs: &[Attribute]) -> Result<(Mode, bool)> {
+    let (mut mode, mut save) = (Mode::Steady, false);
     for attr in attrs.iter().filter(|a| a.path().is_ident("net")) {
         attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("save") {
+                save = true;
+                return Ok(());
+            }
             let next = if meta.path.is_ident("smooth") {
                 Mode::Smooth
             } else if meta.path.is_ident("predict") {
@@ -32,7 +36,9 @@ fn mode(attrs: &[Attribute]) -> Result<Mode> {
             } else if meta.path.is_ident("skip") {
                 Mode::Skip
             } else {
-                return Err(meta.error("unknown option; expected `smooth`, `predict` or `skip`"));
+                return Err(
+                    meta.error("unknown option; expected `smooth`, `predict`, `skip` or `save`")
+                );
             };
             if mode != Mode::Steady {
                 return Err(meta.error("a field takes only one of `smooth`, `predict` and `skip`"));
@@ -40,8 +46,31 @@ fn mode(attrs: &[Attribute]) -> Result<Mode> {
             mode = next;
             Ok(())
         })?;
+        if save && mode == Mode::Skip {
+            return Err(Error::new_spanned(
+                attr,
+                "a skipped field never reaches the server, so it cannot be saved",
+            ));
+        }
     }
-    Ok(mode)
+    Ok((mode, save))
+}
+
+fn saves_all(input: &DeriveInput) -> Result<bool> {
+    let (mode, save) = mode(&input.attrs)?;
+    if mode != Mode::Steady {
+        return Err(Error::new_spanned(
+            &input.ident,
+            "only #[net(save)] works on a whole type",
+        ));
+    }
+    Ok(save)
+}
+
+fn label(index: usize, field: &Field) -> String {
+    let (member, ty) = (member(index, field), &field.ty);
+    let text = quote! { #member: #ty }.to_string();
+    text.split_whitespace().collect()
 }
 
 fn member(index: usize, field: &Field) -> TokenStream {
@@ -78,6 +107,10 @@ fn nested(depth: usize) -> TokenStream {
 fn derive_struct(input: &DeriveInput, fields: &Fields) -> Result<TokenStream> {
     let name = &input.ident;
     let shape = shape(input);
+    let saves_all = saves_all(input)?;
+    let (mut labels, mut smooth_labels) = (Vec::new(), Vec::new());
+    let (mut saved, mut blanks) = (Vec::new(), Vec::new());
+    let mut smooth_saved = false;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
     let mut writes = Vec::new();
     let mut reads = Vec::new();
@@ -87,7 +120,8 @@ fn derive_struct(input: &DeriveInput, fields: &Fields) -> Result<TokenStream> {
     let mut predictions = Vec::new();
     for (index, field) in fields.iter().enumerate() {
         let member = member(index, field);
-        let mode = mode(&field.attrs)?;
+        let (mode, save) = mode(&field.attrs)?;
+        let save = save || saves_all;
         if mode == Mode::Skip {
             let local = quote! { #member: ::std::default::Default::default() };
             reads.push(local.clone());
@@ -106,15 +140,41 @@ fn derive_struct(input: &DeriveInput, fields: &Fields) -> Result<TokenStream> {
                 }
                 builds.push(quote! { #member: smooth #rest.0 });
                 smooth.push((member, &field.ty));
+                smooth_labels.push(label(index, field));
+                smooth_saved |= save;
             }
             _ => {
                 let at = steady.len();
                 builds.push(quote! { #member: fields.field(#at)? });
                 steady.push(member);
+                labels.push(label(index, field));
+                if save {
+                    let (slot, ty) = (at + 1, &field.ty);
+                    saved.push(slot);
+                    blanks.push(quote! {
+                        #slot => ::tungstengine::net::NetValue::write(
+                            &<#ty as ::std::default::Default>::default(),
+                            w,
+                        ),
+                    });
+                }
             }
         }
     }
 
+    if smooth_saved {
+        saved.insert(0, 0);
+        let types = smooth.iter().map(|(_, ty)| ty);
+        blanks.push(quote! {
+            0 => {
+                #(::tungstengine::net::NetValue::write(
+                    &<#types as ::std::default::Default>::default(),
+                    w,
+                );)*
+            }
+        });
+    }
+    labels.insert(0, smooth_labels.join(","));
     let count = steady.len();
     let predicts = !predictions.is_empty();
     let at = 0..count;
@@ -168,6 +228,19 @@ fn derive_struct(input: &DeriveInput, fields: &Fields) -> Result<TokenStream> {
 
             const PREDICTS: bool = #predicts;
 
+            const SLOTS: &'static [&'static str] = &[#(#labels),*];
+
+            const SAVED: &'static [usize] = &[#(#saved),*];
+
+            fn blank(slot: usize, w: &mut ::tungstengine::net::BitWriter) -> bool {
+                match slot {
+                    #(#blanks)*
+                    _ => return false,
+                }
+                #[allow(unreachable_code)]
+                true
+            }
+
             fn build(
                 smooth: &Self::Smooth,
                 fields: &::tungstengine::net::Slots,
@@ -220,6 +293,9 @@ fn derive_enum(input: &DeriveInput, data: &DataEnum) -> Result<TokenStream> {
     let name = &input.ident;
     let shape = shape(input);
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+    let saved = saves_all(input)?.then_some(1usize);
+    let saved = saved.iter();
+    let value: String = shape.split_whitespace().collect();
     if data.variants.is_empty() {
         return Err(Error::new_spanned(
             name,
@@ -234,7 +310,7 @@ fn derive_enum(input: &DeriveInput, data: &DataEnum) -> Result<TokenStream> {
         let mut members = Vec::new();
         let mut names = Vec::new();
         for (index, field) in variant.fields.iter().enumerate() {
-            if mode(&field.attrs)? != Mode::Steady {
+            if mode(&field.attrs)? != (Mode::Steady, false) {
                 return Err(Error::new_spanned(
                     field,
                     "#[net(...)] only works on struct fields",
@@ -278,6 +354,10 @@ fn derive_enum(input: &DeriveInput, data: &DataEnum) -> Result<TokenStream> {
             const FIELDS: usize = 1;
 
             const SHAPE: &'static str = #shape;
+
+            const SLOTS: &'static [&'static str] = &["", #value];
+
+            const SAVED: &'static [usize] = &[#(#saved),*];
 
             fn build(
                 _: &Self::Smooth,

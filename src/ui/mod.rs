@@ -4,7 +4,7 @@ mod effects;
 mod fan;
 mod feedback;
 mod focus;
-mod font;
+pub(crate) mod font;
 mod immediate;
 mod input;
 mod layout;

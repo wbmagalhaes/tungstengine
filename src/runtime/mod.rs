@@ -3,6 +3,12 @@ pub mod d2;
 #[cfg(feature = "3d")]
 pub mod d3;
 pub mod pacing;
+#[cfg(all(
+    feature = "multiplayer",
+    any(feature = "2d", feature = "3d"),
+    not(target_arch = "wasm32")
+))]
+mod server;
 
 use crate::ecs::World;
 use crate::input::Input;

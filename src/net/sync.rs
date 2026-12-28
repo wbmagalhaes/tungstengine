@@ -9,6 +9,14 @@ pub trait Multiplayer: NetValue + 'static {
 
     const PREDICTS: bool = false;
 
+    const SLOTS: &'static [&'static str] = &[];
+
+    const SAVED: &'static [usize] = &[];
+
+    fn blank(_slot: usize, _w: &mut BitWriter) -> bool {
+        false
+    }
+
     fn build(smooth: &Self::Smooth, fields: &Slots) -> Result<Self, NetError>;
 
     fn write_field(&self, field: usize, w: &mut BitWriter);

@@ -1,6 +1,9 @@
 use glam::{Vec2, Vec3};
 
-use super::{Conditions, LocalNet, Multiplayer, NetConfig, Shared};
+use super::session::Net;
+use super::{
+    BitReader, BitWriter, Conditions, EntityIds, LocalNet, Multiplayer, NetConfig, Shared,
+};
 use crate::ecs::{Component, Entity, Parent, Puppet, Resource, Time, Transform, World, set_parent};
 use crate::num::BigNumber;
 use crate::physics::d2::{Body2D, Collider2D, Physics2D};
@@ -13,7 +16,7 @@ const ROUGH: Conditions = Conditions {
     loss: 0.25,
 };
 
-const USUAL: Conditions = Conditions {
+pub(super) const USUAL: Conditions = Conditions {
     latency: 0.08,
     jitter: 0.03,
     loss: 0.03,
@@ -63,6 +66,10 @@ fn ship(x: f32) -> Ship {
 
 fn player() -> World {
     let mut w = World::new();
+    w.insert_resource(NetConfig {
+        player_key: None,
+        ..NetConfig::DEFAULT
+    });
     w.insert_resource(Heard::default());
     w.insert_resource(Joined::default());
     w.insert_resource(Bank {
@@ -88,13 +95,13 @@ fn player() -> World {
     w
 }
 
-struct Party {
+pub(super) struct Party {
     net: LocalNet,
-    worlds: Vec<World>,
+    pub(super) worlds: Vec<World>,
 }
 
 impl Party {
-    fn new(conditions: Conditions, seed: u32, count: usize) -> Self {
+    pub(super) fn new(conditions: Conditions, seed: u32, count: usize) -> Self {
         let mut party = Party {
             net: LocalNet::new(conditions, seed),
             worlds: Vec::new(),
@@ -105,14 +112,26 @@ impl Party {
         party
     }
 
-    fn add(&mut self, mut world: World) -> usize {
+    #[cfg(feature = "persist")]
+    pub(super) fn connect(&self) -> impl super::Transport + use<> {
+        self.net.connect()
+    }
+
+    pub(super) fn add(&mut self, mut world: World) -> usize {
         world.join(self.net.connect());
         self.worlds.push(world);
         self.run(2.0);
         self.worlds.len() - 1
     }
 
-    fn frame(&mut self) {
+    pub(super) fn add_server(&mut self, mut world: World) -> usize {
+        world.join(self.net.connect_server());
+        self.worlds.push(world);
+        self.run(2.0);
+        self.worlds.len() - 1
+    }
+
+    pub(super) fn frame(&mut self) {
         self.net.advance(FRAME as f64);
         for world in &mut self.worlds {
             world.resource_mut::<Time>().unwrap().advance(FRAME);
@@ -120,7 +139,7 @@ impl Party {
         }
     }
 
-    fn run(&mut self, secs: f32) {
+    pub(super) fn run(&mut self, secs: f32) {
         for _ in 0..(secs / FRAME).round() as u32 {
             self.frame();
         }
@@ -525,6 +544,85 @@ fn two_players_meet_over_a_real_socket() {
 }
 
 #[test]
+fn a_late_server_leads_and_is_not_a_player() {
+    let mut party = Party::new(USUAL, 6, 2);
+    let e = party.launch(0, ship(3.0));
+    party.run(1.0);
+    let server = party.add_server(player());
+    assert_eq!(leaders(&party), 1);
+    assert!(party.worlds[server].is_leader() && party.worlds[server].is_server());
+    for world in &party.worlds {
+        assert_eq!(world.players(), [1, 2]);
+        assert!(world.has_server());
+    }
+    assert!(!party.worlds[0].is_mine(e));
+    let (held, _) = party.ship(server);
+    party.worlds[server].get_mut::<Ship>(held).unwrap().hp = 4;
+    party.worlds[server].resource_mut::<Bank>().unwrap().gold = BigNumber::from(9.0);
+    party.run(1.0);
+    for i in 0..3 {
+        assert_eq!((party.ship(i).1.hp, gold(&party.worlds[i])), (4, 9.0));
+    }
+}
+
+#[test]
+fn a_restarted_server_gets_its_world_back() {
+    let mut party = Party::new(USUAL, 7, 0);
+    let mut first = player();
+    let e = first.spawn_shared();
+    first.insert(e, ship(1.0));
+    let server = party.add_server(first);
+    party.add(player());
+    party.add(player());
+    party.worlds[server].get_mut::<Ship>(e).unwrap().hp = 2;
+    party.run(1.0);
+    party.worlds.remove(server);
+    party.run(1.0);
+    assert_eq!(leaders(&party), 1);
+    assert!(!party.worlds[0].has_server());
+    let mut again = player();
+    let e = again.spawn_shared();
+    again.insert(e, ship(1.0));
+    let server = party.add_server(again);
+    assert!(party.worlds[server].is_leader());
+    let (e, ship) = party.ship(server);
+    assert_eq!((ship.hp, party.worlds[server].is_mine(e)), (2, true));
+    party.worlds.remove(1);
+    party.run(1.0);
+    party.worlds.remove(0);
+    party.run(1.0);
+    assert!(party.worlds[0].players().is_empty());
+    party.add(player());
+    assert_eq!(party.ship(1).1.hp, 2);
+}
+
+#[test]
+fn only_the_right_key_opens_a_server_seat() {
+    let limits = super::RoomLimits {
+        players: 1,
+        ..Default::default()
+    };
+    let rooms = super::RoomServer::with_key("127.0.0.1:0", limits, "secret").unwrap();
+    let mut worlds = [player(), player(), player()];
+    let version = worlds[0].version_tag();
+    let url = format!("ws://{}/lan/{version}", rooms.address());
+    worlds[0].join_url(&format!("ws://{}/lan", rooms.address()));
+    assert!(until(&mut worlds, |w| w[0].is_online()));
+    worlds[1].join(super::SocketTransport::serve(&url, "guess"));
+    assert!(until(&mut worlds, |w| !w[1].is_joining()));
+    assert!(!worlds[1].is_online() && worlds[0].is_leader());
+    worlds[1].join(super::SocketTransport::serve(&url, "secret"));
+    assert!(until(&mut worlds, |w| w[1].is_server() && !w[0].is_leader()));
+    worlds[2].join(super::SocketTransport::serve(&url, "secret"));
+    assert!(until(&mut worlds, |w| w[2].is_leader() && !w[1].is_online()));
+    assert!(worlds[0].has_server());
+    let other = url.replace("/1-", "/2-");
+    worlds[1].join(super::SocketTransport::connect(&other));
+    assert!(until(&mut worlds, |w| !w[1].is_joining()));
+    assert!(!worlds[1].is_online());
+}
+
+#[test]
 fn a_different_build_is_refused() {
     let mut other = World::new();
     other.sync::<Burning>(|_, _| {});
@@ -546,10 +644,8 @@ struct Quality {
 }
 
 const UNPREDICTED: NetConfig = NetConfig {
-    sends_per_second: 60.0,
-    buffered_sends: 2.0,
-    clock_precision: 0.000_1,
     max_prediction: 0.0,
+    ..NetConfig::DEFAULT
 };
 
 fn watch_a_runner(fps: f32, conditions: Conditions, config: NetConfig) -> Quality {
@@ -678,6 +774,10 @@ impl Watched {
             jitter: 0.0125,
             loss: 0.025,
         };
+        Watched::with(fps, gravity, conditions)
+    }
+
+    fn with(fps: f32, gravity: Vec2, conditions: Conditions) -> Self {
         let net = LocalNet::new(conditions, 4);
         let mut worlds = [player(), player()];
         for world in &mut worlds {
@@ -780,4 +880,176 @@ fn prediction_stops_at_a_wall() {
     let mut farthest = 0.0f32;
     game.run(1.5, |_, seen| farthest = farthest.max(seen.x));
     assert!((5.2..5.35).contains(&farthest), "{farthest}");
+}
+
+#[test]
+fn bytes_survive_at_any_bit_position() {
+    let ids = EntityIds::default();
+    let data: Vec<u8> = (0..41u8).map(|i| i.wrapping_mul(73)).collect();
+    for shift in 0..9 {
+        for len in 0..data.len() {
+            let mut w = BitWriter::new(&ids);
+            w.bits(0x155, shift);
+            w.bytes(&data[..len]);
+            w.bits(u64::MAX, 64);
+            let packed = w.finish();
+            assert_eq!(packed.len(), (shift as usize + len * 8 + 64).div_ceil(8));
+            let mut r = BitReader::new(&packed, &ids);
+            assert_eq!(r.bits(shift), Ok(0x155 & ((1 << shift) - 1)));
+            assert_eq!(r.bytes(len).as_deref(), Ok(&data[..len]));
+            assert_eq!(r.bits(64), Ok(u64::MAX));
+            assert!(r.bytes(1).is_err());
+        }
+    }
+}
+
+#[test]
+fn frames_add_no_jitter_to_arrivals() {
+    let conditions = Conditions {
+        latency: 0.052,
+        ..Default::default()
+    };
+    let net = LocalNet::new(conditions, 1);
+    let mut worlds = [player(), player()];
+    let e = worlds[0].spawn_shared();
+    worlds[0].insert(e, Transform::default());
+    for world in &mut worlds {
+        world.join(net.connect());
+    }
+    for tick in 1..1200 {
+        net.advance(1.0 / 240.0);
+        for (world, every) in worlds.iter_mut().zip([4, 5]) {
+            if tick % every == 0 {
+                let dt = every as f32 / 240.0;
+                world.resource_mut::<Time>().unwrap().advance(dt);
+                world.run();
+            }
+        }
+        if let Some(t) = worlds[0].get_mut::<Transform>(e) {
+            t.position.x += 0.01;
+        }
+    }
+    let late = worlds[1].resource::<Net>().unwrap().clocks.late(1);
+    assert!(late < 0.001, "{late}");
+}
+
+#[test]
+fn a_sudden_turn_never_jolts() {
+    for latency in [0.025, 0.05, 0.1] {
+        let conditions = Conditions {
+            latency,
+            ..Default::default()
+        };
+        let mut game = Watched::with(60.0, Vec2::ZERO, conditions);
+        game.push(Vec2::X * 8.0);
+        game.run(1.0, |_, _| {});
+        let mut last = game.at(1);
+        game.push(Vec2::X * -8.0);
+        let mut fastest = 0.0f32;
+        game.run(1.0, |_, seen| {
+            fastest = fastest.max((seen.x - last.x).abs() * 60.0);
+            last = seen;
+        });
+        assert!(fastest < 28.0, "{latency}: {fastest}");
+        game.run(0.7, |_, _| {});
+        assert!(game.at(0).distance(game.at(1)) < 0.1);
+    }
+}
+
+fn overshoot_of_a_tap(seconds: f32, latency: f64) -> f32 {
+    let conditions = Conditions {
+        latency,
+        ..Default::default()
+    };
+    let mut game = Watched::with(60.0, Vec2::ZERO, conditions);
+    let start = game.at(1).x;
+    game.push(Vec2::X * 8.0);
+    let mut furthest = start;
+    game.run(seconds, |_, seen| furthest = furthest.max(seen.x));
+    game.push(Vec2::ZERO);
+    game.run(1.5, |_, seen| furthest = furthest.max(seen.x));
+    let end = game.at(0).x;
+    (furthest - end) / (end - start)
+}
+
+#[test]
+fn a_quick_tap_does_not_jump_ahead() {
+    for latency in [0.05, 0.1, 0.2] {
+        for seconds in [0.05, 0.1, 0.2] {
+            let over = overshoot_of_a_tap(seconds, latency);
+            let most = if seconds > 0.1 { 0.2 } else { 0.1 };
+            assert!(over < most, "tap {seconds} latency {latency}: {over}");
+        }
+    }
+}
+
+#[test]
+fn a_stop_ends_at_the_exact_place() {
+    let conditions = Conditions {
+        latency: 0.1,
+        ..Default::default()
+    };
+    let mut game = Watched::with(60.0, Vec2::ZERO, conditions);
+    game.push(Vec2::X * 8.0);
+    game.run(1.0, |_, _| {});
+    game.push(Vec2::ZERO);
+    game.run(2.0, |_, _| {});
+    assert_eq!(game.at(0), game.at(1));
+}
+
+#[test]
+#[ignore = "timing, run with --release --nocapture"]
+fn frame_cost() {
+    for (shared, moving, walls) in [
+        (10, true, 0),
+        (10, true, 1000),
+        (100, true, 1000),
+        (1000, true, 0),
+        (1000, false, 0),
+    ] {
+        let net = LocalNet::default();
+        let mut worlds = [player(), player()];
+        for world in &mut worlds {
+            for i in 0..walls {
+                let wall = world.spawn();
+                let at = Vec3::new(i as f32 * 2.0, 50.0, 0.0);
+                world.insert(wall, Transform::from_pos(at));
+                world.insert(wall, Collider2D::rect(Vec2::ONE));
+            }
+            world.join(net.connect());
+        }
+        let mut spent = [std::time::Duration::ZERO; 2];
+        let step = |worlds: &mut [World; 2], spent: &mut [std::time::Duration; 2]| {
+            net.advance(1.0 / 60.0);
+            for (world, spent) in worlds.iter_mut().zip(spent) {
+                world.resource_mut::<Time>().unwrap().advance(1.0 / 60.0);
+                let start = std::time::Instant::now();
+                world.run();
+                *spent += start.elapsed();
+            }
+        };
+        (0..30).for_each(|_| step(&mut worlds, &mut spent));
+        for i in 0..shared {
+            let e = worlds[0].spawn_shared();
+            worlds[0].insert(e, Transform::from_pos(Vec3::Y * i as f32));
+        }
+        (0..30).for_each(|_| step(&mut worlds, &mut spent));
+        let guests: Vec<Entity> = worlds[1].query::<(&Shared,)>().map(|(e, _)| e).collect();
+        for e in guests {
+            worlds[1].insert(e, Collider2D::circle(0.5).sensor());
+        }
+        spent = Default::default();
+        for _ in 0..300 {
+            if moving {
+                for (_, t, _) in worlds[0].query_mut::<(&mut Transform, &Shared)>() {
+                    t.position.x += 0.1;
+                }
+            }
+            step(&mut worlds, &mut spent);
+        }
+        let [owner, viewer] = spent.map(|s| s.as_secs_f64() * 1e6 / 300.0);
+        println!(
+            "{shared} shared, moving {moving}, {walls} walls: owner {owner:.0} us, viewer {viewer:.0} us"
+        );
+    }
 }

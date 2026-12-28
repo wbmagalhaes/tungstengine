@@ -12,3 +12,5 @@ mod triggers3d;
 
 #[cfg(feature = "3d")]
 pub use footprint::*;
+#[cfg(feature = "multiplayer")]
+pub(crate) mod slide2d;

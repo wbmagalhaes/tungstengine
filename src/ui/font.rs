@@ -1,4 +1,5 @@
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use fontdue::FontSettings;
 
@@ -139,6 +140,7 @@ struct FontConfig {
 
 static CONFIG: OnceLock<FontConfig> = OnceLock::new();
 static DATA: OnceLock<FontData> = OnceLock::new();
+static UNSEEN: AtomicBool = AtomicBool::new(false);
 
 pub fn configure_fonts(sans: Option<String>, mono: Option<String>, extra_chars: &str) {
     if DATA.get().is_some() {
@@ -659,7 +661,19 @@ pub fn line_height(font: Font, px: f32) -> f32 {
     face(font).metrics.line * px
 }
 
+#[cfg(all(
+    feature = "multiplayer",
+    any(feature = "2d", feature = "3d"),
+    not(target_arch = "wasm32")
+))]
+pub(crate) fn never_draw() {
+    UNSEEN.store(true, Ordering::Relaxed);
+}
+
 pub fn sprite_uv(i: usize) -> ([f32; 2], [f32; 2]) {
+    if UNSEEN.load(Ordering::Relaxed) {
+        return Default::default();
+    }
     data().sprites.get(i).copied().unwrap_or_else(white_uv)
 }
 

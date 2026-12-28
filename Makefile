@@ -1,15 +1,15 @@
-FEATURES ?= 2d 3d dialog scene multiplayer
+FEATURES ?= 2d 3d dialog scene multiplayer online persist
 
-.PHONY: fmt lint test features wasm check
+.PHONY: fmt lint test features wasm check deploy-rooms
 
 fmt:
 	cargo fmt --all
 
 lint:
-	cargo clippy --workspace --all-targets --features tungstengine/multiplayer -- -D warnings
+	cargo clippy --workspace --all-targets --features tungstengine/online,tungstengine/persist -- -D warnings
 
 test:
-	cargo test --workspace --features tungstengine/multiplayer
+	cargo test --workspace --features tungstengine/online,tungstengine/persist
 
 features:
 	@for f in $(FEATURES); do \
@@ -18,7 +18,10 @@ features:
 	done
 
 wasm:
-	cargo check -p tungstengine --no-default-features --features 2d,multiplayer --target wasm32-unknown-unknown
+	cargo check -p tungstengine --no-default-features --features 2d,online --target wasm32-unknown-unknown
 	cargo check -p tungstengine --no-default-features --features 3d,dialog --target wasm32-unknown-unknown
 
 check: fmt lint test features wasm
+
+deploy-rooms:
+	HOST=$(HOST) room-server/deploy/deploy.sh
