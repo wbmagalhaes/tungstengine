@@ -220,6 +220,10 @@ pub fn gather_scene(world: &World) -> Scene {
         if skin_tag != 0 {
             skin_tags.insert(e, skin_tag);
         }
+        let size = g.matrix();
+        if [size.x_axis, size.y_axis, size.z_axis] == [glam::Vec4::ZERO; 3] {
+            continue;
+        }
         for_each_slot(world, e, g, r, |model, s| {
             let cell = if skinned(s) { cell | skin_tag } else { cell };
             let mesh = far_mesh.unwrap_or(s.mesh);

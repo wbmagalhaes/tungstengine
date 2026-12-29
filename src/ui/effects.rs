@@ -2,6 +2,7 @@ use crate::color::Color;
 use crate::ui::{Rect, Sprite, UI};
 
 const MAX_SCANLINES: usize = 512;
+const SOFT_BANDS: usize = 40;
 
 pub fn vignette(ui: &mut UI, color: Color, strength: f32, band: f32, z: f32) {
     let (w, h) = (ui.width, ui.height);
@@ -14,6 +15,23 @@ pub fn vignette(ui: &mut UI, color: Color, strength: f32, band: f32, z: f32) {
         ui.fill(Rect::new(w - d - band, 0.0, band, h).with_z(z), c);
         ui.fill(Rect::new(0.0, d, w, band).with_z(z), c);
         ui.fill(Rect::new(0.0, h - d - band, w, band).with_z(z), c);
+    }
+}
+
+pub fn soft_vignette(ui: &mut UI, color: Color, strength: f32, deep: f32) {
+    if strength <= 0.0 {
+        return;
+    }
+    let (w, h) = (ui.width, ui.height);
+    let band = deep / SOFT_BANDS as f32;
+    for i in 0..SOFT_BANDS {
+        let near = 1.0 - (i as f32 + 0.5) / SOFT_BANDS as f32;
+        let color = color.with_alpha(strength * near * near);
+        let from = i as f32 * band;
+        ui.fill(Rect::new(from, 0.0, band, h), color);
+        ui.fill(Rect::new(w - from - band, 0.0, band, h), color);
+        ui.fill(Rect::new(0.0, from, w, band), color);
+        ui.fill(Rect::new(0.0, h - from - band, w, band), color);
     }
 }
 
@@ -77,6 +95,17 @@ mod tests {
         let mut ui = UI::new();
         ui.begin(400.0, 300.0, 0.016, Pointer::default());
         ui
+    }
+
+    #[test]
+    fn a_soft_vignette_fades_inwards_and_costs_nothing_when_off() {
+        let mut ui = ui();
+        soft_vignette(&mut ui, Color::WHITE, 0.0, 80.0);
+        assert!(ui.draws.is_empty());
+        soft_vignette(&mut ui, Color::WHITE, 0.3, 80.0);
+        let left: Vec<f32> = ui.draws.iter().step_by(4).map(|d| d.color[3]).collect();
+        assert!(left[0] <= 0.3 && left.is_sorted_by(|a, b| a > b));
+        assert!(ui.draws.iter().step_by(4).all(|d| d.max[0] <= 80.01));
     }
 
     #[test]

@@ -80,11 +80,6 @@ fn vs(in: VsIn) -> @builtin(position) vec4<f32> {
     let model = mat4x4<f32>(in.m0, in.m1, in.m2, in.m3);
     return light.light_vp * model * vec4<f32>(in.position, 1.0);
 }
-
-@fragment
-fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    return vec4<f32>(p.z, 0.0, 0.0, 1.0);
-}
 "#;
 
 const SHADOW_SKINNED_WGSL: &str = r#"
@@ -134,11 +129,6 @@ fn vs(in: VsIn) -> @builtin(position) vec4<f32> {
         }
     }
     return light.light_vp * model * vec4<f32>(in.position, 1.0);
-}
-
-@fragment
-fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    return vec4<f32>(p.z, 0.0, 0.0, 1.0);
 }
 "#;
 const SKIN_COMPUTE_WGSL: &str = r#"
@@ -212,7 +202,7 @@ const SHADOW_NEAR: f32 = 1.0;
 const SHADOW_FAR: f32 = 90.0;
 const SHADOW_FOCUS_MAX: f32 = 40.0;
 const SHADOW_FOCUS_DEFAULT: f32 = 15.0;
-const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 const OUTLINE_UNIFORM_FLOATS: usize = 4 + view::MAX_OUTLINE_STYLES * 12;
 
@@ -1166,9 +1156,8 @@ fn make_outline_bind_group(
 }
 
 struct ShadowMap {
-    color_view: wgpu::TextureView,
-    depth_view: wgpu::TextureView,
-    _textures: [wgpu::Texture; 2],
+    view: wgpu::TextureView,
+    _texture: wgpu::Texture,
 }
 
 fn shadow_side(device: &wgpu::Device, wanted: u32) -> u32 {
@@ -1176,36 +1165,23 @@ fn shadow_side(device: &wgpu::Device, wanted: u32) -> u32 {
 }
 
 fn make_shadow_map(device: &wgpu::Device, side: u32) -> ShadowMap {
-    let make = |label, format, usage| {
-        device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
-                width: side,
-                height: side,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
-            view_formats: &[],
-        })
-    };
-    let color = make(
-        "shadow-color",
-        SHADOW_FORMAT,
-        wgpu::TextureUsages::TEXTURE_BINDING,
-    );
-    let depth = make(
-        "shadow-depth",
-        wgpu::TextureFormat::Depth32Float,
-        wgpu::TextureUsages::empty(),
-    );
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("shadow-map"),
+        size: wgpu::Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: SHADOW_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
     ShadowMap {
-        color_view: color.create_view(&wgpu::TextureViewDescriptor::default()),
-        depth_view: depth.create_view(&wgpu::TextureViewDescriptor::default()),
-        _textures: [color, depth],
+        view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
+        _texture: texture,
     }
 }
 
@@ -1761,7 +1737,7 @@ impl Gfx {
                 camera: &camera_buffer,
                 light: &light_buffer,
                 shadow: &shadow_buffer,
-                shadow_view: &shadow_map.color_view,
+                shadow_view: &shadow_map.view,
                 shadow_sampler: &shadow_sampler,
                 cells: &cell_buffer,
                 joints: &joint_buffer,
@@ -1780,7 +1756,7 @@ impl Gfx {
                         camera,
                         light,
                         shadow: &shadow_buffer,
-                        shadow_view: &shadow_map.color_view,
+                        shadow_view: &shadow_map.view,
                         shadow_sampler: &shadow_sampler,
                         cells: &cell_buffer,
                         joints: &joint_buffer,
@@ -2133,16 +2109,7 @@ impl Gfx {
                     bias: wgpu::DepthBiasState::default(),
                 }),
                 multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: SHADOW_FORMAT,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
+                fragment: None,
                 multiview_mask: None,
                 cache: None,
             })
@@ -3241,22 +3208,9 @@ impl Gfx {
     ) {
         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("examine-shadow-clear"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &self.shadow_map.color_view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: 1.0,
-                        g: 0.0,
-                        b: 0.0,
-                        a: 1.0,
-                    }),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
+            color_attachments: &[],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &self.shadow_map.depth_view,
+                view: &self.shadow_map.view,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(1.0),
                     store: wgpu::StoreOp::Store,
@@ -3495,7 +3449,7 @@ impl Gfx {
                     camera,
                     light,
                     shadow: &self.shadow_buffer,
-                    shadow_view: &self.shadow_map.color_view,
+                    shadow_view: &self.shadow_map.view,
                     shadow_sampler: &self.shadow_sampler,
                     cells: &self.cell_buffer,
                     joints: &self.joint_buffer,
@@ -3576,7 +3530,7 @@ impl Gfx {
                 camera: &self.camera_buffer,
                 light: &self.light_buffer,
                 shadow: &self.shadow_buffer,
-                shadow_view: &self.shadow_map.color_view,
+                shadow_view: &self.shadow_map.view,
                 shadow_sampler: &self.shadow_sampler,
                 cells: &self.cell_buffer,
                 joints: &self.joint_buffer,
@@ -3987,22 +3941,9 @@ impl Gfx {
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.shadow_map.color_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 1.0,
-                            g: 0.0,
-                            b: 0.0,
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
+                color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.shadow_map.depth_view,
+                    view: &self.shadow_map.view,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Store,
