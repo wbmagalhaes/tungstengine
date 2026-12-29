@@ -193,7 +193,20 @@ fn sweep_paint(in: VsOut, d: f32) -> vec4<f32> {
     return vec4<f32>(color.rgb, color.a * outer * (1.0 - inner));
 }
 
+fn arc_paint(in: VsOut) -> vec4<f32> {
+    let half_thick = in.border * 0.5;
+    let radius = in.half_size.x - half_thick;
+    let p = vec2<f32>(in.local.x, abs(in.local.y));
+    let end = radius * vec2<f32>(cos(in.sweep.x), sin(in.sweep.x));
+    let within = atan2(p.y, p.x) <= in.sweep.x;
+    let d = select(distance(p, end), abs(length(p) - radius), within) - half_thick;
+    return vec4<f32>(in.color.rgb, in.color.a * clamp(0.5 - d, 0.0, 1.0));
+}
+
 fn round_paint(in: VsOut) -> vec4<f32> {
+    if (in.sweep.y > 1.5) {
+        return arc_paint(in);
+    }
     let d = round_distance(in.local, in.half_size, in.radii);
     if (in.sweep.y > 0.5) {
         return sweep_paint(in, d);
@@ -416,6 +429,7 @@ fn rich_vertex(
         radii: [0.0; 4],
         rotation: 0.0,
         sweep: None,
+        arc: None,
         blur: 0.0,
         gradient: None,
         border: 0.0,
@@ -443,7 +457,11 @@ fn rich_vertex(
             .unwrap_or([0.0; 4]),
         gradient: round.gradient.map_or([0.0; 2], |g| [g.angle, 1.0]),
         gradient_via: round.gradient.map_or([0.0; 4], |g| g.via),
-        sweep: round.sweep.map_or([round.blur, 0.0], |s| [s.0, 1.0]),
+        sweep: match (round.arc, round.sweep) {
+            (Some(half), _) => [half, 2.0],
+            (_, Some((phase, _))) => [phase, 1.0],
+            _ => [round.blur, 0.0],
+        },
     }
 }
 

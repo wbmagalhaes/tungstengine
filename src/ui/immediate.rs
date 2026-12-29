@@ -139,6 +139,16 @@ pub struct TextRec {
     pub alpha: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lettering {
+    pub font: font::Font,
+    pub px: f32,
+    pub color: Color,
+    pub slant: f32,
+    pub turn: f32,
+    pub spread: f32,
+}
+
 #[derive(Default)]
 pub struct UI {
     pub pixel_perfect: bool,
@@ -1760,6 +1770,7 @@ impl UI {
                 radii,
                 rotation: 0.0,
                 sweep: None,
+                arc: None,
                 blur: 0.0,
                 gradient: None,
                 border: width,
@@ -1805,6 +1816,86 @@ impl UI {
             silhouette: false,
             clip_round: self.clip_round(),
             round: None,
+        });
+    }
+
+    pub fn line_smooth(&mut self, a: (f32, f32), b: (f32, f32), color: Color, thickness: f32) {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let center = [(a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0];
+        let half = [(dx.hypot(dy) + thickness) / 2.0, thickness / 2.0];
+        self.smooth(center, half, dy.atan2(dx), color, None);
+    }
+
+    pub fn arc(
+        &mut self,
+        (x, y): (f32, f32),
+        radius: f32,
+        (from, to): (f32, f32),
+        color: Color,
+        thickness: f32,
+    ) {
+        if thickness <= 0.0 {
+            return;
+        }
+        let half = ((to - from).abs() / 2.0).min(std::f32::consts::PI);
+        let outer = radius + thickness / 2.0;
+        let arc = Some((half, thickness));
+        self.smooth([x, y], [outer; 2], (from + to) / 2.0, color, arc);
+    }
+
+    pub fn ring(&mut self, center: (f32, f32), radius: f32, color: Color, thickness: f32) {
+        self.arc(
+            center,
+            radius,
+            (0.0, std::f32::consts::TAU),
+            color,
+            thickness,
+        );
+    }
+
+    fn smooth(
+        &mut self,
+        center: [f32; 2],
+        half: [f32; 2],
+        rotation: f32,
+        color: Color,
+        arc: Option<(f32, f32)>,
+    ) {
+        if half[1] <= 0.0 || color.a <= 0.0 {
+            return;
+        }
+        let (sin, cos) = rotation.sin_cos();
+        let (w, h) = (half[0] + ROUND_BLEED, half[1] + ROUND_BLEED);
+        let quad = [(-w, -h), (w, -h), (-w, h), (w, h)]
+            .map(|(x, y)| [center[0] + x * cos - y * sin, center[1] + x * sin + y * cos]);
+        let reach = [w * cos.abs() + h * sin.abs(), w * sin.abs() + h * cos.abs()];
+        let (uv_min, uv_max) = font::white_uv();
+        let clip = self.current_clip();
+        self.draws.push(DrawRect {
+            min: [center[0] - reach[0], center[1] - reach[1]],
+            max: [center[0] + reach[0], center[1] + reach[1]],
+            uv_min,
+            uv_max,
+            color: color.to_array(),
+            z: 0.0,
+            tex: 0,
+            clip,
+            quad: Some(quad),
+            uvs: None,
+            silhouette: false,
+            clip_round: self.clip_round(),
+            round: Some(RoundShape {
+                center,
+                half,
+                radii: [half[1]; 4],
+                rotation,
+                sweep: None,
+                arc: arc.map(|(half, _)| half),
+                blur: 0.0,
+                gradient: None,
+                border: arc.map_or(0.0, |(_, thickness)| thickness),
+                border_color: [0.0; 4],
+            }),
         });
     }
 
@@ -2190,6 +2281,61 @@ impl UI {
             }
             pen += g.advance;
         }
+    }
+
+    pub fn lettering(&mut self, (x, baseline): (f32, f32), text: &str, look: Lettering) -> f32 {
+        const AROUND: usize = 16;
+        let run = font::glyph_run(look.font, look.px);
+        let (clip, clip_round) = (self.current_clip(), self.clip_round());
+        let stamps = if look.spread > 0.0 { AROUND } else { 1 };
+        let (turn_sin, turn_cos) = look.turn.sin_cos();
+        let mut pen = 0.0;
+        for ch in text.chars() {
+            let g = run.get(ch);
+            let left = pen + g.bearing[0];
+            pen += g.advance;
+            if !g.visible() {
+                continue;
+            }
+            let (top, low) = (-g.bearing[1], g.size[1] - g.bearing[1]);
+            for stamp in 0..stamps {
+                let turn = stamp as f32 / AROUND as f32 * std::f32::consts::TAU;
+                let (sin, cos) = turn.sin_cos();
+                let (dx, dy) = (cos * look.spread, sin * look.spread);
+                let at = |right: f32, y: f32| {
+                    let along = left + right - y * look.slant;
+                    [
+                        x + along * turn_cos - y * turn_sin + dx,
+                        baseline + along * turn_sin + y * turn_cos + dy,
+                    ]
+                };
+                let wide = g.size[0];
+                let quad = [at(0.0, top), at(wide, top), at(0.0, low), at(wide, low)];
+                let corners = quad.map(glam::Vec2::from_array);
+                let least = corners
+                    .into_iter()
+                    .fold(glam::Vec2::INFINITY, glam::Vec2::min);
+                let most = corners
+                    .into_iter()
+                    .fold(glam::Vec2::NEG_INFINITY, glam::Vec2::max);
+                self.draws.push(DrawRect {
+                    min: least.to_array(),
+                    max: most.to_array(),
+                    uv_min: g.uv_min,
+                    uv_max: g.uv_max,
+                    color: look.color.to_array(),
+                    z: 0.0,
+                    tex: 0,
+                    clip,
+                    quad: Some(quad),
+                    uvs: None,
+                    silhouette: false,
+                    clip_round,
+                    round: None,
+                });
+            }
+        }
+        pen
     }
 
     pub fn add<Out>(&mut self, widget: impl Widget<Out = Out>) -> Out {
@@ -3134,5 +3280,68 @@ mod nav_tests {
             ui.add(Tabs::new(bar, &labels).width(100.0).selected(1).id("t"))
         });
         assert_eq!(picked, Some(2));
+    }
+}
+
+#[cfg(test)]
+mod smooth_tests {
+    use super::*;
+    use crate::input::Pointer;
+
+    #[test]
+    fn smooth_strokes_cover_their_ends_and_skip_nothing_to_draw() {
+        let mut ui = UI::new();
+        ui.begin(800.0, 600.0, 0.016, Pointer::default());
+        let before = ui.draws.len();
+        ui.line_smooth((10.0, 20.0), (10.0, 60.0), Color::WHITE, 4.0);
+        ui.arc((100.0, 100.0), 30.0, (0.0, 1.0), Color::WHITE, 6.0);
+        ui.ring((100.0, 100.0), 30.0, Color::WHITE, 0.0);
+        let drawn = &ui.draws[before..];
+        assert_eq!(drawn.len(), 2);
+        assert!(drawn[0].min[1] <= 18.0 && drawn[0].max[1] >= 62.0);
+        assert!(drawn[0].max[0] - drawn[0].min[0] < 7.0);
+        let round = drawn[1].round.unwrap();
+        assert_eq!((round.arc, round.rotation), (Some(0.5), 0.5));
+        assert_eq!((round.half, round.border), ([33.0; 2], 6.0));
+    }
+
+    #[test]
+    fn lettering_leans_over_its_baseline_and_spreads_around_it() {
+        let mut ui = UI::new();
+        let look = Lettering {
+            font: font::Font::Bold,
+            px: 40.0,
+            color: Color::WHITE,
+            slant: 0.2,
+            turn: 0.0,
+            spread: 0.0,
+        };
+        let before = ui.draws.len();
+        let wide = ui.lettering((50.0, 100.0), "8", look);
+        assert_eq!(wide, ui.text_width_font(font::Font::Bold, 40.0, "8"));
+        assert_eq!(ui.draws.len(), before + 1);
+        let quad = ui.draws[before].quad.unwrap();
+        let lean = (quad[2][1] - quad[0][1]) * 0.2;
+        assert!((quad[0][0] - quad[2][0] - lean).abs() < 0.001);
+        ui.lettering(
+            (50.0, 100.0),
+            "8",
+            Lettering {
+                spread: 4.0,
+                ..look
+            },
+        );
+        let around = &ui.draws[before + 1..];
+        let top = around.iter().map(|d| d.min[1]).fold(f32::MAX, f32::min);
+        assert!((quad[0][1] - top - 4.0).abs() < 0.001);
+        let turn = std::f32::consts::FRAC_PI_2;
+        let first = ui.draws.len();
+        ui.lettering((50.0, 100.0), "8", Lettering { turn, ..look });
+        let turned = ui.draws[first].quad.unwrap();
+        for (flat, turned) in quad.iter().zip(turned) {
+            let (right, down) = (flat[0] - 50.0, flat[1] - 100.0);
+            assert!((turned[0] - 50.0 + down).abs() < 0.001);
+            assert!((turned[1] - 100.0 - right).abs() < 0.001);
+        }
     }
 }

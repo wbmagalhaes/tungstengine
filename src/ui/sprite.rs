@@ -39,6 +39,7 @@ pub struct RoundShape {
     pub radii: [f32; 4],
     pub rotation: f32,
     pub sweep: Option<(f32, [f32; 4])>,
+    pub arc: Option<f32>,
     pub blur: f32,
     pub gradient: Option<RoundGradient>,
     pub border: f32,

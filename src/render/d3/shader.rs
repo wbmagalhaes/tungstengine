@@ -162,6 +162,7 @@ vec4 sample_detail(vec2 uv) {
 layout(set = 0, binding = 2) uniform Shadow { mat4 light_vp; } shadowm;
 layout(set = 0, binding = 3) uniform texture2D shadow_map;
 layout(set = 0, binding = 4) uniform sampler shadow_samp;
+const float SOFT_SHADOW_FAR = 22.0;
 float shadow_factor(vec3 world, vec3 n, float ndl) {
     float slope = clamp(1.0 - ndl, 0.0, 1.0);
     vec3 wp = world + n * (0.015 + 0.06 * slope);
@@ -172,15 +173,26 @@ float shadow_factor(vec3 world, vec3 n, float ndl) {
         return 1.0;
     }
     float cur = ndc.z - 0.0004;
-    vec2 texel = vec2(1.0 / 2048.0);
+    vec2 texel = 1.0 / vec2(textureSize(sampler2D(shadow_map, shadow_samp), 0));
+    if (distance(world, light.cam_pos.xyz) > SOFT_SHADOW_FAR) {
+        return cur <= textureLod(sampler2D(shadow_map, shadow_samp), uv, 0.0).r ? 1.0 : 0.0;
+    }
+    vec2 at = uv / texel;
+    vec2 cell = floor(at) + 0.5;
+    vec2 off = at - cell;
+    vec2 low = 0.5 * (0.5 - off) * (0.5 - off);
+    vec2 high = 0.5 * (0.5 + off) * (0.5 + off);
+    vec3 across = vec3(low.x, 1.0 - low.x - high.x, high.x);
+    vec3 along = vec3(low.y, 1.0 - low.y - high.y, high.y);
     float sum = 0.0;
-    for (int x = -1; x <= 1; x++) {
-        for (int y = -1; y <= 1; y++) {
-            float d = texture(sampler2D(shadow_map, shadow_samp), uv + vec2(x, y) * texel).r;
-            sum += cur <= d ? 1.0 : 0.0;
+    for (int x = 0; x < 3; x++) {
+        for (int y = 0; y < 3; y++) {
+            vec2 to = (cell + vec2(x - 1, y - 1)) * texel;
+            float d = textureLod(sampler2D(shadow_map, shadow_samp), to, 0.0).r;
+            sum += cur <= d ? across[x] * along[y] : 0.0;
         }
     }
-    return sum / 9.0;
+    return sum;
 }
 layout(set = 0, binding = 6) uniform texture2DArray mirror_tex;
 layout(set = 0, binding = 7) uniform sampler mirror_samp;
@@ -221,7 +233,7 @@ void main() {
     s.emissive = v_emissive;
     vec4 shaded = frag(s);
     frag_out = vec4(shaded.rgb + s.emissive, shaded.a);
-    depth_out = vec4(length(v_world - u_cam), 0.0, 0.0, 1.0);
+    depth_out = vec4(length(v_world - u_cam), 0.0, 0.0, 0.0);
 }
 "#;
 
@@ -335,13 +347,13 @@ fn compile(source: String) -> (String, String, Vec<ParamField>) {
     };
     let fragment = if no_depth {
         fragment.replace(
-            "depth_out = vec4(length(v_world - u_cam), 0.0, 0.0, 1.0);",
+            "depth_out = vec4(length(v_world - u_cam), 0.0, 0.0, 0.0);",
             "depth_out = vec4(0.0);",
         )
     } else if sky_depth {
         fragment.replace(
-            "depth_out = vec4(length(v_world - u_cam), 0.0, 0.0, 1.0);",
-            &format!("depth_out = vec4({SKY_DEPTH:.1}, 0.0, 0.0, 1.0);"),
+            "depth_out = vec4(length(v_world - u_cam), 0.0, 0.0, 0.0);",
+            &format!("depth_out = vec4({SKY_DEPTH:.1}, 0.0, 0.0, 0.0);"),
         )
     } else {
         fragment
@@ -654,6 +666,12 @@ mod tests {
     }
 
     #[test]
+    fn sheer_surfaces_leave_the_depth_target_alone() {
+        let written = FRAGMENT_MAIN.lines().find(|l| l.contains("depth_out ="));
+        assert!(written.is_some_and(|l| l.trim_end().ends_with(", 0.0);")));
+    }
+
+    #[test]
     fn sky_depth_out_writes_the_clear_depth() {
         let mut reg = ShaderRegistry::new();
         let handle = reg.intern(
@@ -661,7 +679,7 @@ mod tests {
             "#define SKY_DEPTH_OUT\nvec4 frag(Surface s) { return s.color; }".to_string(),
         );
         let fragment = reg.fragment_source(handle as usize);
-        assert!(fragment.contains(&format!("depth_out = vec4({SKY_DEPTH:.1}, 0.0, 0.0, 1.0);")));
+        assert!(fragment.contains(&format!("depth_out = vec4({SKY_DEPTH:.1}, 0.0, 0.0, 0.0);")));
         assert!(!fragment.contains("depth_out = vec4(length(v_world - u_cam)"));
         compiles(fragment, naga::ShaderStage::Fragment, "FRAGMENT");
     }

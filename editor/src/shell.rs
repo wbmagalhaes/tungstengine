@@ -84,12 +84,25 @@ pub fn run_2d(editor: Editor2d) -> Result<(), winit::error::EventLoopError> {
     });
     world.insert_resource(Time::default());
     (editor.setup)(&mut world);
+    install(&mut world, editor.modules);
+    App::new(world, frame).run()
+}
+
+#[cfg(feature = "scene")]
+pub fn run_3d(
+    mut world: World,
+    modules: &[EditorModule],
+) -> Result<(), winit::error::EventLoopError> {
+    install(&mut world, modules);
+    tungstengine::runtime::d3::App::new(world, frame).run()
+}
+
+pub fn install(world: &mut World, modules: &[EditorModule]) {
     let mut shell = EditorShell::default();
-    for m in editor.modules {
+    for m in modules {
         shell.add(m.name, m.frame);
     }
     world.insert_resource(shell);
-    App::new(world, frame).run()
 }
 
 pub fn frame(world: &mut World, ui: &mut UI) {

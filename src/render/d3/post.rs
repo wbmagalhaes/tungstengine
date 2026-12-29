@@ -53,6 +53,46 @@ void main() {
 }
 "#;
 
+pub const FXAA: &str = "engine/fxaa";
+
+const FXAA_SOURCE: &str = r#"
+const float LEAST = 0.0312;
+const float PART = 0.125;
+const float REACH = 8.0;
+
+float brightness(vec3 c) {
+    return sqrt(dot(clamp(c, 0.0, 1.0), vec3(0.299, 0.587, 0.114)));
+}
+
+float at(vec2 uv) {
+    return brightness(textureLod(scene, uv, 0.0).rgb);
+}
+
+vec4 post(vec2 uv) {
+    vec4 here = textureLod(scene, uv, 0.0);
+    float m = brightness(here.rgb);
+    float nw = at(uv + vec2(-1.0, -1.0) * u_texel);
+    float ne = at(uv + vec2(1.0, -1.0) * u_texel);
+    float sw = at(uv + vec2(-1.0, 1.0) * u_texel);
+    float se = at(uv + vec2(1.0, 1.0) * u_texel);
+    float low = min(m, min(min(nw, ne), min(sw, se)));
+    float high = max(m, max(max(nw, ne), max(sw, se)));
+    if (high - low < max(LEAST, high * PART)) {
+        return here;
+    }
+    vec2 way = vec2((sw + se) - (nw + ne), (nw + sw) - (ne + se));
+    float softer = max((nw + ne + sw + se) * 0.03125, 0.0078125);
+    float scale = 1.0 / (min(abs(way.x), abs(way.y)) + softer);
+    way = clamp(way * scale, -REACH, REACH) * u_texel;
+    vec3 near = 0.5 * (textureLod(scene, uv - way / 6.0, 0.0).rgb
+        + textureLod(scene, uv + way / 6.0, 0.0).rgb);
+    vec3 far = 0.5 * near + 0.25 * (textureLod(scene, uv - way * 0.5, 0.0).rgb
+        + textureLod(scene, uv + way * 0.5, 0.0).rgb);
+    float b = brightness(far);
+    return vec4(b < low || b > high ? near : far, here.a);
+}
+"#;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PostResolution {
     #[default]
@@ -121,7 +161,11 @@ impl PostRegistry {
         if let Some(&handle) = self.by_name.get(path) {
             return Some(handle);
         }
-        let source = match crate::assets::read_to_string(path) {
+        let source = match path {
+            FXAA => Ok(FXAA_SOURCE.to_string()),
+            _ => crate::assets::read_to_string(path),
+        };
+        let source = match source {
             Ok(s) => s,
             Err(e) => {
                 log::error!("post shader `{path}`: {e}");
@@ -243,6 +287,17 @@ mod tests {
         let fields = reflect_params(&fragment);
         assert_eq!(fields.len(), 1);
         validate(&fragment, naga::ShaderStage::Fragment);
+    }
+
+    #[test]
+    fn the_fxaa_pass_needs_no_file_and_compiles() {
+        let mut registry = PostRegistry::default();
+        let pass = registry.resolve(FXAA).unwrap();
+        validate(
+            registry.fragment_source(pass as usize),
+            naga::ShaderStage::Fragment,
+        );
+        assert!(registry.reload_changed().is_empty());
     }
 
     #[test]

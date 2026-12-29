@@ -131,27 +131,26 @@ fn shape_alpha(shape: usize, u: f32, v: f32) -> f32 {
     a.clamp(0.0, 1.0)
 }
 
-#[derive(Default)]
-struct FontConfig {
-    sans: Option<String>,
-    mono: Option<String>,
-    extra_chars: String,
+#[derive(Clone, Default, Debug)]
+pub struct Fonts {
+    pub sans: Option<String>,
+    pub mono: Option<String>,
+    pub bold: Option<String>,
+    pub italic: Option<String>,
+    pub bold_italic: Option<String>,
+    pub extra_chars: String,
 }
 
-static CONFIG: OnceLock<FontConfig> = OnceLock::new();
+static CONFIG: OnceLock<Fonts> = OnceLock::new();
 static DATA: OnceLock<FontData> = OnceLock::new();
 static UNSEEN: AtomicBool = AtomicBool::new(false);
 
-pub fn configure_fonts(sans: Option<String>, mono: Option<String>, extra_chars: &str) {
+pub fn configure_fonts(fonts: Fonts) {
     if DATA.get().is_some() {
-        log::warn!("font::configure called after the atlas was already built; ignored");
+        log::warn!("configure_fonts called after the atlas was already built; ignored");
         return;
     }
-    let _ = CONFIG.set(FontConfig {
-        sans,
-        mono,
-        extra_chars: extra_chars.to_string(),
-    });
+    let _ = CONFIG.set(fonts);
 }
 
 const SANS_DEFAULT: &[u8] = include_bytes!("../../assets/fonts/DejaVuSans.ttf");
@@ -160,14 +159,17 @@ const BOLD: &[u8] = include_bytes!("../../assets/fonts/DejaVuSans-Bold.ttf");
 const ITALIC: &[u8] = include_bytes!("../../assets/fonts/DejaVuSans-Oblique.ttf");
 const BOLD_ITALIC: &[u8] = include_bytes!("../../assets/fonts/DejaVuSans-BoldOblique.ttf");
 
-fn face_bytes(path: Option<&String>, default: &'static [u8]) -> Vec<u8> {
-    if let Some(p) = path.filter(|p| !p.is_empty()) {
-        match crate::assets::read(p) {
-            Ok(b) => return b,
-            Err(e) => log::warn!("font `{p}` failed to load ({e}); using embedded default"),
-        }
-    }
-    default.to_vec()
+fn parse(bytes: &[u8]) -> Result<fontdue::Font, &'static str> {
+    fontdue::Font::from_bytes(bytes, FontSettings::default())
+}
+
+fn custom(path: Option<&String>) -> Option<fontdue::Font> {
+    let path = path.filter(|p| !p.is_empty())?;
+    let font = crate::assets::read(path)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| parse(&bytes).map_err(str::to_string));
+    font.map_err(|e| log::warn!("font `{path}` failed to load ({e}); using embedded default"))
+        .ok()
 }
 
 fn data() -> &'static FontData {
@@ -213,6 +215,8 @@ struct Raster {
     bearing: [f32; 2],
     advance: f32,
 }
+
+type Source = (Option<fontdue::Font>, &'static [u8]);
 
 struct Baked {
     metrics: Metrics,
@@ -341,16 +345,19 @@ fn rasterize(font: &fontdue::Font, ch: char) -> Raster {
     }
 }
 
-fn bake(bytes: &[u8], chars: &[char]) -> Baked {
-    let font = fontdue::Font::from_bytes(bytes, FontSettings::default()).unwrap();
+fn bake((custom, default): &Source, chars: &[char]) -> Baked {
+    let default = parse(default).expect("embedded font");
+    let main = custom.as_ref().unwrap_or(&default);
     let rasters = chars
         .iter()
-        .filter(|&&ch| font.has_glyph(ch))
-        .map(|&ch| rasterize(&font, ch))
+        .filter_map(|&ch| {
+            let font = [main, &default].into_iter().find(|f| f.has_glyph(ch))?;
+            Some(rasterize(font, ch))
+        })
         .collect();
     Baked {
-        metrics: line_metrics(&font),
-        blank_advance: font.metrics(' ', SDF_PX).advance_width / SDF_PX,
+        metrics: line_metrics(main),
+        blank_advance: main.metrics(' ', SDF_PX).advance_width / SDF_PX,
         rasters,
     }
 }
@@ -418,11 +425,11 @@ fn bake_sprites(packer: &mut Packer) -> Vec<[usize; 2]> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn bake_all(sources: &[Vec<u8>], chars: &[char]) -> Vec<Baked> {
+fn bake_all(sources: &[Source], chars: &[char]) -> Vec<Baked> {
     std::thread::scope(|s| {
         let jobs: Vec<_> = sources
             .iter()
-            .map(|bytes| s.spawn(|| bake(bytes, chars)))
+            .map(|source| s.spawn(|| bake(source, chars)))
             .collect();
         jobs.into_iter()
             .map(|j| j.join().expect("font bake thread"))
@@ -431,20 +438,20 @@ fn bake_all(sources: &[Vec<u8>], chars: &[char]) -> Vec<Baked> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn bake_all(sources: &[Vec<u8>], chars: &[char]) -> Vec<Baked> {
-    sources.iter().map(|bytes| bake(bytes, chars)).collect()
+fn bake_all(sources: &[Source], chars: &[char]) -> Vec<Baked> {
+    sources.iter().map(|source| bake(source, chars)).collect()
 }
 
 fn build() -> FontData {
     let started = web_time::Instant::now();
-    let cfg = CONFIG.get();
-    let chars = charset(cfg.map_or("", |c| c.extra_chars.as_str()));
+    let fonts = CONFIG.get_or_init(Fonts::default);
+    let chars = charset(&fonts.extra_chars);
     let sources = [
-        face_bytes(cfg.and_then(|c| c.sans.as_ref()), SANS_DEFAULT),
-        face_bytes(cfg.and_then(|c| c.mono.as_ref()), MONO_DEFAULT),
-        BOLD.to_vec(),
-        ITALIC.to_vec(),
-        BOLD_ITALIC.to_vec(),
+        (custom(fonts.sans.as_ref()), SANS_DEFAULT),
+        (custom(fonts.mono.as_ref()), MONO_DEFAULT),
+        (custom(fonts.bold.as_ref()), BOLD),
+        (custom(fonts.italic.as_ref()), ITALIC),
+        (custom(fonts.bold_italic.as_ref()), BOLD_ITALIC),
     ];
     let baked = bake_all(&sources, &chars);
 
@@ -688,6 +695,19 @@ mod tests {
     use super::*;
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
+
+    #[test]
+    fn a_custom_font_is_used_and_borrows_what_it_lacks() {
+        let chars = ['i', '\u{2713}'];
+        let mono = parse(MONO_DEFAULT).unwrap();
+        let wide = mono.metrics('i', SDF_PX).advance_width / SDF_PX;
+        let plain = bake(&(None, BOLD), &chars);
+        let mixed = bake(&(Some(mono), BOLD), &chars);
+        assert!((mixed.rasters[0].advance - wide).abs() < 0.02);
+        assert!((plain.rasters[0].advance - wide).abs() > 0.1);
+        assert_eq!(mixed.rasters.len(), 2);
+        assert!(custom(Some(&"no/such/font.ttf".to_string())).is_none());
+    }
 
     struct Counting;
 

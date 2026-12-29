@@ -27,9 +27,11 @@ pub use effects::{Scanlines, motes, scanlines, vignette};
 pub use fan::fan_split;
 pub use feedback::{DENY_SECS, deny_bubble, deny_shake};
 pub use focus::{NavInput, NavOpts, Navigable};
-pub use font::{Font, atlas_pixels, atlas_size, cap_height, configure_fonts, top_to_baseline};
+pub use font::{
+    Font, Fonts, atlas_pixels, atlas_size, cap_height, configure_fonts, top_to_baseline,
+};
 pub use immediate::{
-    FieldLook, FieldResponse, LineIcon, PixelPerfect, TextRec, UI, clip_half_plane,
+    FieldLook, FieldResponse, Lettering, LineIcon, PixelPerfect, TextRec, UI, clip_half_plane,
 };
 pub use input::{CursorInput, EditInput};
 pub use layout::{Dir, Layout};

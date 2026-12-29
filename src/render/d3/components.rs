@@ -52,6 +52,7 @@ pub enum Blend {
     #[default]
     Opaque,
     Additive,
+    Alpha,
 }
 
 impl Blend {
@@ -214,6 +215,15 @@ impl MainCamExt for World {
 
 #[derive(Component, Clone, Copy)]
 pub struct Hidden;
+
+#[derive(Component, Clone, Copy, PartialEq, Debug)]
+pub struct DrawDistance(pub f32);
+
+#[derive(Component, Clone, Copy)]
+pub struct Lod {
+    pub mesh: Mesh,
+    pub from: f32,
+}
 
 #[derive(Component, Clone, Default)]
 pub struct Tags(pub Vec<String>);

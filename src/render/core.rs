@@ -32,12 +32,16 @@ pub enum GpuLimits {
     Default,
 }
 
+const ANY_SAMPLES: wgpu::Features = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+
 pub struct GpuContext {
     pub surface: wgpu::Surface<'static>,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub config: wgpu::SurfaceConfiguration,
     pub present_modes: Vec<wgpu::PresentMode>,
+    any_samples: bool,
+    adapter: wgpu::Adapter,
 }
 
 pub fn pick_present_mode(available: &[wgpu::PresentMode], vsync: bool) -> wgpu::PresentMode {
@@ -79,8 +83,10 @@ impl GpuContext {
             }
             GpuLimits::Default => wgpu::Limits::default(),
         };
+        let required_features = adapter.features() & ANY_SAMPLES;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
+                required_features,
                 required_limits,
                 ..wgpu::DeviceDescriptor::default()
             })
@@ -116,7 +122,22 @@ impl GpuContext {
             queue,
             config,
             present_modes: caps.present_modes,
+            any_samples: !required_features.is_empty(),
+            adapter,
         })
+    }
+
+    pub fn sample_counts(&self, formats: &[wgpu::TextureFormat]) -> Vec<u32> {
+        let supported = |samples: u32| {
+            formats.iter().all(|format| {
+                let flags = self.adapter.get_texture_format_features(*format).flags;
+                flags.sample_count_supported(samples)
+            })
+        };
+        let counts = [1, 2, 4, 8].into_iter();
+        counts
+            .filter(|n| matches!(n, 1 | 4) || (self.any_samples && supported(*n)))
+            .collect()
     }
 
     pub fn set_vsync(&mut self, vsync: bool) {

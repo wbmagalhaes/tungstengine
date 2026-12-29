@@ -5,6 +5,28 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::audio::Volume;
 use crate::storage;
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Quality {
+    Low,
+    Medium,
+    #[default]
+    #[serde(other)]
+    High,
+}
+
+impl Quality {
+    pub const ALL: [Quality; 3] = [Quality::Low, Quality::Medium, Quality::High];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Quality::Low => "low",
+            Quality::Medium => "medium",
+            Quality::High => "high",
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct GameSettings {
@@ -20,6 +42,8 @@ pub struct GameSettings {
     pub fps_limit: Option<u32>,
     pub mouse_sensitivity: f32,
     pub fov: f32,
+    pub quality: Quality,
+    pub auto_resolution: bool,
     pub effects: BTreeMap<String, bool>,
 }
 
@@ -45,6 +69,8 @@ impl Default for GameSettings {
             fps_limit: None,
             mouse_sensitivity: 1.0,
             fov: FOV_DEFAULT,
+            quality: Quality::default(),
+            auto_resolution: true,
             effects: BTreeMap::new(),
         }
     }
@@ -193,6 +219,21 @@ mod tests {
         let s = GameSettings::default().effects(on.clone());
         let text = toml::to_string(&s).unwrap();
         assert_eq!(GameSettings::parse(&text).effects, on);
+    }
+
+    #[test]
+    fn quality_round_trips_and_older_or_odd_files_get_the_default() {
+        for quality in Quality::ALL {
+            let s = GameSettings {
+                quality,
+                auto_resolution: false,
+                ..Default::default()
+            };
+            assert_eq!(GameSettings::parse(&toml::to_string(&s).unwrap()), s);
+        }
+        let odd = GameSettings::parse("quality = \"ultra\"\nsfx = 0.5\n");
+        assert_eq!((odd.quality, odd.sfx), (Quality::High, 0.5));
+        assert!(GameSettings::parse("sfx = 0.5\n").auto_resolution);
     }
 
     #[test]

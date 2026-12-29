@@ -12,6 +12,7 @@ use crate::ecs::prelude::*;
 use crate::render::ui::UiRenderer;
 use crate::ui::DrawRect;
 
+use super::components::Blend;
 use super::post::{
     FULLSCREEN_VERTEX, PASSTHROUGH_FRAGMENT, PostRegistry, PostResolution, output_split,
 };
@@ -30,6 +31,22 @@ pub struct GfxConfig {
     pub vsync: bool,
     pub fps_limit: Option<u32>,
     pub background_fps: Option<u32>,
+}
+
+#[derive(Resource, Clone, Debug, PartialEq, Eq)]
+pub struct SampleCounts(pub Vec<u32>);
+
+impl Default for SampleCounts {
+    fn default() -> Self {
+        SampleCounts(vec![1, 4])
+    }
+}
+
+impl SampleCounts {
+    pub fn fit(&self, wanted: u32) -> u32 {
+        let fits = self.0.iter().filter(|n| **n <= wanted);
+        fits.max().copied().unwrap_or(1)
+    }
 }
 
 impl Default for GfxConfig {
@@ -189,6 +206,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 "#;
 
 const SHADOW_RANGE: f32 = 22.0;
+const SHADOW_SLACK: f32 = 0.5;
+const SHADOW_EYE: f32 = 40.0;
+const SHADOW_NEAR: f32 = 1.0;
+const SHADOW_FAR: f32 = 90.0;
 const SHADOW_FOCUS_MAX: f32 = 40.0;
 const SHADOW_FOCUS_DEFAULT: f32 = 15.0;
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
@@ -630,7 +651,7 @@ struct ProgramStages {
 struct ShaderProgram {
     stages: ProgramStages,
     pipelines: Vec<wgpu::RenderPipeline>,
-    additive: Vec<wgpu::RenderPipeline>,
+    blended: Vec<wgpu::RenderPipeline>,
     mask: Vec<wgpu::RenderPipeline>,
     cover: Vec<wgpu::RenderPipeline>,
     skinned: Option<SkinnedPipelines>,
@@ -639,7 +660,7 @@ struct ShaderProgram {
 
 struct SkinnedPipelines {
     pipelines: Vec<wgpu::RenderPipeline>,
-    additive: Vec<wgpu::RenderPipeline>,
+    blended: Vec<wgpu::RenderPipeline>,
     mask: Vec<wgpu::RenderPipeline>,
     cover: Vec<wgpu::RenderPipeline>,
 }
@@ -671,12 +692,12 @@ impl ShaderProgram {
         blend: usize,
         skinned: bool,
     ) -> &wgpu::RenderPipeline {
-        let (pipelines, additive) = match (&self.skinned, skinned) {
-            (Some(s), true) => (&s.pipelines, &s.additive),
-            _ => (&self.pipelines, &self.additive),
+        let (pipelines, blended) = match (&self.skinned, skinned) {
+            (Some(s), true) => (&s.pipelines, &s.blended),
+            _ => (&self.pipelines, &self.blended),
         };
-        if blend == crate::render::d3::Blend::Additive.index() {
-            return &additive[layer * FACE_MODES + face];
+        if let Some(mode) = blend.checked_sub(1) {
+            return &blended[(mode * DEPTH_LAYERS + layer) * FACE_MODES + face];
         }
         let write = depth_write as usize;
         &pipelines[(write * DEPTH_LAYERS + layer) * FACE_MODES + face]
@@ -956,6 +977,13 @@ void main() {
 }
 "#;
 
+const MULTISAMPLED: [wgpu::TextureFormat; 4] = [
+    HDR_FORMAT,
+    DEPTH_TARGET,
+    MASK_FORMAT,
+    wgpu::TextureFormat::Depth32Float,
+];
+
 #[derive(Default)]
 struct MsTargets {
     color: Option<wgpu::TextureView>,
@@ -1137,6 +1165,50 @@ fn make_outline_bind_group(
     })
 }
 
+struct ShadowMap {
+    color_view: wgpu::TextureView,
+    depth_view: wgpu::TextureView,
+    _textures: [wgpu::Texture; 2],
+}
+
+fn shadow_side(device: &wgpu::Device, wanted: u32) -> u32 {
+    wanted.clamp(1, device.limits().max_texture_dimension_2d)
+}
+
+fn make_shadow_map(device: &wgpu::Device, side: u32) -> ShadowMap {
+    let make = |label, format, usage| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: side,
+                height: side,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
+            view_formats: &[],
+        })
+    };
+    let color = make(
+        "shadow-color",
+        SHADOW_FORMAT,
+        wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    let depth = make(
+        "shadow-depth",
+        wgpu::TextureFormat::Depth32Float,
+        wgpu::TextureUsages::empty(),
+    );
+    ShadowMap {
+        color_view: color.create_view(&wgpu::TextureViewDescriptor::default()),
+        depth_view: depth.create_view(&wgpu::TextureViewDescriptor::default()),
+        _textures: [color, depth],
+    }
+}
+
 struct MirrorTargets {
     size: (u32, u32),
     _color: wgpu::Texture,
@@ -1262,6 +1334,7 @@ pub struct Gfx {
     mirror_light_buffers: Vec<wgpu::Buffer>,
     mirror_sampler: wgpu::Sampler,
     _mirror_blank: wgpu::Texture,
+    mirror_blank_view: wgpu::TextureView,
     mirror_targets: MirrorTargets,
     mirror_bind_groups: Vec<wgpu::BindGroup>,
 
@@ -1274,12 +1347,11 @@ pub struct Gfx {
     skin_map: FastMap<(usize, u32), usize>,
     joint_shadow: Vec<[f32; 4]>,
     shadow_pass_bg: wgpu::BindGroup,
-    shadow_depth_view: wgpu::TextureView,
-    shadow_color_view: wgpu::TextureView,
-    _shadow_color: wgpu::Texture,
-    _shadow_depth: wgpu::Texture,
+    shadow_map: ShadowMap,
 
+    sample_counts: SampleCounts,
     samples: u32,
+    built_for: (u32, u32),
     ms_color: Option<wgpu::TextureView>,
     ms_depth_target: Option<wgpu::TextureView>,
     ms_depth: Option<wgpu::TextureView>,
@@ -1391,6 +1463,33 @@ fn group_items(
     (param_sets, groups)
 }
 
+pub struct ShadowVolume {
+    view: glam::Mat4,
+    center: Vec3,
+}
+
+impl ShadowVolume {
+    pub fn new(lighting: &view::Lighting, cam: &CameraView) -> Self {
+        let dir = lighting.sun_dir.normalize_or_zero();
+        let center = lighting.shadow_focus.unwrap_or_else(|| looked_at(cam));
+        let view = glam::camera::rh::view::look_at_mat4(dir * SHADOW_EYE, Vec3::ZERO, sun_up(dir));
+        ShadowVolume { view, center }
+    }
+
+    pub fn holds(&self, center: Vec3, radius: f32) -> bool {
+        let p = self.view.transform_point3(center - self.center);
+        let reach = SHADOW_RANGE + SHADOW_SLACK + radius;
+        p.x.abs() <= reach
+            && p.y.abs() <= reach
+            && -p.z >= SHADOW_NEAR - radius
+            && -p.z <= SHADOW_FAR + radius
+    }
+}
+
+fn sun_up(dir: Vec3) -> Vec3 {
+    if dir.y.abs() > 0.95 { Vec3::Z } else { Vec3::Y }
+}
+
 fn looked_at(cam: &CameraView) -> Vec3 {
     let eye = cam.world.w_axis.truncate();
     let forward = -cam.world.z_axis.truncate().normalize_or_zero();
@@ -1442,9 +1541,10 @@ impl Gfx {
         shadow_size: u32,
         samples: u32,
     ) -> Gfx {
-        let samples = samples.max(1);
+        let sample_counts = SampleCounts(gpu.sample_counts(&MULTISAMPLED));
+        let samples = sample_counts.fit(samples);
         let shadow_enabled = shadow_size > 0;
-        let shadow_size = shadow_size.max(1);
+        let shadow_size = shadow_side(&gpu.device, shadow_size);
         let (device, queue, config) = (&gpu.device, &gpu.queue, &gpu.config);
 
         let atlas = gpu.create_ui_atlas();
@@ -1527,36 +1627,7 @@ impl Gfx {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let shadow_color = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("shadow-color"),
-            size: wgpu::Extent3d {
-                width: shadow_size,
-                height: shadow_size,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: SHADOW_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let shadow_color_view = shadow_color.create_view(&wgpu::TextureViewDescriptor::default());
-        let shadow_depth = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("shadow-depth"),
-            size: wgpu::Extent3d {
-                width: shadow_size,
-                height: shadow_size,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
-        let shadow_depth_view = shadow_depth.create_view(&wgpu::TextureViewDescriptor::default());
+        let shadow_map = make_shadow_map(device, shadow_size);
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("shadow-sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -1690,7 +1761,7 @@ impl Gfx {
                 camera: &camera_buffer,
                 light: &light_buffer,
                 shadow: &shadow_buffer,
-                shadow_view: &shadow_color_view,
+                shadow_view: &shadow_map.color_view,
                 shadow_sampler: &shadow_sampler,
                 cells: &cell_buffer,
                 joints: &joint_buffer,
@@ -1709,7 +1780,7 @@ impl Gfx {
                         camera,
                         light,
                         shadow: &shadow_buffer,
-                        shadow_view: &shadow_color_view,
+                        shadow_view: &shadow_map.color_view,
                         shadow_sampler: &shadow_sampler,
                         cells: &cell_buffer,
                         joints: &joint_buffer,
@@ -2361,6 +2432,7 @@ impl Gfx {
             mirror_light_buffers,
             mirror_sampler,
             _mirror_blank: mirror_blank,
+            mirror_blank_view,
             mirror_targets,
             mirror_bind_groups,
             shadow_enabled,
@@ -2372,11 +2444,9 @@ impl Gfx {
             skin_map: FastMap::default(),
             joint_shadow: Vec::new(),
             shadow_pass_bg,
-            shadow_depth_view,
-            shadow_color_view,
-            _shadow_color: shadow_color,
-            _shadow_depth: shadow_depth,
+            shadow_map,
             samples,
+            built_for: (scene_size.1, samples),
             ms_color: ms.color,
             ms_depth_target: ms.depth_target,
             ms_depth: ms.depth,
@@ -2417,6 +2487,7 @@ impl Gfx {
             _mask: mask,
             _mask_view: mask_view,
             _mask_sampler: mask_sampler,
+            sample_counts,
             shadow_size,
             instance_arena: None,
             instance_cursor: 0,
@@ -2485,7 +2556,7 @@ impl Gfx {
             .map(|vs| self.pipeline_set(&stages, vs, true));
         ShaderProgram {
             pipelines: base.pipelines,
-            additive: base.additive,
+            blended: base.blended,
             mask: base.mask,
             cover: base.cover,
             skinned,
@@ -2506,7 +2577,7 @@ impl Gfx {
             layout,
             ..
         } = stages;
-        let rows = self.scene_size.1;
+        let rows = self.bias_rows();
         let mesh_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 8 => Float32x4, 9 => Float32x2];
         let inst_attrs = wgpu::vertex_attr_array![
             2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Uint32, 10 => Float32x2, 11 => Float32x4, 12 => Float32x3, 13 => Uint32
@@ -2530,10 +2601,13 @@ impl Gfx {
                 attributes: &SKIN_ATTRS,
             });
         }
-        let make = |cull: Option<wgpu::Face>, depth_write: bool, layer: usize, additive: bool| {
+        let make = |cull: Option<wgpu::Face>, depth_write: bool, layer: usize, blend: Blend| {
             let add = wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::SrcAlpha,
-                dst_factor: wgpu::BlendFactor::One,
+                dst_factor: match blend {
+                    Blend::Alpha => wgpu::BlendFactor::OneMinusSrcAlpha,
+                    _ => wgpu::BlendFactor::One,
+                },
                 operation: wgpu::BlendOperation::Add,
             };
             let keep = wgpu::BlendComponent {
@@ -2541,7 +2615,8 @@ impl Gfx {
                 dst_factor: wgpu::BlendFactor::One,
                 operation: wgpu::BlendOperation::Add,
             };
-            let color_blend = if additive {
+            let sheer = blend != Blend::Opaque;
+            let color_blend = if sheer {
                 Some(wgpu::BlendState {
                     color: add,
                     alpha: keep,
@@ -2550,7 +2625,6 @@ impl Gfx {
                 None
             };
             let overlay = layer == OVERLAY_LAYER;
-            let depth_mask = wgpu::ColorWrites::ALL;
             self.gpu
                 .device
                 .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -2568,7 +2642,7 @@ impl Gfx {
                     },
                     depth_stencil: Some(wgpu::DepthStencilState {
                         format: wgpu::TextureFormat::Depth32Float,
-                        depth_write_enabled: Some(depth_write && !additive && !overlay),
+                        depth_write_enabled: Some(depth_write && !sheer && !overlay),
                         depth_compare: Some(if overlay {
                             wgpu::CompareFunction::Always
                         } else {
@@ -2594,7 +2668,7 @@ impl Gfx {
                             Some(wgpu::ColorTargetState {
                                 format: DEPTH_TARGET,
                                 blend: color_blend,
-                                write_mask: depth_mask,
+                                write_mask: wgpu::ColorWrites::ALL,
                             }),
                         ],
                     }),
@@ -2608,14 +2682,16 @@ impl Gfx {
         for depth_write in [false, true] {
             for layer in 0..DEPTH_LAYERS {
                 for cull in culls {
-                    pipelines.push(make(cull, depth_write, layer, false));
+                    pipelines.push(make(cull, depth_write, layer, Blend::Opaque));
                 }
             }
         }
-        let mut additive = Vec::with_capacity(DEPTH_LAYERS * FACE_MODES);
-        for layer in 0..DEPTH_LAYERS {
-            for cull in culls {
-                additive.push(make(cull, false, layer, true));
+        let mut blended = Vec::with_capacity(2 * DEPTH_LAYERS * FACE_MODES);
+        for blend in [Blend::Additive, Blend::Alpha] {
+            for layer in 0..DEPTH_LAYERS {
+                for cull in culls {
+                    blended.push(make(cull, false, layer, blend));
+                }
             }
         }
         let mask_set = |write: wgpu::ColorWrites,
@@ -2677,7 +2753,7 @@ impl Gfx {
         let cover = mask_set(wgpu::ColorWrites::GREEN, None);
         SkinnedPipelines {
             pipelines,
-            additive,
+            blended,
             mask,
             cover,
         }
@@ -3166,7 +3242,7 @@ impl Gfx {
         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("examine-shadow-clear"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &self.shadow_color_view,
+                view: &self.shadow_map.color_view,
                 resolve_target: None,
                 depth_slice: None,
                 ops: wgpu::Operations {
@@ -3180,7 +3256,7 @@ impl Gfx {
                 },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &self.shadow_depth_view,
+                view: &self.shadow_map.depth_view,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(1.0),
                     store: wgpu::StoreOp::Store,
@@ -3297,7 +3373,7 @@ impl Gfx {
     }
 
     fn shadow_center(&self, focus: Vec3, dir: Vec3, up: Vec3) -> Vec3 {
-        let basis = glam::camera::rh::view::look_at_mat4(dir * 40.0, Vec3::ZERO, up);
+        let basis = glam::camera::rh::view::look_at_mat4(dir * SHADOW_EYE, Vec3::ZERO, up);
         let texel = 2.0 * SHADOW_RANGE / self.shadow_size.max(1) as f32;
         let mut local = basis.transform_point3(focus);
         local.x = (local.x / texel).round() * texel;
@@ -3388,6 +3464,49 @@ impl Gfx {
         self.rebuild_targets();
     }
 
+    pub fn sample_counts(&self) -> SampleCounts {
+        self.sample_counts.clone()
+    }
+
+    pub fn set_quality(&mut self, samples: u32, shadow_size: u32) {
+        let samples = self.sample_counts().fit(samples);
+        let shadows = shadow_side(&self.gpu.device, shadow_size);
+        self.shadow_enabled = shadow_size > 0;
+        if (samples, shadows) == (self.samples, self.shadow_size) {
+            return;
+        }
+        self.samples = samples;
+        if shadows != self.shadow_size {
+            self.shadow_size = shadows;
+            self.shadow_map = make_shadow_map(&self.gpu.device, shadows);
+            self.rebind_mirrors();
+        }
+        self.rebuild_targets();
+    }
+
+    fn rebind_mirrors(&mut self) {
+        let buffers = self.mirror_camera_buffers.iter();
+        let buffers = buffers.zip(&self.mirror_light_buffers);
+        let groups = buffers.map(|(camera, light)| {
+            make_camera_bind_group(
+                &self.gpu.device,
+                &self.camera_bgl,
+                &CameraBindings {
+                    camera,
+                    light,
+                    shadow: &self.shadow_buffer,
+                    shadow_view: &self.shadow_map.color_view,
+                    shadow_sampler: &self.shadow_sampler,
+                    cells: &self.cell_buffer,
+                    joints: &self.joint_buffer,
+                    mirror: &self.mirror_blank_view,
+                    mirror_sampler: &self.mirror_sampler,
+                },
+            )
+        });
+        self.mirror_bind_groups = groups.collect();
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) {
         if self.gpu.resize(width, height) {
             self.rebuild_targets();
@@ -3401,7 +3520,6 @@ impl Gfx {
             self.gpu.config.height,
             device.limits().max_texture_dimension_2d,
         );
-        let rows_changed = size.1 != self.scene_size.1;
         self.scene_size = size;
         self.depth_view = make_depth(device, size);
         self.outline_mask_view = make_mask(device, size);
@@ -3458,7 +3576,7 @@ impl Gfx {
                 camera: &self.camera_buffer,
                 light: &self.light_buffer,
                 shadow: &self.shadow_buffer,
-                shadow_view: &self.shadow_color_view,
+                shadow_view: &self.shadow_map.color_view,
                 shadow_sampler: &self.shadow_sampler,
                 cells: &self.cell_buffer,
                 joints: &self.joint_buffer,
@@ -3466,8 +3584,17 @@ impl Gfx {
                 mirror_sampler: &self.mirror_sampler,
             },
         );
-        if rows_changed {
+        let bias = (self.bias_rows(), self.samples);
+        if bias != self.built_for {
+            self.built_for = bias;
             self.rebuild_pipelines();
+        }
+    }
+
+    fn bias_rows(&self) -> u32 {
+        match self.render_resolution {
+            RenderResolution::Native | RenderResolution::Scale(_) => self.window_size().1,
+            _ => self.scene_size.1,
         }
     }
 
@@ -3634,22 +3761,18 @@ impl Gfx {
 
         // sun shadow: orthographic frustum looking down the sun direction at the scene center
         let light_dir = lt.sun_dir.normalize_or_zero();
-        let up = if light_dir.y.abs() > 0.95 {
-            glam::Vec3::Z
-        } else {
-            glam::Vec3::Y
-        };
+        let up = sun_up(light_dir);
         let focus = lt.shadow_focus.unwrap_or_else(|| looked_at(cam));
         let center = self.shadow_center(focus, light_dir, up);
-        let eye = center + light_dir * 40.0;
+        let eye = center + light_dir * SHADOW_EYE;
         let light_view = glam::camera::rh::view::look_at_mat4(eye, center, up);
         let light_proj = glam::camera::rh::proj::directx::orthographic(
             -SHADOW_RANGE,
             SHADOW_RANGE,
             -SHADOW_RANGE,
             SHADOW_RANGE,
-            1.0,
-            90.0,
+            SHADOW_NEAR,
+            SHADOW_FAR,
         );
         let light_vp = (light_proj * light_view).to_cols_array();
         self.gpu
@@ -3865,7 +3988,7 @@ impl Gfx {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.shadow_color_view,
+                    view: &self.shadow_map.color_view,
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
@@ -3879,7 +4002,7 @@ impl Gfx {
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.shadow_depth_view,
+                    view: &self.shadow_map.depth_view,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Store,
@@ -4485,6 +4608,29 @@ fn upload_model_texture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unsupported_sample_count_falls_to_the_next_one() {
+        let counts = SampleCounts::default();
+        assert_eq!([0, 1, 2, 4, 8].map(|n| counts.fit(n)), [1, 1, 1, 4, 4]);
+        assert_eq!(SampleCounts(vec![1, 2, 4, 8]).fit(2), 2);
+    }
+
+    #[test]
+    fn only_things_near_the_focus_cast_shadows() {
+        let lighting = view::Lighting {
+            shadow_focus: Some(Vec3::new(100.0, 5.0, -40.0)),
+            ..Default::default()
+        };
+        let volume = ShadowVolume::new(&lighting, &CameraView::default());
+        let sun = lighting.sun_dir.normalize();
+        let focus = Vec3::new(100.0, 5.0, -40.0);
+        assert!(volume.holds(focus, 0.1));
+        assert!(volume.holds(focus + sun * 30.0, 0.1));
+        assert!(!volume.holds(focus + Vec3::X * 60.0, 1.0));
+        assert!(volume.holds(focus + Vec3::X * 60.0, 45.0));
+        assert!(!volume.holds(focus + sun * 60.0, 1.0));
+    }
     use crate::render::d3::{Blend, DepthLayer, Faces, Mesh, Shader};
 
     fn world_offset(slope_scale: f32, rows: u32) -> f32 {
@@ -4616,7 +4762,7 @@ mod tests {
         let mut items = Vec::new();
         for mesh in 0..4 {
             for shader in 0..2 {
-                for blend in [Blend::Additive, Blend::Opaque] {
+                for blend in [Blend::Alpha, Blend::Additive, Blend::Opaque] {
                     for occlude in [false, true] {
                         let mut it = item(mesh, 0);
                         it.shader = Shader(shader);
@@ -4645,7 +4791,7 @@ mod tests {
         let ordered = order_groups(groups, |mesh| (mesh % 2, 0));
         let blends: Vec<usize> = ordered.iter().map(|(k, _)| k.0).collect();
         assert!(blends.is_sorted());
-        for blend in [Blend::Opaque.index(), Blend::Additive.index()] {
+        for blend in [Blend::Opaque, Blend::Additive, Blend::Alpha].map(Blend::index) {
             let occluders: Vec<usize> = ordered
                 .iter()
                 .filter(|(k, _)| k.0 == blend)

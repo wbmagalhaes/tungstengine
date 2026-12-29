@@ -164,6 +164,8 @@ pub fn gather_scene(world: &World) -> Scene {
             .resource::<crate::render::d3::ViewAspect>()
             .map_or(16.0 / 9.0, |a| a.0),
     );
+    let lighting = world.resource::<Lighting>().copied().unwrap_or_default();
+    let sun = crate::render::d3::gfx::ShadowVolume::new(&lighting, &camera);
     let meshes = world.resource::<MeshRegistry>().ok();
     let size_cull = world
         .resource::<crate::render::d3::SizeCull>()
@@ -197,6 +199,11 @@ pub fn gather_scene(world: &World) -> Scene {
             continue;
         }
         let cell = crate::render::d3::view::param_row(world, e, resolved);
+        let farthest = world.get::<crate::render::d3::DrawDistance>(e).map(|d| d.0);
+        let far_mesh = world
+            .get::<crate::render::d3::Lod>(e)
+            .filter(|lod| eye.distance_squared(g.matrix().w_axis.truncate()) > lod.from.powi(2))
+            .map(|lod| lod.mesh);
         let reflection_only = world.has::<crate::render::d3::ReflectionOnly>(e);
         let skinned = |s: &RenderSlot| meshes.is_some_and(|m| m.is_skinned(s.mesh));
         let skin_tag = world
@@ -215,9 +222,11 @@ pub fn gather_scene(world: &World) -> Scene {
         }
         for_each_slot(world, e, g, r, |model, s| {
             let cell = if skinned(s) { cell | skin_tag } else { cell };
+            let mesh = far_mesh.unwrap_or(s.mesh);
             let mut visible = !reflection_only;
             let mut sphere = None;
-            if let Some((center, radius)) = meshes.and_then(|m| m.bounds(s.mesh)) {
+            let mut casts = r.cast_shadows;
+            if let Some((center, radius)) = meshes.and_then(|m| m.bounds(mesh)) {
                 let scale = model
                     .x_axis
                     .truncate()
@@ -226,13 +235,17 @@ pub fn gather_scene(world: &World) -> Scene {
                     .max(model.z_axis.truncate().length_squared())
                     .sqrt();
                 let center = model.transform_point3(center);
-                sphere = Some((center, radius * scale));
+                let radius = radius * scale;
+                sphere = Some((center, radius));
+                casts &= sun.holds(center, radius);
+                let near = |most: f32| eye.distance_squared(center) <= (most + radius).powi(2);
                 visible = !reflection_only
-                    && frustum.sees(center, radius * scale)
-                    && !size_cull.is_some_and(|c| !c.keeps(eye, center, radius * scale));
+                    && farthest.is_none_or(near)
+                    && frustum.sees(center, radius)
+                    && size_cull.is_none_or(|c| c.keeps(eye, center, radius));
             }
             let item = RenderItem {
-                mesh: s.mesh,
+                mesh,
                 model,
                 color: s.material.color,
                 shader: s.material.shader,
@@ -245,7 +258,7 @@ pub fn gather_scene(world: &World) -> Scene {
                 layer: s.material.layer,
                 blend: s.material.blend,
                 emissive: s.material.emissive,
-                cast_shadows: r.cast_shadows,
+                cast_shadows: casts,
                 outline_occlude: r.outline_occlude,
                 cell,
                 visible,
@@ -263,7 +276,7 @@ pub fn gather_scene(world: &World) -> Scene {
             } else if reflecting {
                 reflectable.push((item, sphere));
             }
-            if visible || r.cast_shadows {
+            if visible || casts {
                 items.push(item);
             }
         });
@@ -363,7 +376,7 @@ pub fn gather_scene(world: &World) -> Scene {
                 } else {
                     cell
                 };
-                if !r.outline || s.material.blend == crate::render::d3::Blend::Additive {
+                if !r.outline || s.material.blend != crate::render::d3::Blend::Opaque {
                     return;
                 }
                 outline_ids.push(id);
@@ -390,7 +403,6 @@ pub fn gather_scene(world: &World) -> Scene {
         }
     }
 
-    let lighting = world.resource::<Lighting>().copied().unwrap_or_default();
     let time = world.resource::<Time>().map(|t| t.elapsed).unwrap_or(0.0);
     let post = world
         .resource::<PostChain>()
@@ -677,6 +689,7 @@ impl App {
             gfx.resize(size.width, size.height);
             set_aspect(&mut self.world, size.width, size.height);
         }
+        self.world.insert_resource(gfx.sample_counts());
         self.gfx = Some(gfx);
         self.last = Instant::now();
     }
@@ -734,7 +747,9 @@ impl ApplicationHandler for App {
         #[cfg(not(target_arch = "wasm32"))]
         match pollster::block_on(Gfx::context(window.clone())) {
             Ok(gpu) => {
-                self.gfx = Some(self.build_gfx(gpu));
+                let gfx = self.build_gfx(gpu);
+                self.world.insert_resource(gfx.sample_counts());
+                self.gfx = Some(gfx);
                 self.window = Some(window);
                 self.last = Instant::now();
             }
@@ -940,6 +955,7 @@ impl ApplicationHandler for App {
                     if let Ok(c) = self.world.resource::<crate::render::d3::GfxConfig>() {
                         gfx.set_render_resolution(c.render_resolution, c.upscale_filter);
                         gfx.set_vsync(c.vsync);
+                        gfx.set_quality(c.msaa, c.shadow_size);
                     }
                     if let Ok(meshes) = self.world.resource_mut::<MeshRegistry>() {
                         gfx.sync_meshes(meshes);

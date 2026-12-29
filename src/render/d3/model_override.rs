@@ -6,7 +6,7 @@ use super::view::Vertex;
 use crate::color::Color;
 
 pub const SHADERS: [&str; 2] = ["unlit", "lit"];
-pub const BLENDS: [&str; 2] = ["opaque", "additive"];
+pub const BLENDS: [&str; 3] = ["opaque", "additive", "alpha"];
 pub const FACES: [&str; 3] = ["front", "back", "both"];
 
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
@@ -64,6 +64,7 @@ fn blend_of(name: &str) -> Option<Blend> {
     match name {
         "opaque" => Some(Blend::Opaque),
         "additive" => Some(Blend::Additive),
+        "alpha" => Some(Blend::Alpha),
         _ => None,
     }
 }
@@ -89,6 +90,7 @@ pub fn blend_name(blend: Blend) -> &'static str {
     match blend {
         Blend::Opaque => "opaque",
         Blend::Additive => "additive",
+        Blend::Alpha => "alpha",
     }
 }
 
