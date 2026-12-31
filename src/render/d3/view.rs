@@ -909,6 +909,7 @@ pub struct MeshRegistry {
     retired: HashMap<String, Vec<Mesh>>,
     keep_apart: Vec<String>,
     skins: HashMap<usize, Vec<SkinVertex>>,
+    stamps: HashMap<String, std::time::SystemTime>,
 }
 
 #[derive(Clone)]
@@ -1405,7 +1406,32 @@ impl MeshRegistry {
         if self.models.contains_key(path) {
             return Some(());
         }
+        let stamp = crate::assets::modified(path);
         let model = load_glb(path)?;
+        self.install(path, model, stamp);
+        Some(())
+    }
+
+    pub fn reload(&mut self, path: &str) -> bool {
+        let stamp = crate::assets::modified(path);
+        let Some(model) = load_glb(path) else {
+            return false;
+        };
+        self.merged.remove(path);
+        self.retired.remove(path);
+        self.skeletons.remove(path);
+        self.install(path, model, stamp);
+        true
+    }
+
+    pub fn stamp(&self, path: &str) -> Option<std::time::SystemTime> {
+        self.stamps.get(path).copied()
+    }
+
+    fn install(&mut self, path: &str, model: LoadedModel, stamp: Option<std::time::SystemTime>) {
+        if let Some(stamp) = stamp {
+            self.stamps.insert(path.to_string(), stamp);
+        }
         let image_base = self.images.len();
         log::debug!(
             "model {path}: {} primitives, {} image(s)",
@@ -1484,7 +1510,6 @@ impl MeshRegistry {
             );
             self.skeletons.insert(path.to_string(), Arc::new(skeleton));
         }
-        Some(())
     }
 
     pub fn pristine(&self, path: &str) -> &[PristineSlot] {
@@ -1741,6 +1766,24 @@ impl MeshRegistry {
             }
             entry.0 = verts;
             self.dirty.push(mesh.index());
+        }
+    }
+
+    pub fn release(&mut self, range: std::ops::Range<usize>, min_verts: usize) {
+        let kept: std::collections::HashSet<usize> = self
+            .models
+            .values()
+            .flatten()
+            .chain(self.merged.values().flatten().map(|m| &m.slot))
+            .map(|s| s.mesh.index())
+            .collect();
+        for i in range {
+            if !kept.contains(&i) && self.data.get(i).is_some_and(|d| d.0.len() >= min_verts) {
+                self.data[i] = Default::default();
+                self.bounds[i] = (Vec3::ZERO, 0.0);
+                self.skins.remove(&i);
+                self.dirty.push(i);
+            }
         }
     }
 

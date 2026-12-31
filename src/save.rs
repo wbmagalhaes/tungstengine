@@ -39,15 +39,21 @@ impl SaveRegistry {
     }
 }
 
-pub fn save(world: &World) -> Result<(), String> {
-    let reg = world
-        .resource::<SaveRegistry>()
-        .map_err(|_| "missing SaveRegistry".to_string())?;
+pub fn snapshot(world: &World) -> Option<toml::Value> {
+    let reg = world.resource::<SaveRegistry>().ok()?;
     let mut table = toml::map::Map::new();
     for (key, save_fn, _) in &reg.entries {
         table.insert(key.clone(), save_fn(world));
     }
-    let text = toml::to_string(&toml::Value::Table(table)).map_err(|e| e.to_string())?;
+    Some(toml::Value::Table(table))
+}
+
+pub fn save(world: &World) -> Result<(), String> {
+    let reg = world
+        .resource::<SaveRegistry>()
+        .map_err(|_| "missing SaveRegistry".to_string())?;
+    let table = snapshot(world);
+    let text = toml::to_string(&table).map_err(|e| e.to_string())?;
     storage::write(&reg.key, &text)
 }
 
@@ -60,6 +66,13 @@ pub fn load(world: &mut World) {
         return;
     };
     let Some(table) = peek(&reg.key) else {
+        return;
+    };
+    restore(world, &table);
+}
+
+pub fn restore(world: &mut World, table: &toml::Value) {
+    let Ok(reg) = world.resource::<SaveRegistry>() else {
         return;
     };
     let loaders: Vec<(String, LoadFn)> = reg

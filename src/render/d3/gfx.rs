@@ -441,7 +441,6 @@ struct SceneDraw {
     layer: usize,
     pid: usize,
     cast: usize,
-    occlude: usize,
     shown: bool,
     tex: TextureKey,
     buffer: wgpu::Buffer,
@@ -678,7 +677,6 @@ impl ShaderProgram {
         &self,
         layer: usize,
         face: usize,
-        depth_write: bool,
         blend: usize,
         skinned: bool,
     ) -> &wgpu::RenderPipeline {
@@ -689,8 +687,7 @@ impl ShaderProgram {
         if let Some(mode) = blend.checked_sub(1) {
             return &blended[(mode * DEPTH_LAYERS + layer) * FACE_MODES + face];
         }
-        let write = depth_write as usize;
-        &pipelines[(write * DEPTH_LAYERS + layer) * FACE_MODES + face]
+        &pipelines[layer * FACE_MODES + face]
     }
 
     fn mask(&self, layer: usize, skinned: bool) -> &wgpu::RenderPipeline {
@@ -2568,7 +2565,7 @@ impl Gfx {
                 attributes: &SKIN_ATTRS,
             });
         }
-        let make = |cull: Option<wgpu::Face>, depth_write: bool, layer: usize, blend: Blend| {
+        let make = |cull: Option<wgpu::Face>, layer: usize, blend: Blend| {
             let add = wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::SrcAlpha,
                 dst_factor: match blend {
@@ -2609,7 +2606,7 @@ impl Gfx {
                     },
                     depth_stencil: Some(wgpu::DepthStencilState {
                         format: wgpu::TextureFormat::Depth32Float,
-                        depth_write_enabled: Some(depth_write && !sheer && !overlay),
+                        depth_write_enabled: Some(!sheer && !overlay),
                         depth_compare: Some(if overlay {
                             wgpu::CompareFunction::Always
                         } else {
@@ -2645,19 +2642,17 @@ impl Gfx {
         };
 
         let culls = [Some(wgpu::Face::Back), Some(wgpu::Face::Front), None];
-        let mut pipelines = Vec::with_capacity(2 * DEPTH_LAYERS * FACE_MODES);
-        for depth_write in [false, true] {
-            for layer in 0..DEPTH_LAYERS {
-                for cull in culls {
-                    pipelines.push(make(cull, depth_write, layer, Blend::Opaque));
-                }
+        let mut pipelines = Vec::with_capacity(DEPTH_LAYERS * FACE_MODES);
+        for layer in 0..DEPTH_LAYERS {
+            for cull in culls {
+                pipelines.push(make(cull, layer, Blend::Opaque));
             }
         }
         let mut blended = Vec::with_capacity(2 * DEPTH_LAYERS * FACE_MODES);
         for blend in [Blend::Additive, Blend::Alpha] {
             for layer in 0..DEPTH_LAYERS {
                 for cull in culls {
-                    blended.push(make(cull, false, layer, blend));
+                    blended.push(make(cull, layer, blend));
                 }
             }
         }
@@ -3143,7 +3138,7 @@ impl Gfx {
             .zip(ranges)
             .map(
                 |(
-                    &((blend, prog, mesh, face, layer, pid, cast, occlude, shown), _),
+                    &((blend, prog, mesh, face, layer, pid, cast, _, shown), _),
                     (offset, count),
                 )| {
                     SceneDraw {
@@ -3154,7 +3149,6 @@ impl Gfx {
                         layer,
                         pid,
                         cast,
-                        occlude,
                         shown,
                         tex: self
                             .mesh_texture_keys
@@ -3294,7 +3288,6 @@ impl Gfx {
             let pipe = program.pipeline(
                 draw.layer,
                 draw.face,
-                draw.occlude != 0,
                 draw.blend,
                 skin.is_some(),
             );
