@@ -910,6 +910,9 @@ pub struct MeshRegistry {
     keep_apart: Vec<String>,
     skins: HashMap<usize, Vec<SkinVertex>>,
     stamps: HashMap<String, std::time::SystemTime>,
+    free: Vec<usize>,
+    reused: Vec<usize>,
+    added: Option<Vec<Mesh>>,
 }
 
 #[derive(Clone)]
@@ -1286,12 +1289,52 @@ impl MeshRegistry {
     }
 
     fn push_mesh(&mut self, verts: Vec<Vertex>, indices: Vec<u32>) -> Mesh {
-        let mesh = Mesh(self.data.len() as u32);
-        self.bounds.push(sphere_of(&verts));
-        self.data.push((verts, indices));
-        self.mesh_tex.push(None);
-        self.mesh_detail.push(None);
+        let bounds = sphere_of(&verts);
+        let mesh = match self.free.pop() {
+            Some(i) => {
+                (self.bounds[i], self.data[i]) = (bounds, (verts, indices));
+                self.reused.push(i);
+                self.dirty.push(i);
+                Mesh(i as u32)
+            }
+            None => {
+                self.bounds.push(bounds);
+                self.data.push((verts, indices));
+                self.mesh_tex.push(None);
+                self.mesh_detail.push(None);
+                Mesh(self.data.len() as u32 - 1)
+            }
+        };
+        if let Some(added) = &mut self.added {
+            added.push(mesh);
+        }
         mesh
+    }
+
+    pub fn track_added(&mut self) {
+        self.added = Some(Vec::new());
+    }
+
+    pub fn take_added(&mut self) -> Vec<Mesh> {
+        self.added.take().unwrap_or_default()
+    }
+
+    pub fn recycle(&mut self, meshes: &[Mesh]) {
+        for i in meshes.iter().map(|mesh| mesh.index()) {
+            if i >= self.data.len() || self.free.contains(&i) {
+                continue;
+            }
+            self.data[i] = Default::default();
+            self.bounds[i] = (Vec3::ZERO, 0.0);
+            (self.mesh_tex[i], self.mesh_detail[i]) = (None, None);
+            self.skins.remove(&i);
+            self.dirty.push(i);
+            self.free.push(i);
+        }
+    }
+
+    pub fn take_reused(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.reused)
     }
 
     pub fn keep_apart(mut self, prefix: &str) -> Self {
@@ -2662,6 +2705,29 @@ mod frustum_tests {
             reg.slot_names("m.glb"),
             vec!["c_body".to_string(), "glass_5a96c8".into(), "c_glow".into()]
         );
+    }
+
+    #[test]
+    fn recycled_meshes_give_their_slots_to_the_next_ones() {
+        let mut registry = MeshRegistry::new();
+        let flat = || tiled_box(Vec3::ONE, Vec3::ONE, Vec3::ZERO);
+        registry.track_added();
+        let (first, second) = (flat(), flat());
+        let first = registry.add(first.0, first.1);
+        let second = registry.add(second.0, second.1);
+        assert!(registry.take_added() == [first, second]);
+        registry.set_mesh_texture(first, 0);
+        let many = registry.data().len();
+        registry.recycle(&[first, first]);
+        assert!(registry.data()[first.index()].0.is_empty());
+        let (verts, indices) = flat();
+        let third = registry.add(verts, indices);
+        assert!(third == first && registry.data().len() == many);
+        assert_eq!(registry.mesh_textures()[third.index()], None);
+        assert_eq!(registry.take_reused(), [first.index()]);
+        let (verts, indices) = flat();
+        assert!(registry.add(verts, indices).index() == many);
+        assert!(!registry.data()[second.index()].0.is_empty());
     }
 
     #[test]

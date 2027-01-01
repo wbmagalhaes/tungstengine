@@ -1,4 +1,4 @@
-use std::f32::consts::PI;
+use std::f32::consts::{PI, TAU};
 
 use glam::{DVec2, Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
@@ -112,6 +112,19 @@ impl Ease {
             Ease::InOutSine => (1.0 - (PI * t).cos()) * 0.5,
         }
     }
+}
+
+pub fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub fn damp(rate: f32, dt: f32) -> f32 {
+    1.0 - (-rate * dt).exp()
+}
+
+pub fn turn_between(from: f32, to: f32) -> f32 {
+    (to - from + PI).rem_euclid(TAU) - PI
 }
 
 pub trait Lerp: Copy {

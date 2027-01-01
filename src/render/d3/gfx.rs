@@ -2749,6 +2749,7 @@ impl Gfx {
     pub fn sync_meshes(&mut self, registry: &mut view::MeshRegistry) {
         self.sync_textures(registry);
         let compute = self.skin.is_some();
+        let reused = registry.take_reused();
         for i in registry.take_dirty() {
             let Some((verts, indices)) = registry.data().get(i) else {
                 continue;
@@ -2765,7 +2766,7 @@ impl Gfx {
                     registry.skin_data(i),
                     compute,
                 ));
-            } else if self.meshes[i].verts == verts.len() {
+            } else if self.meshes[i].verts == verts.len() && !reused.contains(&i) {
                 self.gpu.queue.write_buffer(
                     &self.meshes[i].vertices,
                     0,
@@ -2796,6 +2797,9 @@ impl Gfx {
                 };
                 self.mesh_textures[i] = self.texture_group(view_of(base), view_of(detail));
                 self.mesh_texture_keys[i] = texture_key(base, detail, self.model_views.len());
+            } else if self.mesh_texture_keys[i] != (0, 0) {
+                self.mesh_textures[i] = self.plain_texture.clone();
+                self.mesh_texture_keys[i] = (0, 0);
             }
         }
     }
@@ -3137,10 +3141,7 @@ impl Gfx {
             .iter()
             .zip(ranges)
             .map(
-                |(
-                    &((blend, prog, mesh, face, layer, pid, cast, _, shown), _),
-                    (offset, count),
-                )| {
+                |(&((blend, prog, mesh, face, layer, pid, cast, _, shown), _), (offset, count))| {
                     SceneDraw {
                         blend,
                         prog,
@@ -3285,12 +3286,7 @@ impl Gfx {
             let program = &self.programs[draw.prog];
             let (vertices, mesh) = self.geometry(draw.mesh);
             let skin = self.vertex_skin(draw.mesh);
-            let pipe = program.pipeline(
-                draw.layer,
-                draw.face,
-                draw.blend,
-                skin.is_some(),
-            );
+            let pipe = program.pipeline(draw.layer, draw.face, draw.blend, skin.is_some());
             if pipeline.change(pipe) {
                 pass.set_pipeline(pipe);
             }

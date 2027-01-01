@@ -17,7 +17,7 @@ pub use curve::{Curve, Key, MAX_KEYS, Wrap};
 pub use cutscene::{Beat, Cutscene, Move, cutscene_update};
 #[cfg(feature = "3d")]
 pub use dolly::{Bezier, Dolly, Shot, dolly_update};
-pub use ease::{Ease, Lerp, Tween};
+pub use ease::{Ease, Lerp, Tween, damp, smoothstep, turn_between};
 pub use frames::frame_at;
 pub use ik::two_bone;
 #[cfg(feature = "3d")]
